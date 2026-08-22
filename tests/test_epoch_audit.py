@@ -31,7 +31,15 @@ from slot_audit.audit import (
     SlotOutcome,
     build_findings,
 )
-from slot_audit.evidence import EvidenceError, EvidenceStore, verify_manifest
+from slot_audit.evidence import (
+    MANIFEST_NAME,
+    SHARD_MANIFEST_NAME,
+    SHARDS_DIR,
+    EvidenceError,
+    EvidenceStore,
+    verify_manifest,
+    verify_shard,
+)
 from slot_audit.groundtruth import GroundTruth
 from slot_audit.negative_controls import (
     LedgerDefects,
@@ -1219,6 +1227,179 @@ def _empty_tally(positions: int):
         provider_classification={},
         combined_agreement=(0, 0),
     )
+
+
+class ShardedEvidenceTests(unittest.IsolatedAsyncioTestCase):
+    """The long pass seals as it goes, through the production audit path.
+
+    The store's own unit tests prove a shard can seal and verify. These prove the
+    audit actually uses that: that the hash-link pass is what gets sharded, that
+    a run killed in the middle keeps everything it had already sealed, and that
+    the new file class -- shard manifests -- leaks nothing.
+    """
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+
+    async def test_the_long_pass_is_sealed_one_slot_segment_at_a_time(self) -> None:
+        run = await run_audit(directory=self.tmp_path / "run", shard_slots=8)
+
+        manifest = json.loads(
+            (run.evidence_root / MANIFEST_NAME).read_text(encoding="utf-8")
+        )
+
+        # 32 scheduled positions over 8-slot segments, two providers.
+        self.assertEqual(manifest["shard_count"], 8)
+        self.assertTrue(verify_manifest(run.evidence_root).ok)
+        for shard in manifest["shards"]:
+            first, last = shard["slot_range"]
+            self.assertEqual(last - first, 7)
+            self.assertIn(f"{first:012d}-{last:012d}", shard["shard_id"])
+            self.assertTrue(verify_shard(run.evidence_root / SHARDS_DIR / shard["shard_id"]).ok)
+        providers = {shard["shard_id"].split("-slots-")[0] for shard in manifest["shards"]}
+        self.assertEqual(providers, {"control-a", "control-b"})
+
+    async def test_the_root_manifest_does_not_carry_the_per_slot_files(self) -> None:
+        run = await run_audit(directory=self.tmp_path / "run", shard_slots=8)
+
+        manifest = json.loads(
+            (run.evidence_root / MANIFEST_NAME).read_text(encoding="utf-8")
+        )
+
+        root_paths = [entry["relative_path"] for entry in manifest["entries"]]
+        self.assertTrue(all(not path.startswith(SHARDS_DIR) for path in root_paths))
+        self.assertLess(manifest["entry_count"], manifest["total_entry_count"])
+        self.assertEqual(
+            manifest["total_entry_count"],
+            len(root_paths) + sum(shard["entry_count"] for shard in manifest["shards"]),
+        )
+
+    async def test_the_shard_width_is_recorded_in_the_scope_echo(self) -> None:
+        run = await run_audit(directory=self.tmp_path / "run", shard_slots=8)
+
+        scope = json.loads(
+            (run.evidence_root / "artifacts" / "scope.json").read_text(encoding="utf-8")
+        )
+
+        self.assertEqual(scope["collection"]["evidence_shard_slots"], 8)
+
+    async def test_a_run_killed_mid_segment_keeps_every_sealed_shard(self) -> None:
+        """The case the format exists for, executed through the real audit.
+
+        A handler that dies on one slot is not a transport failure the client
+        absorbs -- it is the process falling over, which is what hour twenty of a
+        22-hour run looks like. What must survive is every segment that had
+        already sealed, individually verifiable, with the one in flight named.
+        """
+
+        epoch = build_simulated_epoch()
+        victim_slot = epoch.produced_slots[-4]
+
+        def wrapper(handler):
+            def wrapped(url, method, params):
+                if method == "getBlock" and int(params[0]) == victim_slot:
+                    raise RuntimeError("the process fell over")
+                return handler(url, method, params)
+
+            return wrapped
+
+        directory = self.tmp_path / "killed"
+        with self.assertRaisesRegex(RuntimeError, "fell over"):
+            await run_audit(
+                directory=directory,
+                epoch=epoch,
+                shard_slots=8,
+                handler_wrappers={"control-a": wrapper},
+            )
+
+        evidence_root = directory / "evidence"
+        self.assertFalse((evidence_root / MANIFEST_NAME).exists())
+        verification = verify_manifest(evidence_root)
+
+        # Nothing is claimed about the run: it concluded nothing.
+        self.assertFalse(verification.ok)
+        self.assertFalse(verification.root_sealed)
+        # But the segments that finished are sealed, intact, and named.
+        sealed = [shard for shard in verification.shards if shard.sealed]
+        # Three 8-slot segments finished before the fourth died; six produced
+        # blocks in each, raw plus meta, is twelve entries a segment.
+        self.assertEqual(len(sealed), 3)
+        self.assertTrue(all(shard.ok for shard in sealed))
+        self.assertEqual([shard.entry_count for shard in sealed], [12, 12, 12])
+        for shard in sealed:
+            self.assertTrue(
+                verify_shard(evidence_root / SHARDS_DIR / shard.shard_id).ok
+            )
+        # And the one that was in flight is named as unsealed, not skipped.
+        self.assertEqual(len(verification.unsealed_shards), 1)
+        unsealed = verification.unsealed_shards[0]
+        self.assertIn("control-a", unsealed)
+        self.assertIn(unsealed, verification.describe())
+        self.assertIn("never sealed", verification.describe())
+
+    async def test_a_partially_collected_run_cannot_be_sealed_afterwards(self) -> None:
+        """An interrupted store is not a store a later process can close over."""
+
+        directory = self.tmp_path / "killed"
+        epoch = build_simulated_epoch()
+        victim_slot = epoch.produced_slots[-4]
+
+        def wrapper(handler):
+            def wrapped(url, method, params):
+                if method == "getBlock" and int(params[0]) == victim_slot:
+                    raise RuntimeError("the process fell over")
+                return handler(url, method, params)
+
+            return wrapped
+
+        with self.assertRaises(RuntimeError):
+            await run_audit(
+                directory=directory,
+                epoch=epoch,
+                shard_slots=8,
+                handler_wrappers={"control-a": wrapper},
+            )
+
+        with self.assertRaisesRegex(EvidenceError, "never be overwritten"):
+            EvidenceStore(directory / "evidence")
+
+    async def test_no_output_file_anywhere_carries_a_credential(self) -> None:
+        """Scan the whole output tree, shard manifests included.
+
+        Sharding added a new class of file that nobody had scanned before. The
+        endpoint identity in one is supposed to be a fingerprint like everywhere
+        else; this is the test that would notice if a shard id, a slot range or a
+        path had smuggled a URL out with it.
+        """
+
+        urls = (
+            "https://alpha.invalid/rpc?api-key=alpha-shard-secret",
+            "https://bravo.invalid/rpc?api-key=bravo-shard-secret",
+        )
+        directory = self.tmp_path / "scan"
+        run = await run_audit(directory=directory, shard_slots=8, provider_urls=urls)
+        write_reports(run, results_dir=directory)
+
+        scanned = 0
+        shard_manifests = 0
+        for path in sorted(directory.rglob("*")):
+            if not path.is_file():
+                continue
+            scanned += 1
+            if path.name == SHARD_MANIFEST_NAME:
+                shard_manifests += 1
+            body = path.read_bytes().decode("utf-8", errors="replace")
+            for url in urls:
+                self.assertNotIn(url, body, path)
+            self.assertNotIn("alpha-shard-secret", body, path)
+            self.assertNotIn("bravo-shard-secret", body, path)
+            self.assertNotIn("api-key", body, path)
+
+        # The scan is only worth anything if it actually reached the new files.
+        self.assertEqual(shard_manifests, 8)
+        self.assertGreater(scanned, 8)
 
 
 def _dummy_extractor():

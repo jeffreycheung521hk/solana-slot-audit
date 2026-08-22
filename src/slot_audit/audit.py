@@ -68,7 +68,46 @@ from .verdict import ExistenceInference, GroundTruthState, ProviderSlotState, Ve
 
 DEFAULT_GETBLOCKS_CHUNK = 500_000
 
+#: How many slots one evidence shard covers.
+#:
+#: The hash-link pass is where an epoch's ~1.6 million evidence files come from
+#: and where its ~22 hours are spent, so it is what decides how much work an
+#: interrupted run loses. At epoch 100's scale a 5,000-slot segment is roughly
+#: fifteen minutes of collection and roughly ten thousand files, which keeps both
+#: the loss window and the per-directory file count modest. It is a flag, not a
+#: law: the real value is the one the first live run says it should be.
+DEFAULT_EVIDENCE_SHARD_SLOTS = 5_000
+
 ClientFactory = Callable[[ResolvedProvider], AuditRpcClient]
+
+
+def _slot_segments(slots: Sequence[int], width: int) -> list[tuple[int, int, list[int]]]:
+    """Group slots into aligned regions of ``width`` slots.
+
+    Aligning on the slot number rather than on position in the list means a
+    shard's identity is a property of the epoch, not of how many blocks happened
+    to be produced before it. Two runs over the same epoch shard the same way.
+    """
+
+    if width < 1:
+        raise AuditError("evidence shard width must be at least one slot")
+    buckets: dict[int, list[int]] = {}
+    for slot in slots:
+        buckets.setdefault(slot // width, []).append(slot)
+    return [
+        (index * width, index * width + width - 1, buckets[index])
+        for index in sorted(buckets)
+    ]
+
+
+def _shard_id(provider: str, first_slot: int, last_slot: int) -> str:
+    """Name a shard after the provider and slot region it holds."""
+
+    safe_provider = "".join(
+        character if character.isalnum() or character in "._-" else "_"
+        for character in provider
+    )
+    return f"{safe_provider}-slots-{first_slot:012d}-{last_slot:012d}"
 
 
 class AuditError(RuntimeError):
@@ -942,6 +981,7 @@ async def run_epoch_audit(
     ground_truth_loader: Callable[[EvidenceStore], GroundTruth] | None = None,
     run_negative_controls: bool = True,
     chunk_size: int = DEFAULT_GETBLOCKS_CHUNK,
+    shard_slots: int = DEFAULT_EVIDENCE_SHARD_SLOTS,
     now: Callable[[], str] = utc_now,
 ) -> AuditRun:
     """Run one complete single-epoch audit and self-assess it."""
@@ -956,9 +996,12 @@ async def run_epoch_audit(
         else CarBlockHeaderExtractor(source_commit=chosen_spec.source_commit)
     )
     scope_payload = resolved.scope_payload()
+    if shard_slots < 1:
+        raise AuditError("evidence shard width must be at least one slot")
     scope_payload["collection"] = {
         "getblocks_chunk_size": chunk_size,
         "hash_link_validation_population": model.continuity.hash_link_validation_population,
+        "evidence_shard_slots": shard_slots,
     }
     provenance = build_provenance(
         resolved_config_sha256=resolved.config_sha256(), started_at=started_at
@@ -1049,27 +1092,37 @@ async def run_epoch_audit(
             ground_truth=ground_truth,
             candidate_slots=[item.slot for item in tally.candidate_holes],
         )
+        # The hash-link pass is the long one: one call per produced block per
+        # provider, which is where the epoch's ~1.6 million evidence files and
+        # ~22 hours come from. Each slot region is sealed as its own shard the
+        # moment it completes, so an interrupted run keeps the segments it
+        # finished instead of losing every hour that preceded the crash.
         for provider in resolved.providers:
             client = clients[provider.name]
             headers: dict[int, BlockHeader] = {}
-            for slot in population:
-                call = await client.get_block(slot)
-                try:
-                    headers[slot] = decode_block_header(
-                        call.result,
-                        slot=slot,
-                        source=f"provider:{provider.name}",
-                        evidence=(call.raw_ref, call.request_ref),
-                    )
-                except HeaderDecodeError as exc:
-                    indeterminate.append(
-                        IndeterminateMatter(
-                            slot=slot,
-                            subject=f"provider_header:{provider.name}",
-                            reason=str(exc),
-                            evidence=(call.raw_ref,),
-                        )
-                    )
+            for first_slot, last_slot, segment in _slot_segments(population, shard_slots):
+                with evidence.shard(
+                    _shard_id(provider.name, first_slot, last_slot),
+                    slot_range=(first_slot, last_slot),
+                ):
+                    for slot in segment:
+                        call = await client.get_block(slot)
+                        try:
+                            headers[slot] = decode_block_header(
+                                call.result,
+                                slot=slot,
+                                source=f"provider:{provider.name}",
+                                evidence=(call.raw_ref, call.request_ref),
+                            )
+                        except HeaderDecodeError as exc:
+                            indeterminate.append(
+                                IndeterminateMatter(
+                                    slot=slot,
+                                    subject=f"provider_header:{provider.name}",
+                                    reason=str(exc),
+                                    evidence=(call.raw_ref,),
+                                )
+                            )
             provider_headers[provider.name] = headers
 
         findings, more_indeterminate = await build_findings(
@@ -1796,14 +1849,19 @@ def build_assessment(
         if sha256_hex(data) != ref.sha256 or len(data) != ref.byte_length:
             integrity_failures.append(f"modified {relative}")
     declared = set(evidence.entries)
-    from .evidence import MANIFEST_NAME, PROVENANCE_NAME
+    from .evidence import PROVENANCE_NAME
 
     on_disk = {
         path.relative_to(evidence.root).as_posix()
         for path in evidence.root.rglob("*")
         if path.is_file()
     }
-    unexpected = sorted(on_disk - declared - {MANIFEST_NAME, PROVENANCE_NAME})
+    # Shard manifests carry the structure rather than being listed by it: the
+    # root manifest records each one by digest in its shards array. Neither they
+    # nor the root manifest itself are unmanifested intruders.
+    unexpected = sorted(
+        on_disk - declared - evidence.structural_paths - {PROVENANCE_NAME}
+    )
     provenance_ok = provenance.package_version and provenance.run_started_at
     manifest_ok = not integrity_failures and not unexpected and bool(provenance_ok)
     gates.append(
@@ -1936,6 +1994,7 @@ def build_assessment(
 
 
 __all__ = [
+    "DEFAULT_EVIDENCE_SHARD_SLOTS",
     "DEFAULT_GETBLOCKS_CHUNK",
     "REQUIRED_FINDING_EVIDENCE",
     "SLOT_ABSENT_RPC_CODES",

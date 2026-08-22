@@ -15,7 +15,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from slot_audit.config import ContinuityConfig
-from slot_audit.evidence import MANIFEST_NAME, verify_manifest
+from slot_audit.evidence import (
+    MANIFEST_NAME,
+    SHARD_MANIFEST_NAME,
+    SHARDS_DIR,
+    verify_manifest,
+)
 from slot_audit.negative_controls import (
     LedgerDefects,
     build_control_config,
@@ -31,20 +36,52 @@ from slot_audit.replay import (
     replay_audit,
 )
 from slot_audit.report import write_reports
-from tests.epoch_support import realistic_noise, run_audit
+from tests.epoch_support import evidence_files, realistic_noise, run_audit
+
+
+def _write_manifest(path: Path, payload: dict) -> None:
+    path.write_text(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n",
+        encoding="utf-8",
+    )
 
 
 def _set_manifest_entry(root: Path, relative: str, data: bytes) -> None:
+    """Make the manifest that covers ``relative`` agree with the new bytes.
+
+    Which manifest that is depends on where the file lives. A root-level file is
+    covered by the root manifest; a file inside a slot-segment shard is covered
+    by that shard's manifest, and the root's digest of *that* manifest then has
+    to be repaired too. A forger now has three files to keep in step instead of
+    two, and this helper is what lets the tests say so by doing it.
+    """
+
+    digest = hashlib.sha256(data).hexdigest()
+    if relative.startswith(f"{SHARDS_DIR}/"):
+        _, shard_id, local = relative.split("/", 2)
+        shard_manifest_path = root / SHARDS_DIR / shard_id / SHARD_MANIFEST_NAME
+        shard_manifest = json.loads(shard_manifest_path.read_text(encoding="utf-8"))
+        for entry in shard_manifest["entries"]:
+            if entry["relative_path"] == local:
+                entry["sha256"] = digest
+                entry["byte_length"] = len(data)
+        _write_manifest(shard_manifest_path, shard_manifest)
+        shard_bytes = shard_manifest_path.read_bytes()
+        manifest_path = root / MANIFEST_NAME
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for shard in manifest["shards"]:
+            if shard["shard_id"] == shard_id:
+                shard["sha256"] = hashlib.sha256(shard_bytes).hexdigest()
+                shard["byte_length"] = len(shard_bytes)
+        _write_manifest(manifest_path, manifest)
+        return
     manifest_path = root / MANIFEST_NAME
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     for entry in manifest["entries"]:
         if entry["relative_path"] == relative:
-            entry["sha256"] = hashlib.sha256(data).hexdigest()
+            entry["sha256"] = digest
             entry["byte_length"] = len(data)
-    manifest_path.write_text(
-        json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n",
-        encoding="utf-8",
-    )
+    _write_manifest(manifest_path, manifest)
 
 
 def forge_response(root: Path, sequence: int, body: bytes) -> None:
@@ -58,11 +95,12 @@ def forge_response(root: Path, sequence: int, body: bytes) -> None:
     stem = f"{sequence:06d}-"
     raw_relative = next(
         path.relative_to(root).as_posix()
-        for path in sorted((root / "raw").glob("*.json"))
+        for path in evidence_files(root, "raw/*.json")
         if path.name.startswith(stem)
     )
     meta_path = next(
-        path for path in sorted((root / "meta").glob("*.json"))
+        path
+        for path in evidence_files(root, "meta/*.json")
         if path.name.startswith(stem)
     )
     (root / raw_relative).write_bytes(body)
@@ -317,6 +355,149 @@ class MessyButHonestRunTests(ReplayTestCase):
                 "https://replay.invalid/x",
                 {"method": "getVersion", "params": [], "id": 1},
             )
+
+
+class ShardedEvidenceReplayTests(ReplayTestCase):
+    """Replay has to understand the shard tree, not merely tolerate it.
+
+    The dangerous failure here is quiet: a replay that reads only root-level
+    metas would find the bulk of a real run's calls missing, then blame the run
+    for asking questions the evidence plainly answers. So these check both
+    directions -- that every recorded call is found, and that a call forged
+    inside a shard is still caught.
+    """
+
+    async def _sharded_run(self, *, shard_slots: int = 8):
+        controls = await run_all_negative_controls(
+            results_dir=self.tmp_path / "controls"
+        )
+        epoch = build_simulated_epoch()
+        directory = self.tmp_path / "original"
+        run = await run_audit(
+            directory=directory,
+            epoch=epoch,
+            negative_controls=controls,
+            shard_slots=shard_slots,
+        )
+        write_reports(run, results_dir=directory)
+        return run, epoch
+
+    async def test_every_recorded_call_is_found_including_the_sharded_ones(
+        self,
+    ) -> None:
+        run, _epoch = await self._sharded_run()
+
+        exchanges = load_exchanges(run.evidence_root)
+
+        every_meta = evidence_files(run.evidence_root, "meta/*.json")
+        sharded_meta = [
+            path for path in every_meta if f"/{SHARDS_DIR}/" in path.as_posix()
+        ]
+        # If this list were empty the test would prove nothing at all.
+        self.assertTrue(sharded_meta)
+        self.assertEqual(len(exchanges), len(every_meta))
+        self.assertEqual(
+            len({exchange.sequence for exchange in exchanges}), len(every_meta)
+        )
+
+    async def test_a_sharded_run_reproduces_from_its_own_evidence(self) -> None:
+        run, _epoch = await self._sharded_run()
+
+        result, _replayed = await replay_audit(
+            run.evidence_root, output_dir=self.tmp_path / "replay"
+        )
+
+        self.assertTrue(result.reproduced, result.describe())
+        self.assertTrue(result.manifest_ok)
+
+    async def test_the_replay_shards_the_way_the_original_did(self) -> None:
+        run, _epoch = await self._sharded_run()
+
+        _result, replayed = await replay_audit(
+            run.evidence_root, output_dir=self.tmp_path / "replay"
+        )
+
+        original = json.loads(
+            (run.evidence_root / MANIFEST_NAME).read_text(encoding="utf-8")
+        )
+        copy = json.loads(
+            (replayed.evidence_root / MANIFEST_NAME).read_text(encoding="utf-8")
+        )
+        self.assertEqual(copy["shard_count"], original["shard_count"])
+        self.assertEqual(
+            [shard["shard_id"] for shard in copy["shards"]],
+            [shard["shard_id"] for shard in original["shards"]],
+        )
+
+    async def test_tampering_inside_a_shard_is_caught_before_replay_begins(
+        self,
+    ) -> None:
+        """Two independent checks catch it, and both name the sharded path.
+
+        Replay refuses at load time, because the meta record inside the shard
+        keeps its own digest of the body; the closed-world manifest check catches
+        the same edit separately. Neither is a fallback for the other -- an edit
+        that satisfied one would still have to satisfy the other.
+        """
+
+        run, _epoch = await self._sharded_run()
+        victim = next(
+            path
+            for path in evidence_files(run.evidence_root, "raw/*getBlock.json")
+            if f"/{SHARDS_DIR}/" in path.as_posix()
+        )
+        relative = victim.relative_to(run.evidence_root).as_posix()
+        victim.write_bytes(b'{"jsonrpc":"2.0","id":1,"result":null}')
+
+        with self.assertRaises(ReplayError) as caught:
+            await replay_audit(run.evidence_root, output_dir=self.tmp_path / "replay")
+
+        self.assertIn(relative, str(caught.exception))
+        verification = verify_manifest(run.evidence_root)
+        self.assertFalse(verification.ok)
+        shard_id = relative.split("/")[1]
+        self.assertEqual(
+            [shard.shard_id for shard in verification.failed_shards], [shard_id]
+        )
+        self.assertEqual(
+            verification.failed_shards[0].modified, (relative.split("/", 2)[2],)
+        )
+
+    async def test_a_forgery_inside_a_shard_needs_three_files_to_agree(self) -> None:
+        """Raw bytes, the shard manifest, and the root's digest of that manifest.
+
+        Fixing only the first two is what a forger who has not noticed the root
+        would do. The manifest check catches it, which is the property the root's
+        shard array exists to provide.
+        """
+
+        run, _epoch = await self._sharded_run()
+        victim = next(
+            path
+            for path in evidence_files(run.evidence_root, "raw/*getBlock.json")
+            if f"/{SHARDS_DIR}/" in path.as_posix()
+        )
+        relative = victim.relative_to(run.evidence_root).as_posix()
+        forged = b'{"jsonrpc":"2.0","id":1,"result":null}'
+        victim.write_bytes(forged)
+        _, shard_id, local = relative.split("/", 2)
+        shard_manifest_path = (
+            run.evidence_root / SHARDS_DIR / shard_id / SHARD_MANIFEST_NAME
+        )
+        shard_manifest = json.loads(shard_manifest_path.read_text(encoding="utf-8"))
+        for entry in shard_manifest["entries"]:
+            if entry["relative_path"] == local:
+                entry["sha256"] = hashlib.sha256(forged).hexdigest()
+                entry["byte_length"] = len(forged)
+        _write_manifest(shard_manifest_path, shard_manifest)
+
+        verification = verify_manifest(run.evidence_root)
+
+        self.assertFalse(verification.ok)
+        self.assertEqual(
+            [shard.shard_id for shard in verification.failed_shards], [shard_id]
+        )
+        self.assertIn("not checked", verification.failed_shards[0].manifest_detail)
 
 
 class ForgeryTests(ReplayTestCase):

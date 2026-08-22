@@ -48,6 +48,49 @@ It writes `results/epoch-100/evidence/` (raw bytes, sanitized request metadata,
 derived artifacts, provenance and a manifest), plus `summary.md` and
 `result.json` beside it.
 
+### Evidence seals as it goes
+
+A full epoch is roughly 1.6 million evidence files. Describing all of them in a
+single manifest written once, at the end, meant a run that died in its twentieth
+hour left every one of them unsealed and unverifiable — twenty hours of
+collection, zero evidence.
+
+Evidence is therefore written in **shards**, one per slot segment. Each shard
+seals its own manifest atomically the moment its segment completes, and
+`finalize()` writes a root manifest that is a manifest of manifests: root-level
+entries by digest as before, plus each shard manifest by digest. The root never
+copies a shard's per-file digests, which is what keeps it small.
+
+```
+evidence/
+  manifest.json                      root: root-level entries + shard digests
+  provenance.json
+  artifacts/…                        scope, frozen inference, anchor, conclusion
+  shards/
+    control-a-slots-000388843200-000388843207/
+      shard-manifest.json            sealed when this segment finished
+      raw/…  meta/…
+    control-a-slots-000388843208-000388843215/…
+```
+
+A sealed shard verifies on its own — no root, no neighbours:
+
+```bash
+PYTHONPATH=src python3 -m slot_audit verify-evidence \
+  --evidence-dir results/epoch-100/evidence
+```
+
+reports each shard by name, and so does an interrupted run: the shards that
+sealed are verified individually, the one that was in flight is named as
+unsealed, and the run as a whole still concludes nothing (`ok` is false, exit
+code 2). What sharding buys is that an interrupted run keeps the segments it
+finished; it does not let a partial run claim to be a whole one.
+
+`--shard-slots` sets the segment width (default 5,000 slots, roughly fifteen
+minutes of collection at epoch-100 scale). It is also the size of the loss
+window: a crash leaves at most one segment unsealed. The right value is the one
+the first live run says it should be.
+
 ### Re-performance is a command, not an adjective
 
 Every call's exact bytes are retained, and `replay` is the path that consumes
@@ -262,11 +305,19 @@ and a null `provenance.run_completed_at`; it says so in its own `sealing_note`,
 and the completed values live in `provenance.json` and `manifest.json`.
 
 Manifest verification is closed-world (missing, modified **and** unexpected
-unmanifested files), and a store refuses to open on a directory that already
-holds a run, so evidence is never silently overwritten. The manifest is
-**unsigned**: it rules out damage, partial loss and naive editing, but not an
-editor who also recomputes the affected digest and rewrites the manifest. It is
-an integrity check, not an authenticity one.
+unmanifested files), inside shards as well as at the root, and a store refuses to
+open on a directory that already holds a run, so evidence is never silently
+overwritten. Manifests carry a `manifest_version` and the reader dispatches on
+it: version 1 stores are read exactly as version 1 wrote them, and any version
+this build does not know is refused by name rather than read on a best-effort
+basis.
+
+The manifest is **unsigned**: it rules out damage, partial loss and naive
+editing, but not an editor who also recomputes the affected digest and rewrites
+the manifest. Sharding raises the cost of that forgery — the raw bytes, the
+shard manifest and the root's digest of that shard manifest all have to agree,
+where two files used to suffice — but it does not change the kind of guarantee
+on offer. It is an integrity check, not an authenticity one.
 
 ```bash
 PYTHONPATH=src python3 -m slot_audit verify-evidence \
@@ -389,7 +440,8 @@ Residual assumptions worth knowing before citing any future finding:
 - The null confirmation re-read is in-band. An endpoint that consistently
   returns null for a slot it holds would still produce a conclusive finding.
 - The evidence manifest is unsigned. It detects damage and naive edits, not a
-  forger with write access who also rewrites the manifest.
+  forger with write access who also rewrites the manifest — three files rather
+  than two, once evidence is sharded, but still no signature.
 
 Beyond that: measuring block presence does not establish that anyone was harmed
 by a missing block. This audit does not prove transaction-level completeness,

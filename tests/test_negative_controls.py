@@ -29,7 +29,7 @@ from slot_audit.negative_controls import (
 )
 from slot_audit.report import render_summary, write_reports
 from slot_audit.verdict import Verdict
-from tests.epoch_support import run_audit
+from tests.epoch_support import evidence_files, run_audit
 
 
 class ControlTestCase(unittest.IsolatedAsyncioTestCase):
@@ -247,7 +247,8 @@ class CorruptedPreviousBlockhashControlTests(ControlTestCase):
 
         # The corruption is present in the retained raw bytes, which is what
         # makes the detection re-performable rather than merely asserted.
-        raw_files = sorted((run.evidence_root / "raw").glob("*getBlock.json"))
+        raw_files = evidence_files(run.evidence_root, "raw/*getBlock.json")
+        self.assertTrue(raw_files)
         bodies = [path.read_text(encoding="utf-8") for path in raw_files]
         self.assertTrue(any(corrupted in body for body in bodies))
 

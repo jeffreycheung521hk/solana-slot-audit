@@ -34,13 +34,13 @@ from typing import Any
 
 from pydantic import SecretStr
 
-from .audit import AuditRun, run_epoch_audit
+from .audit import DEFAULT_EVIDENCE_SHARD_SLOTS, AuditRun, run_epoch_audit
 from .config import (
     EpochAuditConfig,
     ResolvedEpochAuditConfig,
     ResolvedProvider,
 )
-from .evidence import EvidenceStore, sha256_hex, verify_manifest
+from .evidence import SHARDS_DIR, EvidenceStore, sha256_hex, verify_manifest
 from .groundtruth import (
     PINNED_EPOCH_GROUND_TRUTH,
     ConstantProvenance,
@@ -122,14 +122,24 @@ class RecordedExchange:
 
 
 def load_exchanges(evidence_dir: str | Path) -> tuple[RecordedExchange, ...]:
-    """Read every recorded call back out of an evidence store, in order."""
+    """Read every recorded call back out of an evidence store, in order.
+
+    Calls live in two places once evidence is sharded: root level for the short
+    passes, and inside a slot-segment shard for the long hash-link pass. Both are
+    read here. Reading only the root would silently drop the bulk of a real run's
+    calls, and replay would then blame the run for asking questions it can see
+    were answered -- so this is one of the places where "sharded" has to be
+    understood rather than tolerated.
+    """
 
     root = Path(evidence_dir)
     meta_dir = root / "meta"
-    if not meta_dir.is_dir():
+    shard_metas = sorted((root / SHARDS_DIR).glob("*/meta/*.json"))
+    if not meta_dir.is_dir() and not shard_metas:
         raise ReplayError(f"{root} has no meta/ directory; it is not an evidence store")
+    meta_paths = sorted(meta_dir.glob("*.json")) if meta_dir.is_dir() else []
     exchanges: list[RecordedExchange] = []
-    for path in sorted(meta_dir.glob("*.json")):
+    for path in [*meta_paths, *shard_metas]:
         payload = json.loads(path.read_text(encoding="utf-8"))
         response = payload.get("response") or {}
         relative = response.get("relative_path")
@@ -595,6 +605,11 @@ async def replay_audit(
         ground_truth_loader=lambda _store: reconstruct_ground_truth(root),
         negative_controls=controls,
         chunk_size=int(scope["collection"]["getblocks_chunk_size"]),
+        # Shard the replay the way the original sharded, so the two stores are
+        # comparable structures rather than merely comparable conclusions.
+        shard_slots=int(
+            scope["collection"].get("evidence_shard_slots", DEFAULT_EVIDENCE_SHARD_SLOTS)
+        ),
     )
 
     gate_differences: list[str] = []

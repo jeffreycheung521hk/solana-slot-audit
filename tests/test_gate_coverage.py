@@ -36,7 +36,7 @@ from slot_audit.assessment import (
     build_gate,
 )
 from slot_audit.audit import BlockFinding, build_assessment
-from slot_audit.evidence import MANIFEST_NAME, EvidenceRef
+from slot_audit.evidence import MANIFEST_NAME, SHARDS_DIR, EvidenceRef
 from slot_audit.groundtruth import UNVERIFIED_PROVENANCE
 from slot_audit.negative_controls import (
     PROVIDER_A_URL,
@@ -63,7 +63,13 @@ class GateFailScenario:
 
 
 class _StoreView:
-    """A read-only stand-in for a sealed store, rebuilt from its manifest."""
+    """A read-only stand-in for a sealed store, rebuilt from its manifests.
+
+    "Manifests", plural: a sealed store is a root manifest plus one manifest per
+    slot-segment shard, and the gate under test has to see the whole store. A
+    view that read only the root would hand the gate an evidence set missing the
+    bulk of the run, and the gate would then pass by knowing less.
+    """
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -72,17 +78,30 @@ class _StoreView:
             entry["relative_path"]: EvidenceRef.from_payload(entry)
             for entry in manifest["entries"]
         }
+        self.structural_paths = {MANIFEST_NAME}
+        for shard in manifest.get("shards", []):
+            self.structural_paths.add(shard["manifest_path"])
+            payload = json.loads(
+                (root / shard["manifest_path"]).read_text(encoding="utf-8")
+            )
+            for entry in payload["entries"]:
+                relative = f"{SHARDS_DIR}/{shard['shard_id']}/{entry['relative_path']}"
+                self.entries[relative] = EvidenceRef(
+                    relative, entry["sha256"], entry["byte_length"]
+                )
+
+    @property
+    def sharded_entries(self) -> list[str]:
+        return sorted(
+            path for path in self.entries if path.startswith(f"{SHARDS_DIR}/")
+        )
 
 
-async def _reassess(directory: Path, **overrides) -> InstrumentAssessment:
-    """Re-evaluate a completed run's assessment with something changed."""
+def _assessment_arguments(run, resolved, evidence) -> dict:
+    """Everything build_assessment needs, taken from a completed run."""
 
-    sink: list = []
-    run = await run_audit(
-        directory=directory, run_negative_controls=True, resolved_sink=sink
-    )
-    arguments = {
-        "resolved": sink[0],
+    return {
+        "resolved": resolved,
         "spec": run.spec,
         "ground_truth": run.ground_truth,
         "tally": run.tally,
@@ -93,10 +112,20 @@ async def _reassess(directory: Path, **overrides) -> InstrumentAssessment:
         "controls": run.negative_controls,
         "provider_agreements": run.provider_agreements,
         "combined_agreement": run.combined_agreement,
-        "evidence": _StoreView(run.evidence_root),
+        "evidence": evidence,
         "provenance": run.provenance,
         "frozen_inference": run.frozen_inference,
     }
+
+
+async def _reassess(directory: Path, **overrides) -> InstrumentAssessment:
+    """Re-evaluate a completed run's assessment with something changed."""
+
+    sink: list = []
+    run = await run_audit(
+        directory=directory, run_negative_controls=True, resolved_sink=sink
+    )
+    arguments = _assessment_arguments(run, sink[0], _StoreView(run.evidence_root))
     arguments.update(overrides)
     return build_assessment(**arguments)
 
@@ -184,26 +213,13 @@ async def _damaged_evidence(directory: Path) -> InstrumentAssessment:
         directory=directory, run_negative_controls=True, resolved_sink=sink
     )
     view = _StoreView(run.evidence_root)
-    # Delete a manifested artifact after the fact: the store's own integrity
-    # check must notice it is gone.
-    victim = next(iter(sorted(view.entries)))
+    # Delete a manifested file after the fact: the store's own integrity check
+    # must notice it is gone. The victim is taken from inside a sealed shard,
+    # which is where a real run keeps almost everything and is the case a gate
+    # reading only the root manifest would miss.
+    victim = view.sharded_entries[0]
     (run.evidence_root / victim).unlink()
-    return build_assessment(
-        resolved=sink[0],
-        spec=run.spec,
-        ground_truth=run.ground_truth,
-        tally=run.tally,
-        findings=run.findings,
-        continuity=run.continuity,
-        token_results=run.token_results,
-        collections=run.collections,
-        controls=run.negative_controls,
-        provider_agreements=run.provider_agreements,
-        combined_agreement=run.combined_agreement,
-        evidence=view,
-        provenance=run.provenance,
-        frozen_inference=run.frozen_inference,
-    )
+    return build_assessment(**_assessment_arguments(run, sink[0], view))
 
 
 SCENARIOS: tuple[GateFailScenario, ...] = (
@@ -372,3 +388,56 @@ class GateFailureExecutionTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class ClosedWorldInsideShardsTests(unittest.IsolatedAsyncioTestCase):
+    """The closed world has to extend into the shards, not stop at them.
+
+    Sharding moves almost every evidence file one directory deeper. A gate that
+    only knew shard *manifests* were structural, and waved through everything
+    else under ``shards/``, would keep passing while an attacker dropped
+    unmanifested files into the tree -- the exact curiosity-versus-finding
+    distinction the closed world exists to make.
+    """
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+
+    async def test_an_unmanifested_file_inside_a_shard_fails_the_gate(self) -> None:
+        sink: list = []
+        run = await run_audit(
+            directory=self.tmp_path / "run",
+            run_negative_controls=True,
+            resolved_sink=sink,
+            shard_slots=8,
+        )
+        view = _StoreView(run.evidence_root)
+        shard_id = view.sharded_entries[0].split("/")[1]
+        smuggled = run.evidence_root / SHARDS_DIR / shard_id / "raw" / "smuggled.json"
+        smuggled.write_text("{}", encoding="utf-8")
+
+        assessment = build_assessment(**_assessment_arguments(run, sink[0], view))
+
+        gate = next(
+            item
+            for item in assessment.gates
+            if item.gate_id == "manifest_provenance_completeness"
+        )
+        self.assertIs(gate.status, GateStatus.FAIL)
+        self.assertIn("smuggled.json", gate.metrics["unexpected_files"])
+        self.assertIn(shard_id, gate.metrics["unexpected_files"])
+
+    async def test_the_shard_manifests_themselves_do_not_fail_the_gate(self) -> None:
+        """The other half: structure must not read as an intruder either."""
+
+        run = await run_audit(directory=self.tmp_path / "clean", shard_slots=8)
+
+        gate = next(
+            item
+            for item in run.assessment.gates
+            if item.gate_id == "manifest_provenance_completeness"
+        )
+        self.assertIs(gate.status, GateStatus.PASS)
+        self.assertEqual(gate.metrics["unexpected_files"], "none")
