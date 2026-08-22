@@ -44,6 +44,22 @@ SIMULATED_FINALIZED_SLOT = 400_000_000
 SKIP_MODULUS = 7
 
 
+def block_cleaned_up_message(slot: int, first_available_block: int) -> str:
+    """The words a real node puts on the wire with -32001.
+
+    Transcribed from agave's ``RpcCustomError::BlockCleanedUp``, sentence-initial
+    capital and all. This fixture's job is to imitate the endpoint, and never to
+    fit the parser reading it: the lowercase paraphrase that stood here before
+    matched a case-sensitive regex perfectly, so the suite stayed green while
+    every real mainnet -32001 parsed to nothing.
+    """
+
+    return (
+        f"Block {slot} cleaned up, does not exist on node. "
+        f"First available block: {first_available_block}"
+    )
+
+
 @dataclass
 class EndpointBehaviour:
     """Everything about the simulated endpoint a test might want to break."""
@@ -138,9 +154,9 @@ class SimulatedEndpoint:
             raise ScriptedRpcError(
                 -32001,
                 self._prose(
-                    "Block not available for slot "
-                    f"{slot}, first available block: "
-                    f"{self.behaviour.first_available_block}"
+                    block_cleaned_up_message(
+                        slot, self.behaviour.first_available_block
+                    )
                 ),
             )
         if isinstance(reach, int):
@@ -226,6 +242,7 @@ __all__ = [
     "SKIP_MODULUS",
     "EndpointBehaviour",
     "SimulatedEndpoint",
+    "block_cleaned_up_message",
     "control_providers",
     "run_preflight_fixture",
 ]

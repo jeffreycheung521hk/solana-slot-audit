@@ -102,7 +102,15 @@ _VERSION_PATTERN = re.compile(r"^[0-9]{1,4}(?:\.[0-9]{1,6}){0,3}[A-Za-z0-9.+-]{0
 
 #: The one integer worth lifting out of a -32001 message. Nothing else from the
 #: message is kept.
-_FIRST_AVAILABLE_BLOCK = re.compile(r"first available block[^0-9]{0,16}([0-9]{1,20})")
+#:
+#: Case-insensitive because on the wire the phrase begins a sentence. agave's
+#: ``RpcCustomError::BlockCleanedUp`` formats "Block {slot} cleaned up, does not
+#: exist on node. First available block: {n}", so a case-sensitive pattern read
+#: every real mainnet -32001 as having said nothing at all -- and said so
+#: quietly, since the field is descriptive and no gate reads it.
+_FIRST_AVAILABLE_BLOCK = re.compile(
+    r"first available block[^0-9]{0,16}([0-9]{1,20})", re.IGNORECASE
+)
 
 
 class NotPerformed:

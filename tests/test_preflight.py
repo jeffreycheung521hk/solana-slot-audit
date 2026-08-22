@@ -39,6 +39,7 @@ from slot_audit.preflight import (
     PROBE_PLAN,
     RESULT,
     PreflightError,
+    _first_available_block,
     build_preflight_assessment,
     build_preflight_gate,
     minimum_budget,
@@ -49,6 +50,7 @@ from slot_audit.preflight import (
 from slot_audit.solana_codes import TABLE_PROVENANCE
 from tests.preflight_support import (
     EndpointBehaviour,
+    block_cleaned_up_message,
     run_preflight_fixture,
 )
 
@@ -414,6 +416,38 @@ class PrunedEpochTests(PreflightTestCase):
 
         self.assertTrue(report.passed, report.describe())
         self.assertFalse(report.endpoints[0].prunes_configured_epoch)
+
+
+class FirstAvailableBlockTests(PreflightTestCase):
+    """The -32001 message as a node writes it, not as a parser would prefer it."""
+
+    #: Transcribed from agave ``rpc/src/rpc_custom_error.rs``,
+    #: ``RpcCustomError::BlockCleanedUp``. Spelled out here rather than imported
+    #: from the fixture on purpose: a test that asks the fixture what the wire
+    #: says can only ever establish that the fixture and the parser agree with
+    #: each other, which is the thing that already went wrong once.
+    MAINNET_MESSAGE = (
+        "Block 250000000 cleaned up, does not exist on node. "
+        "First available block: 283712345"
+    )
+
+    def test_the_message_a_real_node_sends_is_parsed(self) -> None:
+        self.assertEqual(_first_available_block(self.MAINNET_MESSAGE), 283712345)
+
+    def test_the_fixture_speaks_the_wire_s_words_and_not_the_parser_s(self) -> None:
+        """A guard on the cause, not just the symptom.
+
+        The regex stayed case-sensitive for as long as it did because the fixture
+        wrote the phrase in lower case, so nothing in the suite could see the
+        gap. Re-wording the fixture to suit some future parser would reopen
+        exactly that hole, and this fails the moment someone does.
+        """
+
+        message = block_cleaned_up_message(250_000_000, 283_712_345)
+
+        self.assertEqual(message, self.MAINNET_MESSAGE)
+        self.assertIn("First available block: 283712345", message)
+        self.assertNotIn("first available block", message)
 
 
 class ScopedProvenanceTests(PreflightTestCase):
