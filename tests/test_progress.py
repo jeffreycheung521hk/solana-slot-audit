@@ -31,8 +31,10 @@ from slot_audit.progress import (
     EVENT_REGISTRY,
     EVENT_SPECS,
     NULL_PROGRESS,
+    NullProgress,
     ProgressError,
     ProgressEvent,
+    ProgressSink,
     StreamProgress,
     build_event,
 )
@@ -159,7 +161,19 @@ class CredentialsCannotReachThisChannelTests(unittest.TestCase):
 
 
 class StructuralIsolationTests(unittest.TestCase):
-    """No gate reads a log, asserted by reading imports rather than promises."""
+    """What actually keeps a log out of a verdict, asserted rather than claimed.
+
+    The first version of this class was named for a claim that is false on its
+    face: that nothing building a :class:`Gate` imports this module. ``audit.py``
+    does, fourteen gates' worth, and must -- it is the orchestrator, and nothing
+    can report on a run from outside it. The test passed only because it checked
+    four modules chosen by hand and the counterexample was not among them.
+
+    So the check no longer takes a list from anybody. It scans every module in
+    the package and pins the exact set that knows about this one, which cannot
+    miss a module the way a blocklist can. And the guarantee that does the real
+    work -- that the sink cannot be read back -- is asserted directly.
+    """
 
     @staticmethod
     def _imported_modules(path: Path) -> set[str]:
@@ -186,10 +200,56 @@ class StructuralIsolationTests(unittest.TestCase):
 
         self.assertEqual(self._imported_modules(SOURCE_ROOT / "progress.py"), set())
 
-    def test_nothing_that_builds_a_gate_imports_progress(self) -> None:
-        for name in ("assessment.py", "verdict.py", "report.py", "evidence.py"):
+    def test_only_the_orchestrator_and_the_cli_know_this_module_exists(self) -> None:
+        """An allowlist over the whole package, not a blocklist over four files.
+
+        ``audit.py`` is in the set openly: it emits, so it imports. What matters
+        is that the set stops there -- ``assessment.py`` builds the gates,
+        ``verdict.py`` decides, ``report.py`` renders, ``evidence.py`` seals and
+        ``preflight.py`` runs its own six gates, and none of them has any way to
+        name this module, let alone read from it.
+        """
+
+        importers = {
+            path.name
+            for path in sorted(SOURCE_ROOT.glob("*.py"))
+            if "progress" in self._imported_modules(path)
+        }
+
+        self.assertEqual(importers, {"audit.py", "cli.py"})
+        # Named individually as well, so a failure says which line was crossed
+        # rather than only that the set changed.
+        for name in (
+            "assessment.py",
+            "verdict.py",
+            "report.py",
+            "evidence.py",
+            "preflight.py",
+            "replay.py",
+            "continuity.py",
+        ):
             with self.subTest(module=name):
+                self.assertTrue((SOURCE_ROOT / name).is_file(), f"{name} moved")
                 self.assertNotIn("progress", self._imported_modules(SOURCE_ROOT / name))
+
+    def test_the_sink_protocol_offers_no_way_to_read_what_was_emitted(self) -> None:
+        """The guarantee that survives ``audit.py`` importing this module.
+
+        Isolation here is not a module boundary -- the orchestrator is on both
+        sides of it. It is that there is nothing to read: one write-only method,
+        and no sink that keeps anything a caller can ask for. Adding
+        ``events()`` or ``last()`` is what would let a gate consult a log, so
+        the method set is pinned and adding one has to be deliberate.
+        """
+
+        self.assertEqual(
+            {name for name in dir(ProgressSink) if not name.startswith("_")},
+            {"emit"},
+        )
+        for sink in (NullProgress(), StreamProgress(io.StringIO())):
+            with self.subTest(sink=type(sink).__name__):
+                public = {name for name in dir(sink) if not name.startswith("_")}
+                self.assertEqual(public, {"emit"}, "this sink can be read back")
 
 
 class LogsAreNotEvidenceTests(ProgressTestCase):

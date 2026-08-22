@@ -22,12 +22,25 @@ is a stronger guarantee than a rule saying not to.
 **A log must never become evidence.** The audit's conclusions rest on sealed,
 hashed, replayable bytes. A log is none of those: it is unsealed, unhashed,
 outside the manifest, and mutable by anyone with the file. The moment a gate or
-a finding consults one, an unverifiable artifact is deciding a verdict. This
-module therefore imports nothing from the rest of this package. It cannot read
-the evidence store, the gate registry, or the configuration, because it has no
-reference to any of them, and nothing that constructs a :class:`Gate` imports
-it. The absence is structural and the test suite asserts it by reading the
-imports rather than by trusting this paragraph.
+a finding consults one, an unverifiable artifact is deciding a verdict.
+
+Two things hold that line, and neither of them is a module boundary. The first
+is that this module imports nothing from the rest of the package: it cannot read
+the evidence store, the gate registry or the configuration, because it holds no
+reference to any of them. The second, and the one that does the real work, is
+that :class:`ProgressSink` is write-only. It has ``emit`` and nothing else --
+no method returns what was emitted, and no sink here retains anything a caller
+can ask for. So even where the channel is in scope it cannot be read back.
+
+That distinction matters because :mod:`slot_audit.audit` both builds gates and
+emits progress, and must: it is the orchestrator, and there is no way to report
+on a run without being inside it. An earlier draft of this docstring claimed
+that nothing constructing a :class:`Gate` imports this module. That was false
+on its face -- ``audit.py`` does fourteen times over -- and the test named after
+the claim checked four hand-picked modules that happened not to include the
+counterexample. What is asserted now is the true shape: exactly which modules
+know about this one, checked across the whole package rather than a list
+somebody chose, and that the sink protocol offers no way to read.
 
 What follows from both: enabling progress reporting changes nothing that is
 evidence. A run with a sink attached and the same run with :data:`NULL_PROGRESS`
@@ -223,7 +236,13 @@ def build_event(
 
 
 class ProgressSink(Protocol):
-    """Somewhere for an event to go. Deliberately the whole interface."""
+    """Somewhere for an event to go, and no way to get one back.
+
+    ``emit`` is deliberately the whole interface. A reader -- ``events()``,
+    ``last()``, ``count()`` -- is what would let a gate consult the channel, so
+    the absence is the guarantee rather than an omission, and the suite pins the
+    method set so that adding one is a decision somebody has to make on purpose.
+    """
 
     def emit(self, event: ProgressEvent) -> None: ...
 
