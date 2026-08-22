@@ -68,6 +68,8 @@ async def run_audit(
     negative_controls: object = None,
     provider_urls: tuple[str, str] | None = None,
     resolved_sink: list | None = None,
+    progress: object | None = None,
+    now: object | None = None,
 ) -> AuditRun:
     """Run the production audit over a fixture epoch with injectable defects."""
 
@@ -120,6 +122,8 @@ async def run_audit(
         run_negative_controls=run_negative_controls,
         chunk_size=chunk_size or epoch.spec.scheduled_slot_positions,
         **({} if shard_slots is None else {"shard_slots": shard_slots}),
+        **({} if progress is None else {"progress": progress}),
+        **({} if now is None else {"now": now}),
     )
 
 

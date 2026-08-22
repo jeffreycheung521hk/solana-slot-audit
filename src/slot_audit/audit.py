@@ -53,6 +53,7 @@ from .groundtruth import (
     derive_ground_truth,
     pinned_spec,
 )
+from .progress import NULL_PROGRESS, ProgressSink, build_event
 from .solana_codes import DENIAL_CODES, denies_block, describe, is_retention_limit
 from .token import (
     DuplicatePubkeyPolicy,
@@ -983,8 +984,15 @@ async def run_epoch_audit(
     chunk_size: int = DEFAULT_GETBLOCKS_CHUNK,
     shard_slots: int = DEFAULT_EVIDENCE_SHARD_SLOTS,
     now: Callable[[], str] = utc_now,
+    progress: ProgressSink = NULL_PROGRESS,
 ) -> AuditRun:
-    """Run one complete single-epoch audit and self-assess it."""
+    """Run one complete single-epoch audit and self-assess it.
+
+    ``progress`` is operational only. Nothing emitted through it is read back by
+    this function, enters the evidence store, or reaches a gate; the default
+    says nothing at all, so attaching a sink cannot change what this run
+    concludes. See :mod:`slot_audit.progress`.
+    """
 
     started_at = now()
     model = resolved.config
@@ -1008,6 +1016,14 @@ async def run_epoch_audit(
     )
     evidence.set_provenance(provenance)
     evidence.record_json_artifact("scope.json", scope_payload)
+    progress.emit(
+        build_event(
+            "run_started",
+            providers=len(resolved.providers),
+            first_slot=model.scope.first_slot,
+            last_slot=model.scope.last_slot,
+        )
+    )
 
     controls: tuple[NegativeControlResult, ...]
     if negative_controls is not None:
@@ -1040,13 +1056,30 @@ async def run_epoch_audit(
     try:
         for provider in resolved.providers:
             client = clients[provider.name]
-            collections.append(
-                await collect_provider(
-                    client,
+            progress.emit(
+                build_event(
+                    "collection_started",
                     endpoint_fingerprint=provider.endpoint_fingerprint,
                     first_slot=model.scope.first_slot,
                     last_slot=model.scope.last_slot,
-                    chunk_size=chunk_size,
+                )
+            )
+            collected = await collect_provider(
+                client,
+                endpoint_fingerprint=provider.endpoint_fingerprint,
+                first_slot=model.scope.first_slot,
+                last_slot=model.scope.last_slot,
+                chunk_size=chunk_size,
+            )
+            collections.append(collected)
+            span = model.scope.last_slot - model.scope.first_slot + 1
+            progress.emit(
+                build_event(
+                    "collection_completed",
+                    endpoint_fingerprint=provider.endpoint_fingerprint,
+                    produced=len(collected.present_slots),
+                    omitted=span - len(collected.present_slots),
+                    attempts=int(getattr(client, "attempt_count", 0)),
                 )
             )
 
@@ -1100,6 +1133,15 @@ async def run_epoch_audit(
         for provider in resolved.providers:
             client = clients[provider.name]
             headers: dict[int, BlockHeader] = {}
+            slots_total = len(population)
+            slots_done = 0
+            progress.emit(
+                build_event(
+                    "hash_link_started",
+                    endpoint_fingerprint=provider.endpoint_fingerprint,
+                    slots_total=slots_total,
+                )
+            )
             for first_slot, last_slot, segment in _slot_segments(population, shard_slots):
                 with evidence.shard(
                     _shard_id(provider.name, first_slot, last_slot),
@@ -1123,6 +1165,30 @@ async def run_epoch_audit(
                                     evidence=(call.raw_ref,),
                                 )
                             )
+                            # The evidence record above keeps the decoder's own
+                            # words. This channel gets the type name only.
+                            progress.emit(
+                                build_event(
+                                    "header_decode_failed",
+                                    endpoint_fingerprint=provider.endpoint_fingerprint,
+                                    error_type=type(exc).__name__,
+                                    slot=slot,
+                                )
+                            )
+                # Emitted after the shard closes, so "done" means sealed rather
+                # than merely attempted: an interruption keeps exactly the work
+                # this line has already claimed.
+                slots_done += len(segment)
+                progress.emit(
+                    build_event(
+                        "shard_sealed",
+                        endpoint_fingerprint=provider.endpoint_fingerprint,
+                        first_slot=first_slot,
+                        last_slot=last_slot,
+                        slots_done=slots_done,
+                        slots_total=slots_total,
+                    )
+                )
             provider_headers[provider.name] = headers
 
         findings, more_indeterminate = await build_findings(
@@ -1222,6 +1288,14 @@ async def run_epoch_audit(
     )
     evidence.record_json_artifact("assessment.json", assessment.to_payload())
     evidence.record_json_artifact("conclusion.json", conclusion.to_payload())
+    progress.emit(
+        build_event(
+            "run_completed",
+            gates_passed=sum(1 for gate in assessment.gates if gate.passed),
+            gates_total=len(assessment.gates),
+            findings=len(findings),
+        )
+    )
 
     draft = AuditRun(
         scope=scope_payload,
