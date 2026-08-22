@@ -91,6 +91,56 @@ minutes of collection at epoch-100 scale). It is also the size of the loss
 window: a crash leaves at most one segment unsealed. The right value is the one
 the first live run says it should be.
 
+### Before any of that: check the endpoints in six calls
+
+The audit reads meaning into Solana's RPC error codes — `-32007` denies that a
+block exists, `-32005` is transient, `-32001` is a retention window. That table
+was transcribed from upstream source and has never been checked against a live
+node from this repository, so until it is, every conclusion rests on a reading of
+an enum.
+
+```bash
+PYTHONPATH=src python3 -m slot_audit preflight \
+  --config config.epoch-100.yaml \
+  --results-dir results/preflight
+```
+
+Six declared probes per endpoint, each carrying in advance the set of answers the
+table says it may produce. It needs the two provider credentials and **not** the
+62.9 GB archive: finding out that an endpoint has pruned epoch 100 should cost
+six calls, not a download. Every probe response is retained in an ordinary
+evidence store, one shard per endpoint, verifiable with `verify-evidence`.
+
+An answer outside a probe's declared set fails the run. Two of the probes are
+worth naming:
+
+- **`min_context_slot_enforced`** asks for an account at a context slot the
+  endpoint cannot have reached. It must answer `-32016`. An endpoint that accepts
+  `minContextSlot` and answers anyway would serve *today's* account state while
+  the audit believed it was reading epoch 100 — so a returned result here is a
+  hard failure, not a lenient pass.
+- **`skipped_slot_denial`** asks for a position the endpoint itself omitted from
+  its own `getBlocks` enumeration. It must answer `-32007` or `-32009`. This is
+  the single most consequential code in the tool.
+
+A probe that could not be *built* — no skipped position in the probed window, no
+finalized slot to construct from — is reported as **not performed**, and that
+fails a different gate from the one that checks answers. Not asking is not
+evidence, and it must never borrow the credibility of a clean answer.
+
+**What a passing preflight does not establish.** It confirms codes *for the
+endpoints it probed, at the version they reported, at that moment*, and the
+confirmation is recorded against each endpoint's fingerprint. It does not upgrade
+the codes table: `TABLE_PROVENANCE.verified_against_live_endpoint` is a constant
+`false` and no code path flips it. Two endpoints agreeing is a fact about two
+endpoints; "Solana" is a population this instrument cannot sample. The report
+says exactly that, in the sentence that carries the confirmation.
+
+Nothing an endpoint says is copied into the report — codes, a version string
+validated against a strict pattern, and one integer lifted out of a `-32001`
+message. Provider prose stays in the retained response bytes, where a reviewer
+can read it and where it cannot end up in a document that gets forwarded.
+
 ### Re-performance is a command, not an adjective
 
 Every call's exact bytes are retained, and `replay` is the path that consumes
@@ -417,7 +467,10 @@ complete; the inputs are not. To run it for real you need:
    `$OLD_FAITHFUL_EPOCH_100_CAR`;
 2. credentials for two genuinely distinct archive-capable providers whose
    retention covers slots 43,200,000–43,631,999, in `$PROVIDER_A_URL` and
-   `$PROVIDER_B_URL` — different hosts, not two keys on one host;
+   `$PROVIDER_B_URL` — different hosts, not two keys on one host. Run
+   [`preflight`](#before-any-of-that-check-the-endpoints-in-six-calls) first: it
+   answers points 2 and 3 in six calls per endpoint, before anything is
+   downloaded or spent;
 3. a provider that can serve `getProgramAccounts` at an **exact** context slot.
    Standard mainnet RPC answers against its current bank, so
    `exact_context_policy: require_exact_pinned_slot` will fail against ordinary
@@ -435,8 +488,18 @@ against the real archive first: it will say factually whether the shape is
 present. If it is not, this build cannot anchor that archive, the produced-block
 count gate fails, and the run correctly concludes nothing.
 
+The RPC error-code table has also never been checked against a live node from
+here. `preflight` is what checks it, and what it establishes is scoped to the
+endpoints it probed — see above for what that does and does not license.
+
 Residual assumptions worth knowing before citing any future finding:
 
+- A provider's own error *message* is copied verbatim into the sanitized request
+  record beside each retained response. An endpoint that quotes the URL it was
+  called on would therefore write the operator's API key into an evidence
+  directory. The raw response bytes carry it regardless and must; the copy in the
+  request record is a derived duplicate that need not, and is a known open item.
+  Nothing else in the output tree carries provider prose.
 - The null confirmation re-read is in-band. An endpoint that consistently
   returns null for a slot it holds would still produce a conclusive finding.
 - The evidence manifest is unsigned. It detects damage and naive edits, not a

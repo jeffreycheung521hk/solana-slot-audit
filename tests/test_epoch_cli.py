@@ -376,3 +376,177 @@ class VerifyShardedEvidenceCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("never sealed", output)
         self.assertEqual(output.count(": verified ("), 3)
         self.assertIn("NOT SEALED", output)
+
+
+class PreflightCommandTests(unittest.TestCase):
+    """The operator-facing surface: what happens when credentials are wrong.
+
+    The preflight is never executed against a real endpoint from this
+    repository, so the command is driven end to end over the transport seam the
+    instrument already declares -- the same seam the negative controls use.
+    """
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+
+    def _environment(self) -> dict[str, str]:
+        return {
+            "PROVIDER_A_URL": "https://alpha.invalid/rpc?api-key=alpha-secret",
+            "PROVIDER_B_URL": "https://bravo.invalid/rpc?api-key=bravo-secret",
+        }
+
+    def _simulated_main(self, argv: list[str], behaviour=None) -> tuple[int, str]:
+        """Run the real command with a scripted transport behind it."""
+
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from functools import partial
+
+        import anyio
+
+        from slot_audit.cli import preflight_command
+        from slot_audit.transport import ScriptedTransport
+        from tests.preflight_support import EndpointBehaviour, SimulatedEndpoint
+
+        endpoint = SimulatedEndpoint(
+            behaviour or EndpointBehaviour(finalized_slot=300_000_000),
+            configured_first_slot=43_200_000,
+        )
+        previous = dict(os.environ)
+        try:
+            os.environ.update(self._environment())
+            stream = io.StringIO()
+            with redirect_stdout(stream):
+                code = anyio.run(
+                    partial(
+                        preflight_command,
+                        CONFIG,
+                        str(self.tmp_path / "out"),
+                        budget=16,
+                        window=256,
+                        as_json="--json" in argv,
+                        transport_factory=lambda: ScriptedTransport(endpoint.handle),
+                    ),
+                    backend="asyncio",
+                )
+            return code, stream.getvalue()
+        finally:
+            os.environ.clear()
+            os.environ.update(previous)
+
+    def test_the_preflight_command_is_exposed_with_declared_defaults(self) -> None:
+        from slot_audit.preflight import (
+            DEFAULT_PREFLIGHT_ATTEMPTS,
+            DEFAULT_PROBE_WINDOW_SLOTS,
+        )
+
+        args = build_parser().parse_args(["preflight", "--config", "c.yaml"])
+
+        self.assertEqual(args.command, "preflight")
+        self.assertEqual(args.budget, DEFAULT_PREFLIGHT_ATTEMPTS)
+        self.assertEqual(args.window, DEFAULT_PROBE_WINDOW_SLOTS)
+
+    def test_a_conforming_pair_of_endpoints_exits_zero(self) -> None:
+        code, output = self._simulated_main([])
+
+        self.assertEqual(code, EXIT_COMPLETE, output)
+        self.assertIn("preflight: PASS", output)
+        self.assertIn("min_context_slot_enforced: -32016", output)
+        self.assertIn("not a statement about", output)
+
+    def test_an_endpoint_outside_the_table_exits_non_zero(self) -> None:
+        from tests.preflight_support import EndpointBehaviour
+
+        code, output = self._simulated_main(
+            [], behaviour=EndpointBehaviour(finalized_slot=300_000_000, skipped_slot_code=-32099)
+        )
+
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertIn("[FAIL] preflight_observations_within_table", output)
+        self.assertIn("-32099", output)
+
+    def test_the_command_output_never_echoes_a_credential(self) -> None:
+        code, output = self._simulated_main([])
+
+        self.assertEqual(code, EXIT_COMPLETE)
+        self.assertNotIn("alpha-secret", output)
+        self.assertNotIn("bravo-secret", output)
+        self.assertNotIn("https://alpha", output)
+
+    def test_a_budget_below_the_plan_refuses_before_creating_anything(self) -> None:
+        code, output = _run(
+            [
+                "preflight",
+                "--config",
+                CONFIG,
+                "--results-dir",
+                str(self.tmp_path / "out"),
+                "--budget",
+                "2",
+            ],
+            self._environment(),
+        )
+
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertIn("cut short", output)
+        self.assertFalse((self.tmp_path / "out").exists())
+
+    def test_a_budget_above_the_ceiling_refuses_before_creating_anything(self) -> None:
+        code, output = _run(
+            [
+                "preflight",
+                "--config",
+                CONFIG,
+                "--results-dir",
+                str(self.tmp_path / "out"),
+                "--budget",
+                "999",
+            ],
+            self._environment(),
+        )
+
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertIn("hard ceiling", output)
+        self.assertFalse((self.tmp_path / "out").exists())
+
+    def test_missing_credentials_name_the_variable_and_send_nothing(self) -> None:
+        import os
+
+        previous = os.environ.pop("PROVIDER_B_URL", None)
+        try:
+            code, output = _run(
+                [
+                    "preflight",
+                    "--config",
+                    CONFIG,
+                    "--results-dir",
+                    str(self.tmp_path / "out"),
+                ],
+                {"PROVIDER_A_URL": "https://alpha.invalid/rpc?api-key=alpha-secret"},
+            )
+        finally:
+            if previous is not None:
+                os.environ["PROVIDER_B_URL"] = previous
+
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertIn("PROVIDER_B_URL", output)
+        self.assertNotIn("alpha-secret", output)
+        self.assertNotIn("https://", output)
+        self.assertFalse((self.tmp_path / "out").exists())
+
+    def test_the_preflight_does_not_require_the_archive(self) -> None:
+        """Six calls should be able to tell you not to download 62.9 GB."""
+
+        import os
+
+        previous = os.environ.pop("OLD_FAITHFUL_EPOCH_100_CAR", None)
+        try:
+            code, output = self._simulated_main([])
+        finally:
+            if previous is not None:
+                os.environ["OLD_FAITHFUL_EPOCH_100_CAR"] = previous
+
+        self.assertEqual(code, EXIT_COMPLETE, output)
