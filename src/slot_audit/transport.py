@@ -435,6 +435,9 @@ class AuditRpcClient:
     async def get_version(self) -> RecordedCall:
         return await self.call("getVersion", [])
 
+    async def get_slot(self) -> RecordedCall:
+        return await self.call("getSlot", [{"commitment": self.commitment}])
+
     async def get_blocks(self, start_slot: int, end_slot: int) -> RecordedCall:
         if end_slot < start_slot:
             raise ValueError("end_slot must not precede start_slot")

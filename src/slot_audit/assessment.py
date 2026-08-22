@@ -325,6 +325,36 @@ class CombinedInferenceAgreement:
         }
 
 
+def assert_gate_set(gates: Sequence[Gate], mandatory: Sequence[str]) -> None:
+    """The three invariants any assessment's gate set must satisfy.
+
+    Lifted out of :class:`InstrumentAssessment` unchanged so a second kind of
+    assessment -- the live preflight's -- is held to the same rules against its
+    own mandatory list. Re-implementing them next door is exactly how the two
+    would drift, and the one that drifted would be the one nobody was watching.
+    """
+
+    seen = [gate.gate_id for gate in gates]
+    if len(set(seen)) != len(seen):
+        raise ValueError("gate ids must be unique within an assessment")
+    missing = [name for name in mandatory if name not in set(seen)]
+    if missing:
+        raise ValueError(f"assessment is missing mandatory gate(s): {', '.join(missing)}")
+    # Presence is not enough. A gate named as mandatory but carrying
+    # mandatory=False would be silently advisory, and a failing one would no
+    # longer force NO_CONCLUSION -- a downgrade that reads as a passing run.
+    demoted = [
+        gate.gate_id
+        for gate in gates
+        if gate.gate_id in set(mandatory) and not gate.mandatory
+    ]
+    if demoted:
+        raise ValueError(
+            "these gates are mandatory and may not be marked advisory: "
+            + ", ".join(sorted(demoted))
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class InstrumentAssessment:
     """The one object that decides whether this run may conclude anything."""
@@ -332,25 +362,7 @@ class InstrumentAssessment:
     gates: tuple[Gate, ...]
 
     def __post_init__(self) -> None:
-        seen = [gate.gate_id for gate in self.gates]
-        if len(set(seen)) != len(seen):
-            raise ValueError("gate ids must be unique within an assessment")
-        missing = [name for name in MANDATORY_GATES if name not in set(seen)]
-        if missing:
-            raise ValueError(f"assessment is missing mandatory gate(s): {', '.join(missing)}")
-        # Presence is not enough. A gate named in MANDATORY_GATES but carrying
-        # mandatory=False would be silently advisory, and a failing one would no
-        # longer force NO_CONCLUSION -- a downgrade that reads as a passing run.
-        demoted = [
-            gate.gate_id
-            for gate in self.gates
-            if gate.gate_id in MANDATORY_GATES and not gate.mandatory
-        ]
-        if demoted:
-            raise ValueError(
-                "these gates are mandatory and may not be marked advisory: "
-                + ", ".join(sorted(demoted))
-            )
+        assert_gate_set(self.gates, MANDATORY_GATES)
 
     def gate(self, gate_id: str) -> Gate:
         for gate in self.gates:
@@ -414,7 +426,8 @@ class RunConclusion:
         }
 
 
-def build_gate(
+def build_gate_in(
+    registry: Mapping[str, GateSpec],
     gate_id: str,
     title: str,
     *,
@@ -423,19 +436,25 @@ def build_gate(
     mandatory: bool | None = None,
     evidence: Sequence[EvidenceRef] = (),
     metrics: Mapping[str, str] | None = None,
+    registry_name: str = "GATE_REGISTRY",
 ) -> Gate:
-    """Construct a gate, taking its mandatory status from the registry.
+    """Construct a gate against a declared registry, and only against one.
 
     ``mandatory`` may be passed only to restate what the registry already says.
     Disagreeing with it raises: a caller must not be able to downgrade a gate at
     the point of construction, which is the one place such a change would look
     like an ordinary keyword argument.
+
+    The registry is a parameter so the live preflight can declare its own gates
+    and still be unable to build one it never declared. An undeclared gate is a
+    gate no coverage test can require a failure scenario for, and this project
+    has already shipped one of those once.
     """
 
-    spec = GATE_SPECS.get(gate_id)
+    spec = registry.get(gate_id)
     if spec is None:
         raise ValueError(
-            f"gate {gate_id!r} is not in GATE_REGISTRY; declare it there so it "
+            f"gate {gate_id!r} is not in {registry_name}; declare it there so it "
             "gains an identity the test suite can require coverage for"
         )
     if mandatory is not None and mandatory != spec.mandatory:
@@ -452,6 +471,30 @@ def build_gate(
         mandatory=spec.mandatory,
         evidence=tuple(evidence),
         metrics=dict(metrics or {}),
+    )
+
+
+def build_gate(
+    gate_id: str,
+    title: str,
+    *,
+    passed: bool,
+    detail: str,
+    mandatory: bool | None = None,
+    evidence: Sequence[EvidenceRef] = (),
+    metrics: Mapping[str, str] | None = None,
+) -> Gate:
+    """Construct one of the audit's own gates. See :func:`build_gate_in`."""
+
+    return build_gate_in(
+        GATE_SPECS,
+        gate_id,
+        title,
+        passed=passed,
+        detail=detail,
+        mandatory=mandatory,
+        evidence=evidence,
+        metrics=metrics,
     )
 
 

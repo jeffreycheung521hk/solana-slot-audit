@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 
@@ -12,6 +12,11 @@ import anyio
 
 from .audit import DEFAULT_EVIDENCE_SHARD_SLOTS
 from .config import ConfigError
+from .preflight import (
+    DEFAULT_PREFLIGHT_ATTEMPTS,
+    DEFAULT_PROBE_WINDOW_SLOTS,
+    MAX_PREFLIGHT_ATTEMPTS,
+)
 
 EXIT_COMPLETE = 0
 EXIT_PARTIAL = 1
@@ -63,6 +68,49 @@ def build_parser() -> argparse.ArgumentParser:
             "manifest as it completes, so this is also how much collection an "
             f"interrupted run leaves unsealed (default {DEFAULT_EVIDENCE_SHARD_SLOTS})"
         ),
+    )
+
+    preflight_parser = subparsers.add_parser(
+        "preflight",
+        help=(
+            "send a handful of declared probes to the configured endpoints and "
+            "check that they use this build's error codes the way it reads them"
+        ),
+    )
+    preflight_parser.add_argument(
+        "--config",
+        "-c",
+        default="config.epoch-100.yaml",
+        help="epoch-audit YAML configuration path",
+    )
+    preflight_parser.add_argument(
+        "--results-dir",
+        "--results",
+        "-o",
+        default="results/preflight",
+        help="output directory; an existing evidence run is never overwritten",
+    )
+    preflight_parser.add_argument(
+        "--budget",
+        type=int,
+        default=DEFAULT_PREFLIGHT_ATTEMPTS,
+        help=(
+            "hard per-endpoint attempt budget; refused below the plan's needs "
+            f"and above the ceiling of {MAX_PREFLIGHT_ATTEMPTS} "
+            f"(default {DEFAULT_PREFLIGHT_ATTEMPTS})"
+        ),
+    )
+    preflight_parser.add_argument(
+        "--window",
+        type=int,
+        default=DEFAULT_PROBE_WINDOW_SLOTS,
+        help=(
+            "how many recent slots to enumerate when looking for a position the "
+            f"endpoint says it skipped (default {DEFAULT_PROBE_WINDOW_SLOTS})"
+        ),
+    )
+    preflight_parser.add_argument(
+        "--json", action="store_true", help="emit the report as JSON"
     )
 
     probe_parser = subparsers.add_parser(
@@ -191,6 +239,77 @@ async def replay_command(
     return EXIT_COMPLETE if result.reproduced else EXIT_FAILED
 
 
+async def preflight_command(
+    config_path: str,
+    results_dir: str,
+    *,
+    budget: int,
+    window: int,
+    as_json: bool,
+    environment: Mapping[str, str] | None = None,
+    transport_factory: Callable[[], object] | None = None,
+) -> int:
+    """Probe the configured endpoints, retain everything, and report.
+
+    ``transport_factory`` is the same seam the audit already declares: the
+    instrument's whole design is that the socket is a parameter, so the command
+    itself can be driven end to end against a simulated endpoint rather than
+    being the one layer nobody exercises.
+    """
+
+    from .config import load_epoch_config, read_environment, resolve_providers
+    from .evidence import EvidenceStore
+    from .preflight import (
+        run_preflight,
+        validate_budget,
+        validate_window,
+        write_preflight_report,
+    )
+    from .transport import AuditRpcClient, HttpxTransport
+
+    model = load_epoch_config(config_path)
+    merged = read_environment(config_path, environment=environment)
+    # Both are checked before anything is created or sent. A refusal that has
+    # already opened an evidence directory is a refusal that left a mess.
+    validate_budget(budget)
+    validate_window(window)
+    providers = resolve_providers(model, environment=merged)
+
+    output_dir = Path(results_dir)
+    evidence = EvidenceStore(output_dir / "evidence")
+    build_transport = transport_factory or HttpxTransport
+
+    def client_factory(provider, declared: int):  # type: ignore[no-untyped-def]
+        return AuditRpcClient(
+            provider=provider.name,
+            url=provider.rpc_url,
+            endpoint_fingerprint=provider.endpoint_fingerprint,
+            transport=build_transport(),  # type: ignore[operator]
+            evidence=evidence,
+            commitment=model.scope.commitment,
+            rps=provider.rps,
+            max_requests=declared,
+            max_retries=model.limits.max_retries,
+        )
+
+    report = await run_preflight(
+        config=model,
+        providers=providers,
+        evidence=evidence,
+        client_factory=client_factory,
+        window=window,
+        budget=budget,
+    )
+    report_path = write_preflight_report(report, results_dir=output_dir)
+    if as_json:
+        print(json.dumps(report.to_payload(), indent=2, sort_keys=True))
+    else:
+        print(report.describe())
+    print(f"preflight report: {report_path}")
+    print(f"evidence: {report.evidence_root}")
+    return EXIT_COMPLETE if report.passed else EXIT_FAILED
+
+
 def probe_car_command(car: str, *, max_blocks: int | None, as_json: bool) -> int:
     """Report what an archive contains, so a schema assumption can be checked."""
 
@@ -246,6 +365,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (ReplayError, EvidenceError, ConfigError, ValueError) as exc:
             print(f"error: {exc}")
             return EXIT_FAILED
+    if args.command == "preflight":
+        from .evidence import EvidenceError
+        from .preflight import PreflightError
+
+        try:
+            operation = partial(
+                preflight_command,
+                args.config,
+                args.results_dir,
+                budget=args.budget,
+                window=args.window,
+                as_json=args.json,
+            )
+            return anyio.run(operation, backend="asyncio")
+        except (PreflightError, ConfigError, EvidenceError, ValueError) as exc:
+            print(f"error: {exc}")
+            return EXIT_FAILED
     if args.command == "probe-car":
         from .groundtruth import GroundTruthError
 
@@ -281,6 +417,7 @@ __all__ = [
     "MAX_GET_BLOCKS_SLOTS",
     "build_parser",
     "main",
+    "preflight_command",
     "probe_car_command",
     "replay_command",
     "run_epoch_audit_command",

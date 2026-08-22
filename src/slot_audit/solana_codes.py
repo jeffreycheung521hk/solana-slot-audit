@@ -10,15 +10,57 @@ single place stating the reasoning. This module is that place.
 **Provenance of the table.** The codes and names below are transcribed from
 Solana's ``RpcCustomError`` enum. They have **not** been verified against a live
 node from this repository, and the semantic classifications are this project's
-reading of them, not an upstream guarantee. That gap is exactly what a live
-preflight probe would close; until one exists, treat the classifications as
-declared-and-testable rather than confirmed.
+reading of them, not an upstream guarantee. Treat the classifications as
+declared-and-testable rather than confirmed; :data:`TABLE_PROVENANCE` says so in
+machine-readable form.
+
+:mod:`slot_audit.preflight` narrows that gap without closing it, and the
+distinction matters enough to state here. A preflight run observes what specific
+endpoints actually answer, and records each confirmation against the fingerprint
+of the endpoint that gave it. It does **not** write back to this table, and
+nothing in this module ever becomes "verified" because a probe succeeded: two
+endpoints agreeing tells you about those two endpoints. An observation about
+Solana would need a population this instrument does not have.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
+
+
+@dataclass(frozen=True, slots=True)
+class TableProvenance:
+    """Where this table came from, and what has and has not checked it."""
+
+    source: str
+    verified_against_live_endpoint: bool
+    note: str
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "source": self.source,
+            "verified_against_live_endpoint": self.verified_against_live_endpoint,
+            "note": self.note,
+        }
+
+
+#: The table's own account of itself, carried into every report that relies on
+#: it. ``verified_against_live_endpoint`` is a constant ``False`` and is meant to
+#: stay that way: a preflight confirms codes *for the endpoints it probed*, and
+#: that record lives in the preflight report keyed by endpoint fingerprint, not
+#: here. There is deliberately no code path that flips this flag.
+TABLE_PROVENANCE = TableProvenance(
+    source="transcribed from Solana's RpcCustomError enum",
+    verified_against_live_endpoint=False,
+    note=(
+        "the semantic classifications are this project's reading, not an upstream "
+        "guarantee; a preflight run confirms individual codes against the specific "
+        "endpoints it probed and records that confirmation per endpoint "
+        "fingerprint, which is a statement about those endpoints and not about "
+        "Solana"
+    ),
+)
 
 
 class RpcErrorCode(IntEnum):
@@ -205,6 +247,8 @@ def describe(code: int | None) -> str:
 
 __all__ = [
     "CODE_SEMANTICS",
+    "TABLE_PROVENANCE",
+    "TableProvenance",
     "DENIAL_CODES",
     "RETENTION_CODES",
     "RETRYABLE_CODES",
