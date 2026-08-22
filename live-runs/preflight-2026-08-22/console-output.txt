@@ -1,0 +1,28 @@
+preflight: PASS
+
+provider-a (endpoint 1843f84807e97704…, 9/16 attempts)
+  endpoint_version: result [within table] -- the endpoint reported version 4.2.0-rc.1
+  finalized_slot: result [within table] -- the endpoint's finalized slot was 440945496
+  min_context_slot_enforced: -32016 [within table] -- MIN_CONTEXT_SLOT_NOT_REACHED (-32016): the node has not yet reached the requested context slot; transient, and directly relevant to the exact-pinned-slot policy. asked for the system program at a context slot 1000000000 beyond the endpoint's own finalized slot
+  recent_range_enumeration: result [within table] -- enumerated slots 440940497-440945496; the endpoint returned 4997 of 5000 positions
+  skipped_slot_denial: -32009 [within table] -- LONG_TERM_STORAGE_SLOT_SKIPPED (-32009): the provider's long-term storage states this slot was skipped; a denial that no block exists here. slot 440943515 was absent from this endpoint's own enumeration of the window
+  configured_epoch_reach: result [within table] -- asked for the configured epoch's first slot 43200000
+  provenance: endpoint 1843f84807e977044c9c6643ccc4d189fe7a2ee89a48db161dd735ea540f5170 (host 661c55f6ddfe7a53ee596d04961b1e9e438264f433cc66d79029ac69aa6223f8, 4.2.0-rc.1) answered -32016 (MIN_CONTEXT_SLOT_NOT_REACHED), -32009 (LONG_TERM_STORAGE_SLOT_SKIPPED) as this build's codes table declares. That is a statement about this endpoint at this version and this moment. It is not a statement about the other configured endpoint, about any other provider, or about Solana, and it does not alter the codes table, which remains marked unverified.
+
+provider-b (endpoint d9ac6a03a838a0af…, 9/16 attempts)
+  endpoint_version: result [within table] -- the endpoint reported version 4.2.0
+  finalized_slot: result [within table] -- the endpoint's finalized slot was 440945503
+  min_context_slot_enforced: -32016 [within table] -- MIN_CONTEXT_SLOT_NOT_REACHED (-32016): the node has not yet reached the requested context slot; transient, and directly relevant to the exact-pinned-slot policy. asked for the system program at a context slot 1000000000 beyond the endpoint's own finalized slot
+  recent_range_enumeration: result [within table] -- enumerated slots 440940504-440945503; the endpoint returned 4997 of 5000 positions
+  skipped_slot_denial: -32007 [within table] -- SLOT_SKIPPED (-32007): the provider states this slot was skipped, or is missing after a ledger jump; a denial that no block exists here. slot 440943515 was absent from this endpoint's own enumeration of the window
+  configured_epoch_reach: result [within table] -- asked for the configured epoch's first slot 43200000
+  provenance: endpoint d9ac6a03a838a0af0efc7461cda24e7ab521ec00c4cb8cbbf22b31322e34ced3 (host e064ac39da97365a0a4ee3e003f4c0c93807f7388ce477bc5591465401e3a185, 4.2.0) answered -32016 (MIN_CONTEXT_SLOT_NOT_REACHED), -32007 (SLOT_SKIPPED) as this build's codes table declares. That is a statement about this endpoint at this version and this moment. It is not a statement about the other configured endpoint, about any other provider, or about Solana, and it does not alter the codes table, which remains marked unverified.
+
+[PASS] preflight_endpoint_reachable: 2 endpoint(s) probed; 0 did not answer
+[PASS] preflight_probe_plan_completed: 6 declared probe(s) x 2 endpoint(s); 0 not performed
+[PASS] preflight_observations_within_table: every answer was one the codes table declares possible
+[PASS] preflight_call_budget_respected: every endpoint completed the plan inside its declared budget
+[PASS] preflight_reaches_configured_epoch: no endpoint reported the configured epoch as pruned
+[PASS] preflight_evidence_retained: every observation cites retained bytes that still hash correctly
+preflight report: results/preflight-live-wide/preflight.json
+evidence: results/preflight-live-wide/evidence
