@@ -8,7 +8,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from slot_audit.cli import EXIT_COMPLETE, EXIT_FAILED, build_parser, main
+from slot_audit.cli import EXIT_COMPLETE, EXIT_FAILED, EXIT_PARTIAL, build_parser, main
 from slot_audit.evidence import EvidenceStore, build_provenance, utc_now
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -298,6 +298,172 @@ class AuditCommandRefusalTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class AuditProgressCommandTests(unittest.IsolatedAsyncioTestCase):
+    """The --progress flag, driven through the real command end to end.
+
+    Until now the audit command was the one layer no test reached: it built its
+    own transport, so nothing could run it. ``preflight_command`` already
+    declares a ``transport_factory`` seam and says why; this uses the same seam
+    on the audit command, because a flag whose only test is ``parse_args`` is a
+    flag nobody has executed.
+
+    What these tests are actually about is the separation. stdout carries four
+    lines a runbook reads. stderr carries the heartbeat. The flag must move the
+    second without moving the first by a single byte.
+    """
+
+    LEAK_URLS = (
+        "https://alpha.invalid/rpc?api-key=alpha-progress-secret",
+        "https://bravo.invalid/rpc?api-key=bravo-progress-secret",
+    )
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+
+    async def _run_command(self, name: str, *, progress: bool):
+        """Run the production command against the fixture ledger."""
+
+        import os
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+
+        import yaml
+
+        from slot_audit.cli import run_epoch_audit_command
+        from slot_audit.groundtruth import PINNED_EPOCH_GROUND_TRUTH
+        from slot_audit.negative_controls import (
+            build_control_config,
+            build_simulated_epoch,
+            control_token_scope,
+        )
+        from slot_audit.transport import ScriptedTransport
+        from tests.epoch_support import SimulatedProviderLedger, _materialize
+
+        directory = self.tmp_path / name
+        directory.mkdir(parents=True)
+        epoch = build_simulated_epoch()
+        car_path = _materialize(directory, epoch, car_bytes=None, write_car=True)
+        model = build_control_config(epoch)
+        config_path = directory / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump(model.model_dump(mode="json"), sort_keys=False),
+            encoding="utf-8",
+        )
+        ledger = SimulatedProviderLedger(epoch, scope=control_token_scope())
+
+        previous = dict(os.environ)
+        out, err = io.StringIO(), io.StringIO()
+        # The command looks its spec up in the build's pinned table rather than
+        # accepting one, which is correct for production and means a fixture
+        # epoch has to be pinned the way a real one would be. Patched here, in
+        # the test, so no fixture ever reaches the shipped table.
+        pinned = mock.patch.dict(
+            PINNED_EPOCH_GROUND_TRUTH, {epoch.spec.epoch: epoch.spec}
+        )
+        try:
+            pinned.start()
+            self.addCleanup(pinned.stop)
+            os.environ.update(
+                {
+                    # The env var *names* come from the config, not from a guess:
+                    # the control config calls them CONTROL_PROVIDER_*_URL.
+                    **{
+                        provider.url_env: url
+                        for provider, url in zip(
+                            model.providers, self.LEAK_URLS, strict=True
+                        )
+                    },
+                    model.ground_truth.car_path_env: str(car_path),
+                }
+            )
+            with redirect_stdout(out), redirect_stderr(err):
+                code = await run_epoch_audit_command(
+                    str(config_path),
+                    str(directory / "out"),
+                    chunk_size=epoch.spec.scheduled_slot_positions,
+                    progress=progress,
+                    transport_factory=lambda: ScriptedTransport(ledger.handle),
+                )
+        finally:
+            os.environ.clear()
+            os.environ.update(previous)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_typed_flag_actually_reaches_the_command(self) -> None:
+        """The link the end-to-end tests below cannot see.
+
+        Those call ``run_epoch_audit_command`` directly, so deleting the
+        ``progress=args.progress`` line in the dispatch left every one of them
+        green -- found by mutation. An operator typing --progress would have got
+        silence with nothing to notice it. This asserts the wiring itself.
+        """
+
+        from unittest import mock
+
+        seen: dict[str, object] = {}
+
+        async def fake(*args: object, **kwargs: object) -> int:
+            seen.update(kwargs)
+            return EXIT_COMPLETE
+
+        for flag, expected in ((["--progress"], True), ([], False)):
+            with self.subTest(flag=flag or "<none>"):
+                seen.clear()
+                with mock.patch("slot_audit.cli.run_epoch_audit_command", fake):
+                    code = main(
+                        [
+                            "audit",
+                            "--config",
+                            CONFIG,
+                            "--results-dir",
+                            str(self.tmp_path / "wiring"),
+                            *flag,
+                        ]
+                    )
+                self.assertEqual(code, EXIT_COMPLETE)
+                self.assertEqual(seen.get("progress"), expected)
+
+    async def test_without_the_flag_the_run_says_nothing_while_it_works(self) -> None:
+        code, out, err = await self._run_command("quiet", progress=False)
+
+        self.assertEqual(err, "")
+        self.assertIn("instrument validation:", out)
+        self.assertIn("result:", out)
+        self.assertIn(code, {EXIT_COMPLETE, EXIT_PARTIAL})
+
+    async def test_the_flag_moves_stderr_and_leaves_stdout_byte_identical(self) -> None:
+        """The sharp one. A runbook parses stdout; the flag must not touch it."""
+
+        quiet_code, quiet_out, quiet_err = await self._run_command("a", progress=False)
+        loud_code, loud_out, loud_err = await self._run_command("b", progress=True)
+
+        # The results directory is the only thing that legitimately differs.
+        self.assertEqual(
+            quiet_out.replace("/a/", "/X/"), loud_out.replace("/b/", "/X/")
+        )
+        self.assertEqual(quiet_code, loud_code)
+        self.assertEqual(quiet_err, "")
+        self.assertTrue(loud_err.strip(), "the flag produced no progress at all")
+        for expected in ("run_started", "collection_started", "shard_sealed", "run_completed"):
+            self.assertIn(expected, loud_err)
+
+    async def test_the_heartbeat_carries_no_credential(self) -> None:
+        """The endpoints' URLs hold API keys. stderr gets fingerprints."""
+
+        _code, out, err = await self._run_command("creds", progress=True)
+
+        for body in (out, err):
+            for url in self.LEAK_URLS:
+                self.assertNotIn(url, body)
+            self.assertNotIn("api-key", body)
+            self.assertNotIn("alpha-progress-secret", body)
+            self.assertNotIn("bravo-progress-secret", body)
+            self.assertNotIn("https://", body)
+        self.assertIn("endpoint=", err)
 
 
 class VerifyShardedEvidenceCommandTests(unittest.IsolatedAsyncioTestCase):
