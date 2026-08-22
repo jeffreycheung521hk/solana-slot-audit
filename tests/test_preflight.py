@@ -92,6 +92,31 @@ class ConformingEndpointTests(PreflightTestCase):
         for endpoint in report.endpoints:
             self.assertEqual(endpoint.confirmed_codes(), (-32016, -32007))
 
+    async def test_a_passing_preflight_cannot_have_established_nothing(self) -> None:
+        """The shape of a vacuous pass, closed off explicitly.
+
+        Two probes admit only error codes, so if the run passes they were both
+        performed and both answered in the table -- which means every endpoint
+        confirmed at least two codes. A pass with an empty confirmation list
+        would be the preflight reporting success at having asked nothing.
+        """
+
+        report = await self._run()
+
+        self.assertTrue(report.passed, report.describe())
+        for endpoint in report.endpoints:
+            with self.subTest(provider=endpoint.provider):
+                self.assertGreaterEqual(len(endpoint.confirmed_codes()), 2)
+        code_only = [
+            probe
+            for probe in PROBE_PLAN
+            if all(isinstance(item, int) for item in probe.admissible)
+        ]
+        self.assertEqual(
+            [probe.probe_id for probe in code_only],
+            ["min_context_slot_enforced", "skipped_slot_denial"],
+        )
+
     async def test_the_declared_minimum_budget_actually_completes_the_plan(self) -> None:
         """The floor has to be a floor that works, not one that looks tidy.
 
@@ -284,6 +309,11 @@ class NotPerformedIsNotPassedTests(PreflightTestCase):
         self.assert_gate(report, "preflight_probe_plan_completed", GateStatus.FAIL)
         self.assertFalse(report.endpoints[1].reachable)
         self.assertEqual(report.endpoints[1].confirmed_codes(), ())
+        # And it says so, rather than producing an empty-but-confident sentence.
+        statement = report.endpoints[1].scoped_confirmation()
+        self.assertIn("confirmed no error codes", statement)
+        self.assertIn("remains unverified against any live endpoint", statement)
+        self.assertIn(report.endpoints[1].endpoint_fingerprint, statement)
         # Reachable endpoints are still reported as reachable.
         self.assertTrue(report.endpoints[0].reachable)
 
