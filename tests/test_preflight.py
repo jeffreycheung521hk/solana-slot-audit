@@ -50,6 +50,7 @@ from slot_audit.preflight import (
 from slot_audit.solana_codes import TABLE_PROVENANCE
 from tests.preflight_support import (
     EndpointBehaviour,
+    ServesRaw,
     block_cleaned_up_message,
     run_preflight_fixture,
 )
@@ -416,6 +417,123 @@ class PrunedEpochTests(PreflightTestCase):
 
         self.assertTrue(report.passed, report.describe())
         self.assertFalse(report.endpoints[0].prunes_configured_epoch)
+
+
+class ServedBlockShapeTests(PreflightTestCase):
+    """A successful response is not the same thing as a served block.
+
+    ``configured_epoch_reach`` is the only probe admitting ``RESULT`` whose
+    passing answer is a *claim*: that this endpoint still holds the epoch the
+    audit is about to spend twenty hours collecting. Taking any 200 as that
+    claim is how a preflight hands back a false ready.
+    """
+
+    async def _epoch_answered_with(self, name: str, value: Any):
+        return await self._run(
+            name, behaviours={"control-a": EndpointBehaviour(epoch_reach=ServesRaw(value))}
+        )
+
+    def _epoch_observation(self, report, index: int = 0):
+        return next(
+            item
+            for item in report.endpoints[index].observations
+            if item.probe_id == "configured_epoch_reach"
+        )
+
+    async def test_a_bare_integer_is_not_a_served_epoch(self) -> None:
+        """The reviewer's attack: the endpoint answers this probe with 42."""
+
+        report = await self._epoch_answered_with("scalar", 42)
+
+        self.assertFalse(report.passed, report.describe())
+        self.assert_gate(report, "preflight_observations_within_table", GateStatus.FAIL)
+        observation = self._epoch_observation(report)
+        self.assertEqual(observation.outcome, "malformed_result")
+        self.assertFalse(observation.within_table)
+        # Named, with the admissible set beside it, in the gate's own metrics.
+        outside = report.assessment.gate(
+            "preflight_observations_within_table"
+        ).metrics["outside_table"]
+        self.assertIn("control-a:configured_epoch_reach=malformed_result", outside)
+        self.assertIn("result", outside)  # the admissible set is spelled out
+        # It confirms nothing, and it is not a pruned endpoint either: the
+        # retention gate must not absorb a shape failure.
+        self.assertIsNone(observation.confirmed_code)
+        self.assertFalse(report.endpoints[0].prunes_configured_epoch)
+        self.assert_gate(report, "preflight_reaches_configured_epoch", GateStatus.PASS)
+        # The other endpoint answered honestly and is untouched.
+        self.assertEqual(report.endpoints[1].outside_table, ())
+
+    async def test_an_object_with_no_block_in_it_is_not_a_served_epoch(self) -> None:
+        """The obvious second move once a scalar stops working."""
+
+        report = await self._epoch_answered_with("shapeless", {"status": "ok"})
+
+        self.assertFalse(report.passed, report.describe())
+        self.assert_gate(report, "preflight_observations_within_table", GateStatus.FAIL)
+        self.assertEqual(self._epoch_observation(report).outcome, "malformed_result")
+
+    async def test_an_honest_block_through_the_same_path_still_passes(self) -> None:
+        """The control. Without it the two tests above prove only that
+        ``ServesRaw`` breaks things, rather than that the shape check does."""
+
+        report = await self._epoch_answered_with(
+            "honest",
+            {
+                "blockhash": "simulated-blockhash-1",
+                "previousBlockhash": "simulated-blockhash-0",
+                "parentSlot": 0,
+                "blockHeight": 1,
+            },
+        )
+
+        self.assertTrue(report.passed, report.describe())
+        observation = self._epoch_observation(report)
+        self.assertEqual(observation.outcome, RESULT)
+        self.assertTrue(observation.within_table)
+        for gate_id in PREFLIGHT_MANDATORY_GATES:
+            self.assert_gate(report, gate_id, GateStatus.PASS)
+
+    async def test_a_null_block_is_refused_here_though_the_audit_accepts_one(
+        self,
+    ) -> None:
+        """A deliberate asymmetry, pinned so it stays deliberate.
+
+        ``audit.py``'s ``_denies_block`` reads a null ``getBlock`` result as the
+        provider saying "no block here" -- a real shape, with a real meaning, that
+        the collection pass handles. This probe refuses it, so an endpoint that
+        answers null instead of -32007 fails the preflight even though the audit
+        proper could have worked with it.
+
+        That follows the module's declared stance rather than contradicting it:
+        an endpoint using these codes differently is one this instrument cannot
+        reason about, and the retention question in particular ("do you still
+        hold this epoch") must not be satisfiable by an absence. It errs toward
+        refusing a workable endpoint, never toward clearing an unworkable one.
+
+        It is recorded here rather than argued in a comment because it is the
+        most plausible real-world trigger of the new refusal, and because the
+        alternative -- admitting null as a fourth kind of denial -- is a change
+        to the declared probe plan, which is not something to drift into.
+        """
+
+        report = await self._epoch_answered_with("null", None)
+
+        self.assertFalse(report.passed, report.describe())
+        observation = self._epoch_observation(report)
+        self.assertEqual(observation.outcome, "malformed_result")
+        self.assertIn("NoneType", observation.detail)
+
+    async def test_the_refusal_quotes_no_provider_bytes(self) -> None:
+        """A new refusal path is a new place for prose to escape."""
+
+        leak = "api-key=epoch-shape-leak"
+        report = await self._epoch_answered_with("prose", {"note": leak})
+
+        detail = self._epoch_observation(report).detail
+        self.assertNotIn(leak, detail)
+        self.assertIn("dict", detail)  # the type name, and nothing else
+        self.assertNotIn(leak, json.dumps(report.to_payload()["assessment"]))
 
 
 class FirstAvailableBlockTests(PreflightTestCase):

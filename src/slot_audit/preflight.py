@@ -629,6 +629,27 @@ def _validated_version(result: Any) -> tuple[str | None, bool]:
     return raw, False
 
 
+def _served_block(result: Any) -> bool:
+    """Whether a ``getBlock`` result is shaped like a block at all.
+
+    Not a decode -- the audit's decoder does that later, over retained bytes.
+    This is the discipline ``getSlot``'s answer already gets: a returned value of
+    the wrong kind is not an answer to the question that was asked. An endpoint
+    replying ``42`` to "do you still hold the configured epoch" has served no
+    block, and a preflight that reads it as one emits the false-ready signal this
+    module exists to prevent.
+
+    ``blockhash`` is the field to test because it is the one a node cannot omit:
+    it is non-optional in ``UiConfirmedBlock``, so it survives the
+    ``transactionDetails: none`` and ``rewards: false`` this probe asks for. An
+    endpoint that drops it is one whose blocks the collection pass could not
+    decode either, which is a thing to learn in six calls rather than in hour
+    twenty.
+    """
+
+    return isinstance(result, Mapping) and isinstance(result.get("blockhash"), str)
+
+
 def _first_available_block(message: str | None) -> int | None:
     """Lift the one integer worth keeping out of a -32001 message.
 
@@ -854,6 +875,26 @@ async def probe_endpoint(
             ),
         )
     )
+    if observations[-1].outcome == RESULT and not _served_block(epoch_call.result):
+        # The same rule finalized_slot gets, for the same reason. This probe is
+        # the only one admitting RESULT whose passing answer is a *claim* -- that
+        # the endpoint still holds the epoch -- so accepting any successful
+        # response as one lets an endpoint answer the audit's single most
+        # expensive precondition with anything at all. Only the type name is
+        # reported; what actually arrived is in the retained bytes.
+        observations[-1] = ProbeObservation(
+            probe_id="configured_epoch_reach",
+            performed=True,
+            outcome="malformed_result",
+            detail=(
+                f"asked for the configured epoch's first slot "
+                f"{configured_first_slot}; the endpoint returned a "
+                f"{type(epoch_call.result).__name__} with no block in it, which "
+                "is not a served block and is not being read as one"
+            ),
+            evidence=observations[-1].evidence,
+            attempts=observations[-1].attempts,
+        )
 
     return EndpointPreflight(
         provider=provider.name,

@@ -468,6 +468,31 @@ class PreflightCommandTests(unittest.TestCase):
         self.assertIn("[FAIL] preflight_observations_within_table", output)
         self.assertIn("-32099", output)
 
+    def test_an_endpoint_answering_the_epoch_probe_with_a_scalar_exits_non_zero(
+        self,
+    ) -> None:
+        """The exact shape of a false ready, measured where an operator sees it.
+
+        Six green gates and exit 0 over an endpoint that answered the audit's
+        most expensive precondition -- do you still hold this epoch -- with the
+        integer 42. The report object refusing it is not enough; the command's
+        exit code is what a runbook branches on.
+        """
+
+        from tests.preflight_support import EndpointBehaviour, ServesRaw
+
+        code, output = self._simulated_main(
+            [],
+            behaviour=EndpointBehaviour(
+                finalized_slot=300_000_000, epoch_reach=ServesRaw(42)
+            ),
+        )
+
+        self.assertEqual(code, EXIT_FAILED, output)
+        self.assertIn("preflight: FAIL", output)
+        self.assertIn("[FAIL] preflight_observations_within_table", output)
+        self.assertIn("configured_epoch_reach: malformed_result", output)
+
     def test_the_command_output_never_echoes_a_credential(self) -> None:
         code, output = self._simulated_main([])
 

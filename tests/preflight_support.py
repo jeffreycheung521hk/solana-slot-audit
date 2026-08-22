@@ -5,8 +5,9 @@ credentials, and running it is the operator's action, not this repository's. So
 every property it claims has to be established against endpoints that behave
 badly on purpose: one that ignores ``minContextSlot``, one that serves a block it
 just omitted from its own enumeration, one that has pruned the audited epoch, one
-that answers with a code the table has never heard of, and one that writes a URL
-into its version string.
+that answers with a code the table has never heard of, one that answers the
+epoch-reach question with a bare integer, and one that writes a URL into its
+version string.
 
 Each of those is a real thing an endpoint does. The fixture exists so that the
 preflight's fail-closed behaviour is executed rather than asserted.
@@ -60,6 +61,21 @@ def block_cleaned_up_message(slot: int, first_available_block: int) -> str:
     )
 
 
+@dataclass(frozen=True)
+class ServesRaw:
+    """Answer the configured-epoch probe with this value, whatever it is.
+
+    Distinct from an ``int`` ``epoch_reach``, which means an error *code*: this
+    is a successful JSON-RPC ``result`` carrying whatever the endpoint felt like
+    sending. Real deployments produce this -- a caching layer or a load balancer
+    answering in front of the node, a gateway that rewrites responses -- and the
+    audit's most expensive precondition ("this endpoint still holds the epoch")
+    is exactly the one that must not be satisfiable by an arbitrary 200.
+    """
+
+    value: Any
+
+
 @dataclass
 class EndpointBehaviour:
     """Everything about the simulated endpoint a test might want to break."""
@@ -75,7 +91,8 @@ class EndpointBehaviour:
     min_context_code: int | None = -32016
     #: The code returned for a position the endpoint omitted from getBlocks.
     skipped_slot_code: int | None = -32007
-    #: "served", "skipped", "pruned", or an int error code to raise instead.
+    #: "served", "skipped", "pruned", an int error code to raise instead, or a
+    #: :class:`ServesRaw` holding a successful result that is not a block.
     epoch_reach: Any = "served"
     first_available_block: int = 380_000_000
     #: Text the endpoint puts in its error messages. Provider-controlled prose.
@@ -159,6 +176,9 @@ class SimulatedEndpoint:
                     )
                 ),
             )
+        if isinstance(reach, ServesRaw):
+            # Checked before the int branch: a raw 42 is a *result*, not a code.
+            return reach.value
         if isinstance(reach, int):
             raise ScriptedRpcError(reach, self._prose("something else entirely"))
         raise AssertionError(f"unknown epoch_reach {reach!r}")
@@ -241,6 +261,7 @@ __all__ = [
     "SIMULATED_FINALIZED_SLOT",
     "SKIP_MODULUS",
     "EndpointBehaviour",
+    "ServesRaw",
     "SimulatedEndpoint",
     "block_cleaned_up_message",
     "control_providers",
