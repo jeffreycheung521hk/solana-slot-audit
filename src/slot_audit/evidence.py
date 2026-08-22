@@ -24,6 +24,15 @@ Three properties are load-bearing for audit use:
 * **Append-only runs.** A store refuses to open on a directory that already
   holds evidence, so a re-run can never quietly overwrite the record it is
   supposed to be checked against.
+* **Incremental sealing.** A full epoch is ~1.6 million files and a single
+  manifest describing them is ~322 MB written once, at the very end. A run that
+  dies in its twentieth hour would leave every one of those files unsealed and
+  therefore unverifiable. Evidence is instead written into *shards* -- one per
+  slot segment -- and each shard seals its own manifest the moment it completes.
+  :meth:`EvidenceStore.finalize` then writes a root manifest that is a manifest
+  of manifests. A sealed shard verifies on its own, without the root and without
+  its neighbours, so an interrupted run keeps everything it had finished; the
+  shards it had not finished are named as unsealed rather than silently ignored.
 """
 
 from __future__ import annotations
@@ -34,14 +43,39 @@ import os
 import platform
 import sys
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 MANIFEST_NAME = "manifest.json"
 PROVENANCE_NAME = "provenance.json"
-MANIFEST_VERSION = 1
+SHARD_MANIFEST_NAME = "shard-manifest.json"
+SHARDS_DIR = "shards"
+
+#: The format this build writes. Version 1 was a single flat manifest listing
+#: every file in the store; version 2 adds the shard tree described in the
+#: module docstring.
+MANIFEST_VERSION = 2
+
+#: Formats this build will read. A manifest whose version is outside this set is
+#: refused by name -- never read on a best-effort basis, because a v1 reader
+#: turned loose on a v2 store would see the shard tree as unmanifested files and
+#: a v2 reader turned loose on a v1 store would see no shards and call the run
+#: complete. Both failure modes are silent, which is the one thing an evidence
+#: format may not be.
+SUPPORTED_MANIFEST_VERSIONS = (1, 2)
+
+ROOT_MANIFEST_KIND = "root"
+SHARD_MANIFEST_KIND = "shard"
+
+#: Shard identifiers become directory names and are echoed in manifests, so they
+#: are restricted to a conservative, case-sensitive, path-safe alphabet.
+_SHARD_ID_CHARACTERS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+)
+_SHARD_ID_MAX_LENGTH = 128
 
 _RAW_DIR = "raw"
 _META_DIR = "meta"
@@ -50,6 +84,39 @@ _ARTIFACT_DIR = "artifacts"
 
 class EvidenceError(RuntimeError):
     """Evidence could not be retained, located, or verified."""
+
+
+def _validate_shard_id(shard_id: object) -> str:
+    """Refuse anything that could escape the store or collide with structure."""
+
+    if not isinstance(shard_id, str) or not shard_id:
+        raise EvidenceError("shard id must be a non-empty string")
+    if len(shard_id) > _SHARD_ID_MAX_LENGTH:
+        raise EvidenceError(
+            f"shard id must be at most {_SHARD_ID_MAX_LENGTH} characters"
+        )
+    if shard_id in {".", ".."}:
+        raise EvidenceError("shard id must not be a filesystem traversal")
+    bad = sorted(set(shard_id) - _SHARD_ID_CHARACTERS)
+    if bad:
+        raise EvidenceError(
+            f"shard id {shard_id!r} contains disallowed character(s): {bad}"
+        )
+    return shard_id
+
+
+def _validate_slot_range(slot_range: object) -> tuple[int, int] | None:
+    if slot_range is None:
+        return None
+    try:
+        first, last = slot_range  # type: ignore[misc]
+        first_slot = int(first)  # type: ignore[arg-type]
+        last_slot = int(last)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        raise EvidenceError("slot_range must be a pair of integers") from None
+    if last_slot < first_slot:
+        raise EvidenceError("slot_range must not end before it starts")
+    return (first_slot, last_slot)
 
 
 #: Read granularity for digesting files that do not fit in memory.
@@ -168,32 +235,121 @@ class CallEvidence:
 
 
 @dataclass(frozen=True, slots=True)
-class ManifestVerification:
-    """The closed-world comparison of a manifest against the filesystem."""
+class ShardRef:
+    """The root manifest's whole record of one sealed shard.
 
+    The root deliberately does **not** copy the shard's per-file digests: that is
+    the 322 MB monolith this format exists to avoid. It records the digest of the
+    shard's own manifest, which is enough to detect a rewritten shard manifest,
+    and the shard manifest is in turn enough to verify the shard's contents.
+    """
+
+    shard_id: str
+    index: int
+    manifest_path: str
+    sha256: str
+    byte_length: int
+    entry_count: int
+    opened_at: str
+    sealed_at: str
+    slot_range: tuple[int, int] | None = None
+
+    def __post_init__(self) -> None:
+        _validate_shard_id(self.shard_id)
+        if len(self.sha256) != 64 or any(c not in "0123456789abcdef" for c in self.sha256):
+            raise EvidenceError("shard manifest sha256 must be 64 lowercase hex characters")
+        if self.byte_length < 0 or self.entry_count < 0 or self.index < 0:
+            raise EvidenceError("shard counters cannot be negative")
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "shard_id": self.shard_id,
+            "index": self.index,
+            "manifest_path": self.manifest_path,
+            "sha256": self.sha256,
+            "byte_length": self.byte_length,
+            "entry_count": self.entry_count,
+            "opened_at": self.opened_at,
+            "sealed_at": self.sealed_at,
+            "slot_range": None if self.slot_range is None else list(self.slot_range),
+        }
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, object]) -> ShardRef:
+        try:
+            raw_range = payload.get("slot_range")
+            return cls(
+                shard_id=str(payload["shard_id"]),
+                index=int(payload["index"]),  # type: ignore[arg-type]
+                manifest_path=str(payload["manifest_path"]),
+                sha256=str(payload["sha256"]),
+                byte_length=int(payload["byte_length"]),  # type: ignore[arg-type]
+                entry_count=int(payload["entry_count"]),  # type: ignore[arg-type]
+                opened_at=str(payload["opened_at"]),
+                sealed_at=str(payload["sealed_at"]),
+                slot_range=_validate_slot_range(raw_range),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise EvidenceError(f"invalid shard reference: {type(exc).__name__}") from None
+
+    def describe(self) -> str:
+        span = (
+            "" if self.slot_range is None
+            else f" slots {self.slot_range[0]}-{self.slot_range[1]}"
+        )
+        return (
+            f"shard {self.shard_id}{span}: {self.entry_count} entr(ies), manifest "
+            f"{self.manifest_path} (sha256={self.sha256}, {self.byte_length} bytes)"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ShardVerification:
+    """One shard measured against its own sealed manifest."""
+
+    shard_id: str
+    sealed: bool = True
+    manifest_ok: bool = True
+    manifest_detail: str = ""
+    entry_count: int = 0
+    file_count: int = 0
     missing: tuple[str, ...] = ()
     modified: tuple[str, ...] = ()
     unexpected: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
-        return not (self.missing or self.modified or self.unexpected)
+        return (
+            self.sealed
+            and self.manifest_ok
+            and not (self.missing or self.modified or self.unexpected)
+        )
 
     def to_payload(self) -> dict[str, object]:
         return {
+            "shard_id": self.shard_id,
             "ok": self.ok,
+            "sealed": self.sealed,
+            "manifest_ok": self.manifest_ok,
+            "manifest_detail": self.manifest_detail,
+            "entry_count": self.entry_count,
+            "file_count": self.file_count,
             "missing": list(self.missing),
             "modified": list(self.modified),
             "unexpected": list(self.unexpected),
         }
 
     def describe(self) -> str:
-        if self.ok:
+        if not self.sealed:
             return (
-                "manifest verified: no missing, modified or unexpected files "
-                "(unsigned: this rules out damage and naive edits, not a forger "
-                "who also rewrote the manifest)"
+                f"shard {self.shard_id}: NOT SEALED -- {self.file_count} file(s) are "
+                "present but no shard manifest was written, so none of them can be "
+                f"verified ({self.manifest_detail})"
             )
+        if not self.manifest_ok:
+            return f"shard {self.shard_id}: manifest REJECTED -- {self.manifest_detail}"
+        if self.ok:
+            return f"shard {self.shard_id}: verified ({self.entry_count} entries)"
         parts = []
         if self.missing:
             parts.append(f"missing={list(self.missing)}")
@@ -201,7 +357,92 @@ class ManifestVerification:
             parts.append(f"modified={list(self.modified)}")
         if self.unexpected:
             parts.append(f"unexpected={list(self.unexpected)}")
-        return "manifest verification failed: " + "; ".join(parts)
+        return f"shard {self.shard_id}: FAILED -- " + "; ".join(parts)
+
+
+@dataclass(frozen=True, slots=True)
+class ManifestVerification:
+    """The closed-world comparison of a manifest against the filesystem."""
+
+    missing: tuple[str, ...] = ()
+    modified: tuple[str, ...] = ()
+    unexpected: tuple[str, ...] = ()
+    #: ``False`` when no root manifest exists: the run was interrupted before it
+    #: could seal. Sealed shards are still verified and reported; nothing about
+    #: the run as a whole is asserted.
+    root_sealed: bool = True
+    manifest_version: int = MANIFEST_VERSION
+    shards: tuple[ShardVerification, ...] = ()
+    #: Shard directories on disk that the root manifest does not declare.
+    undeclared_shards: tuple[str, ...] = ()
+    #: Root-level files that exist but cannot be checked because the run never
+    #: sealed. Reported rather than called "unexpected": nobody promised them.
+    unverified_root_files: tuple[str, ...] = ()
+
+    @property
+    def failed_shards(self) -> tuple[ShardVerification, ...]:
+        return tuple(shard for shard in self.shards if not shard.ok)
+
+    @property
+    def unsealed_shards(self) -> tuple[str, ...]:
+        return tuple(shard.shard_id for shard in self.shards if not shard.sealed)
+
+    @property
+    def ok(self) -> bool:
+        return (
+            self.root_sealed
+            and not (self.missing or self.modified or self.unexpected)
+            and not self.undeclared_shards
+            and all(shard.ok for shard in self.shards)
+        )
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "ok": self.ok,
+            "root_sealed": self.root_sealed,
+            "manifest_version": self.manifest_version,
+            "missing": list(self.missing),
+            "modified": list(self.modified),
+            "unexpected": list(self.unexpected),
+            "undeclared_shards": list(self.undeclared_shards),
+            "unsealed_shards": list(self.unsealed_shards),
+            "unverified_root_files": list(self.unverified_root_files),
+            "shards": [shard.to_payload() for shard in self.shards],
+        }
+
+    def describe(self) -> str:
+        shard_lines = [shard.describe() for shard in self.shards]
+        if self.ok:
+            head = (
+                "manifest verified: no missing, modified or unexpected files "
+                "(unsigned: this rules out damage and naive edits, not a forger "
+                "who also rewrote the manifest)"
+            )
+            if self.shards:
+                head += f"; {len(self.shards)} shard(s) verified"
+            return "\n".join([head, *shard_lines])
+        parts = []
+        if not self.root_sealed:
+            parts.append(
+                f"the run was never sealed: there is no {MANIFEST_NAME}, so "
+                f"{len(self.unverified_root_files)} root-level file(s) cannot be "
+                "verified at all and the run as a whole concludes nothing"
+            )
+        if self.missing:
+            parts.append(f"missing={list(self.missing)}")
+        if self.modified:
+            parts.append(f"modified={list(self.modified)}")
+        if self.unexpected:
+            parts.append(f"unexpected={list(self.unexpected)}")
+        if self.undeclared_shards:
+            parts.append(f"undeclared shard(s)={list(self.undeclared_shards)}")
+        if self.unsealed_shards:
+            parts.append(f"unsealed shard(s)={list(self.unsealed_shards)}")
+        failed = [shard.shard_id for shard in self.failed_shards if shard.sealed]
+        if failed:
+            parts.append(f"failed shard(s)={failed}")
+        head = "manifest verification failed: " + "; ".join(parts)
+        return "\n".join([head, *shard_lines])
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,6 +565,12 @@ class EvidenceStore:
         self._sequence = 0
         self._provenance: ToolProvenance | None = None
         self._finalized = False
+        self._open_shard: str | None = None
+        self._shard_order: list[str] = []
+        self._shard_local: dict[str, list[str]] = {}
+        self._shard_slot_range: dict[str, tuple[int, int] | None] = {}
+        self._shard_opened_at: dict[str, str] = {}
+        self._sealed_shards: dict[str, ShardRef] = {}
 
     @property
     def call_count(self) -> int:
@@ -335,7 +582,151 @@ class EvidenceStore:
 
     @property
     def entries(self) -> Mapping[str, EvidenceRef]:
+        """Every retained entry, root-level and sharded alike, by store path."""
+
         return dict(self._entries)
+
+    @property
+    def open_shard_id(self) -> str | None:
+        return self._open_shard
+
+    @property
+    def sealed_shards(self) -> tuple[ShardRef, ...]:
+        return tuple(
+            self._sealed_shards[shard_id]
+            for shard_id in self._shard_order
+            if shard_id in self._sealed_shards
+        )
+
+    @property
+    def unsealed_shard_ids(self) -> tuple[str, ...]:
+        return tuple(
+            shard_id for shard_id in self._shard_order if shard_id not in self._sealed_shards
+        )
+
+    @property
+    def structural_paths(self) -> frozenset[str]:
+        """Files that carry the manifest structure rather than being listed by it.
+
+        The root manifest cannot list itself, and it records each shard manifest
+        by digest in its ``shards`` array rather than as an ordinary entry. A
+        closed-world check therefore has to know about these by name instead of
+        treating them as unmanifested intruders.
+        """
+
+        return frozenset(
+            {MANIFEST_NAME}
+            | {ref.manifest_path for ref in self._sealed_shards.values()}
+            | {
+                f"{SHARDS_DIR}/{shard_id}/{SHARD_MANIFEST_NAME}"
+                for shard_id in self._shard_order
+            }
+        )
+
+    def shard_entries(self, shard_id: str) -> tuple[str, ...]:
+        """The store paths recorded into one shard, in write order."""
+
+        if shard_id not in self._shard_local:
+            raise EvidenceError(f"no shard {shard_id!r} was opened in this store")
+        return tuple(
+            f"{SHARDS_DIR}/{shard_id}/{local}" for local in self._shard_local[shard_id]
+        )
+
+    # -- shards -------------------------------------------------------------
+
+    def open_shard(
+        self, shard_id: str, *, slot_range: tuple[int, int] | None = None
+    ) -> str:
+        """Begin a shard; everything recorded until it seals belongs to it."""
+
+        if self._finalized:
+            raise EvidenceError("evidence store is finalized; no further writes are allowed")
+        if self._open_shard is not None:
+            raise EvidenceError(
+                f"shard {self._open_shard!r} is still open; seal it before opening "
+                f"{shard_id!r}"
+            )
+        _validate_shard_id(shard_id)
+        if shard_id in self._shard_local:
+            raise EvidenceError(
+                f"shard {shard_id!r} was already opened in this store; a shard is "
+                "sealed once and never reopened"
+            )
+        checked_range = _validate_slot_range(slot_range)
+        self._open_shard = shard_id
+        self._shard_order.append(shard_id)
+        self._shard_local[shard_id] = []
+        self._shard_slot_range[shard_id] = checked_range
+        self._shard_opened_at[shard_id] = utc_now()
+        # Created eagerly, and deliberately: a shard directory with no manifest
+        # in it is exactly the signal that a run stopped here.
+        (self.root / SHARDS_DIR / shard_id).mkdir(parents=True, exist_ok=True)
+        return shard_id
+
+    def seal_shard(self) -> ShardRef:
+        """Write the open shard's manifest atomically and close it forever."""
+
+        if self._open_shard is None:
+            raise EvidenceError("no shard is open, so there is nothing to seal")
+        shard_id = self._open_shard
+        locals_in_order = list(self._shard_local[shard_id])
+        slot_range = self._shard_slot_range[shard_id]
+        opened_at = self._shard_opened_at[shard_id]
+        sealed_at = utc_now()
+        payload = {
+            "manifest_version": MANIFEST_VERSION,
+            "manifest_kind": SHARD_MANIFEST_KIND,
+            "shard_id": shard_id,
+            "slot_range": None if slot_range is None else list(slot_range),
+            "opened_at": opened_at,
+            "sealed_at": sealed_at,
+            "entry_count": len(locals_in_order),
+            # Shard-relative, so a shard verifies without knowing where it lives.
+            "write_order": locals_in_order,
+            "entries": [
+                {
+                    "relative_path": local,
+                    "sha256": self._entries[f"{SHARDS_DIR}/{shard_id}/{local}"].sha256,
+                    "byte_length": self._entries[
+                        f"{SHARDS_DIR}/{shard_id}/{local}"
+                    ].byte_length,
+                }
+                for local in sorted(locals_in_order)
+            ],
+        }
+        data = canonical_json(payload) + b"\n"
+        manifest_path = f"{SHARDS_DIR}/{shard_id}/{SHARD_MANIFEST_NAME}"
+        _atomic_write_bytes(self.root / manifest_path, data)
+        ref = ShardRef(
+            shard_id=shard_id,
+            index=self._shard_order.index(shard_id),
+            manifest_path=manifest_path,
+            sha256=sha256_hex(data),
+            byte_length=len(data),
+            entry_count=len(locals_in_order),
+            opened_at=opened_at,
+            sealed_at=sealed_at,
+            slot_range=slot_range,
+        )
+        self._sealed_shards[shard_id] = ref
+        self._open_shard = None
+        return ref
+
+    @contextmanager
+    def shard(
+        self, shard_id: str, *, slot_range: tuple[int, int] | None = None
+    ) -> Iterator[EvidenceStore]:
+        """Open a shard and seal it **only** if the body completes.
+
+        There is no ``finally`` here on purpose. If the body raises, the shard is
+        left open and unsealed, which is what makes an interrupted run legible:
+        the work that finished is sealed and verifiable, and the segment that was
+        in flight is named as unsealed rather than passed off as complete.
+        """
+
+        self.open_shard(shard_id, slot_range=slot_range)
+        yield self
+        self.seal_shard()
 
     def set_provenance(self, provenance: ToolProvenance) -> None:
         self._provenance = provenance
@@ -344,15 +735,32 @@ class EvidenceStore:
     def provenance(self) -> ToolProvenance | None:
         return self._provenance
 
-    def _store(self, relative_path: str, data: bytes) -> EvidenceRef:
+    def _reserve(self, local_path: str) -> tuple[str, str | None]:
+        """Route a store-local path into the open shard, refusing double writes."""
+
         if self._finalized:
             raise EvidenceError("evidence store is finalized; no further writes are allowed")
+        shard = self._open_shard
+        relative_path = (
+            local_path if shard is None else f"{SHARDS_DIR}/{shard}/{local_path}"
+        )
         if relative_path in self._entries:
             raise EvidenceError(f"evidence path {relative_path!r} is already recorded")
+        return relative_path, shard
+
+    def _register(
+        self, relative_path: str, local_path: str, shard: str | None, ref: EvidenceRef
+    ) -> EvidenceRef:
+        self._entries[relative_path] = ref
+        if shard is not None:
+            self._shard_local[shard].append(local_path)
+        return ref
+
+    def _store(self, local_path: str, data: bytes) -> EvidenceRef:
+        relative_path, shard = self._reserve(local_path)
         ref = EvidenceRef(relative_path, sha256_hex(data), len(data))
         _atomic_write_bytes(self.root / relative_path, data)
-        self._entries[relative_path] = ref
-        return ref
+        return self._register(relative_path, local_path, shard, ref)
 
     def record_artifact(self, name: str, data: bytes) -> EvidenceRef:
         """Retain a derived artifact (frozen inference, ground truth, controls)."""
@@ -372,11 +780,8 @@ class EvidenceStore:
         reintroduce the memory ceiling streaming exists to remove.
         """
 
-        if self._finalized:
-            raise EvidenceError("evidence store is finalized; no further writes are allowed")
-        relative_path = f"{_ARTIFACT_DIR}/{name}"
-        if relative_path in self._entries:
-            raise EvidenceError(f"evidence path {relative_path!r} is already recorded")
+        local_path = f"{_ARTIFACT_DIR}/{name}"
+        relative_path, shard = self._reserve(local_path)
         target = self.root / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
@@ -398,8 +803,7 @@ class EvidenceStore:
             temporary.unlink(missing_ok=True)
             raise
         ref = EvidenceRef(relative_path, digest.hexdigest(), length)
-        self._entries[relative_path] = ref
-        return ref
+        return self._register(relative_path, local_path, shard, ref)
 
     def record_call(
         self,
@@ -454,22 +858,46 @@ class EvidenceStore:
 
         if self._finalized:
             raise EvidenceError("evidence store is already finalized")
+        if self._open_shard is not None:
+            # Sealing the shard here would paper over exactly the case this
+            # format exists to expose: a segment that never finished.
+            raise EvidenceError(
+                f"shard {self._open_shard!r} is still open; a run may not be sealed "
+                "while a shard is in flight"
+            )
+        unsealed = self.unsealed_shard_ids
+        if unsealed:
+            raise EvidenceError(
+                f"shard(s) {list(unsealed)} were opened but never sealed; a run may "
+                "not be sealed over an unsealed shard"
+            )
         chosen = provenance if provenance is not None else self._provenance
         if chosen is None:
             raise EvidenceError("tool provenance must be recorded before finalizing")
         self._provenance = chosen
         self._store(PROVENANCE_NAME, canonical_json(chosen.to_payload()) + b"\n")
+        root_level = [
+            path for path in self._entries if not path.startswith(f"{SHARDS_DIR}/")
+        ]
         manifest = {
             "manifest_version": MANIFEST_VERSION,
+            "manifest_kind": ROOT_MANIFEST_KIND,
             "generated_at": utc_now(),
-            "entry_count": len(self._entries),
+            "entry_count": len(root_level),
+            # The root manifest lists root-level entries only; a shard's entries
+            # live in the shard manifest it sealed for itself. This count is the
+            # total across both, so a reader can tell at a glance whether the
+            # shards it can see account for the whole run.
+            "total_entry_count": len(self._entries),
+            "shard_count": len(self._sealed_shards),
+            "shards": [ref.to_payload() for ref in self.sealed_shards],
             # Entries are sorted so the manifest is stable and diffable, but the
             # order in which evidence was *created* is itself audit-relevant:
             # it is what shows that a frozen inference preceded the ground truth
             # it is later compared against.
-            "write_order": list(self._entries),
+            "write_order": root_level,
             "entries": [
-                self._entries[path].to_payload() for path in sorted(self._entries)
+                self._entries[path].to_payload() for path in sorted(root_level)
             ],
         }
         data = canonical_json(manifest) + b"\n"
@@ -482,43 +910,22 @@ class EvidenceStore:
         return verify_manifest(self.root)
 
 
-def verify_manifest(root: str | Path) -> ManifestVerification:
-    """Compare a manifest against the directory in both directions.
-
-    Unsigned, so this establishes that the directory is internally consistent
-    with its own manifest -- not that either is authentic. See the module
-    docstring for what that does and does not rule out.
-    """
-
-    base = Path(root)
-    manifest_path = base / MANIFEST_NAME
-    if not manifest_path.is_file():
-        raise EvidenceError(f"no {MANIFEST_NAME} in {base}")
-    try:
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise EvidenceError(f"could not read {MANIFEST_NAME}: {type(exc).__name__}") from None
-    if not isinstance(payload, dict) or payload.get("manifest_version") != MANIFEST_VERSION:
-        raise EvidenceError("unsupported or invalid manifest version")
+def _declared_entries(payload: Mapping[str, object], *, what: str) -> dict[str, EvidenceRef]:
     raw_entries = payload.get("entries")
     if not isinstance(raw_entries, list):
-        raise EvidenceError("manifest entries are invalid")
+        raise EvidenceError(f"{what} entries are invalid")
     declared: dict[str, EvidenceRef] = {}
     for item in raw_entries:
         if not isinstance(item, Mapping):
-            raise EvidenceError("manifest entries are invalid")
+            raise EvidenceError(f"{what} entries are invalid")
         ref = EvidenceRef.from_payload(item)
         declared[ref.relative_path] = ref
+    return declared
 
-    present: set[str] = set()
-    for path in base.rglob("*"):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(base).as_posix()
-        if relative == MANIFEST_NAME:
-            continue
-        present.add(relative)
 
+def _compare(
+    base: Path, declared: Mapping[str, EvidenceRef], present: set[str]
+) -> tuple[list[str], list[str], list[str]]:
     missing = sorted(set(declared) - present)
     unexpected = sorted(present - set(declared))
     modified: list[str] = []
@@ -527,10 +934,285 @@ def verify_manifest(root: str | Path) -> ManifestVerification:
         ref = declared[relative]
         if sha256_hex(data) != ref.sha256 or len(data) != ref.byte_length:
             modified.append(relative)
+    return missing, modified, unexpected
+
+
+def _files_under(base: Path) -> set[str]:
+    return {
+        path.relative_to(base).as_posix() for path in base.rglob("*") if path.is_file()
+    }
+
+
+def verify_shard(shard_dir: str | Path) -> ShardVerification:
+    """Verify one shard against its own sealed manifest, in isolation.
+
+    This takes no root manifest, no sibling shards and no run context. That is
+    the point: it is what lets the finished part of an interrupted run still be
+    checked. Failures are returned, never raised, so a caller sweeping a whole
+    store names every bad shard instead of stopping at the first.
+    """
+
+    directory = Path(shard_dir)
+    shard_id = directory.name
+    manifest_path = directory / SHARD_MANIFEST_NAME
+    present = _files_under(directory) - {SHARD_MANIFEST_NAME}
+    if not manifest_path.is_file():
+        return ShardVerification(
+            shard_id=shard_id,
+            sealed=False,
+            manifest_ok=False,
+            manifest_detail=(
+                f"{SHARD_MANIFEST_NAME} is absent; the run stopped before this "
+                "segment was sealed"
+            ),
+            file_count=len(present),
+        )
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return ShardVerification(
+            shard_id=shard_id,
+            manifest_ok=False,
+            manifest_detail=f"{SHARD_MANIFEST_NAME} could not be read: {type(exc).__name__}",
+            file_count=len(present),
+        )
+    if not isinstance(payload, Mapping):
+        return ShardVerification(
+            shard_id=shard_id,
+            manifest_ok=False,
+            manifest_detail=f"{SHARD_MANIFEST_NAME} is not an object",
+            file_count=len(present),
+        )
+    version = payload.get("manifest_version")
+    if version != MANIFEST_VERSION or payload.get("manifest_kind") != SHARD_MANIFEST_KIND:
+        return ShardVerification(
+            shard_id=shard_id,
+            manifest_ok=False,
+            manifest_detail=(
+                f"expected a version {MANIFEST_VERSION} {SHARD_MANIFEST_KIND} manifest, "
+                f"found version {version!r} kind {payload.get('manifest_kind')!r}"
+            ),
+            file_count=len(present),
+        )
+    declared_id = payload.get("shard_id")
+    if declared_id != shard_id:
+        return ShardVerification(
+            shard_id=shard_id,
+            manifest_ok=False,
+            manifest_detail=(
+                f"the manifest in this directory calls itself {declared_id!r}, so it "
+                "belongs to some other shard"
+            ),
+            file_count=len(present),
+        )
+    try:
+        declared = _declared_entries(payload, what="shard manifest")
+    except EvidenceError as exc:
+        return ShardVerification(
+            shard_id=shard_id,
+            manifest_ok=False,
+            manifest_detail=str(exc),
+            file_count=len(present),
+        )
+    missing, modified, unexpected = _compare(directory, declared, present)
+    return ShardVerification(
+        shard_id=shard_id,
+        entry_count=len(declared),
+        file_count=len(present),
+        missing=tuple(missing),
+        modified=tuple(modified),
+        unexpected=tuple(unexpected),
+    )
+
+
+def _shard_directories(base: Path) -> dict[str, Path]:
+    shards_root = base / SHARDS_DIR
+    if not shards_root.is_dir():
+        return {}
+    return {
+        child.name: child for child in sorted(shards_root.iterdir()) if child.is_dir()
+    }
+
+
+def _stray_shard_files(base: Path) -> list[str]:
+    """Files sitting directly in ``shards/`` where only directories belong."""
+
+    shards_root = base / SHARDS_DIR
+    if not shards_root.is_dir():
+        return []
+    return sorted(
+        child.relative_to(base).as_posix()
+        for child in shards_root.iterdir()
+        if child.is_file()
+    )
+
+
+def verify_manifest(root: str | Path) -> ManifestVerification:
+    """Compare a manifest against the directory in both directions.
+
+    Unsigned, so this establishes that the directory is internally consistent
+    with its own manifest -- not that either is authentic. See the module
+    docstring for what that does and does not rule out.
+
+    The manifest's own ``manifest_version`` decides how it is read. Version 1
+    (a single flat manifest) and version 2 (the shard tree) are both read
+    exactly as written; anything else is refused by name. A store with no root
+    manifest at all is an interrupted run rather than an error, and is reported
+    as such: its sealed shards are still verified, its unsealed ones named.
+    """
+
+    base = Path(root)
+    manifest_path = base / MANIFEST_NAME
+    if not manifest_path.is_file():
+        if not (base / SHARDS_DIR).is_dir():
+            raise EvidenceError(f"no {MANIFEST_NAME} in {base}")
+        return _verify_interrupted(base)
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise EvidenceError(f"could not read {MANIFEST_NAME}: {type(exc).__name__}") from None
+    if not isinstance(payload, dict):
+        raise EvidenceError("unsupported or invalid manifest version")
+    version = payload.get("manifest_version")
+    if version == 1:
+        return _verify_v1(base, payload)
+    if version == 2:
+        return _verify_v2(base, payload)
+    raise EvidenceError(
+        f"unsupported or invalid manifest version {version!r}; this build reads "
+        f"manifest versions {list(SUPPORTED_MANIFEST_VERSIONS)}"
+    )
+
+
+def _verify_v1(base: Path, payload: Mapping[str, object]) -> ManifestVerification:
+    """Read a version 1 store exactly as version 1 wrote it.
+
+    A v1 manifest is a closed world over the entire directory. It has no concept
+    of a shard, so if a shard tree is present here it is by definition an
+    unmanifested intruder and is reported as one -- this reader never
+    reinterprets a v1 manifest as if it were describing shards.
+    """
+
+    declared = _declared_entries(payload, what="manifest")
+    present = _files_under(base) - {MANIFEST_NAME}
+    missing, modified, unexpected = _compare(base, declared, present)
     return ManifestVerification(
         missing=tuple(missing),
         modified=tuple(modified),
         unexpected=tuple(unexpected),
+        manifest_version=1,
+    )
+
+
+def _verify_v2(base: Path, payload: Mapping[str, object]) -> ManifestVerification:
+    if payload.get("manifest_kind") != ROOT_MANIFEST_KIND:
+        raise EvidenceError(
+            f"{MANIFEST_NAME} declares kind {payload.get('manifest_kind')!r}, not "
+            f"{ROOT_MANIFEST_KIND!r}"
+        )
+    declared = _declared_entries(payload, what="manifest")
+    raw_shards = payload.get("shards")
+    if not isinstance(raw_shards, list):
+        raise EvidenceError("manifest shard references are invalid")
+    shard_refs = [ShardRef.from_payload(item) for item in raw_shards]
+
+    prefix = f"{SHARDS_DIR}/"
+    present = {
+        relative
+        for relative in _files_under(base)
+        if relative != MANIFEST_NAME and not relative.startswith(prefix)
+    }
+    missing, modified, unexpected = _compare(base, declared, present)
+    unexpected.extend(_stray_shard_files(base))
+    unexpected.sort()
+
+    on_disk = _shard_directories(base)
+    verifications: list[ShardVerification] = []
+    for ref in shard_refs:
+        directory = on_disk.pop(ref.shard_id, None)
+        if directory is None:
+            verifications.append(
+                ShardVerification(
+                    shard_id=ref.shard_id,
+                    manifest_ok=False,
+                    manifest_detail=(
+                        f"the root manifest declares this shard but {prefix}"
+                        f"{ref.shard_id}/ is not on disk"
+                    ),
+                )
+            )
+            continue
+        manifest_file = base / ref.manifest_path
+        if not manifest_file.is_file():
+            verifications.append(
+                ShardVerification(
+                    shard_id=ref.shard_id,
+                    sealed=False,
+                    manifest_ok=False,
+                    manifest_detail=(
+                        f"the root manifest declares {ref.manifest_path}, which is "
+                        "not on disk"
+                    ),
+                    file_count=len(_files_under(directory)),
+                )
+            )
+            continue
+        data = manifest_file.read_bytes()
+        observed = sha256_hex(data)
+        if observed != ref.sha256 or len(data) != ref.byte_length:
+            # The shard manifest is the only thing standing behind this shard's
+            # contents. Once it disagrees with the root, nothing inside can be
+            # taken on its word, so the contents are not "checked and clean" --
+            # they are unchecked, and this says so rather than implying either.
+            verifications.append(
+                ShardVerification(
+                    shard_id=ref.shard_id,
+                    manifest_ok=False,
+                    manifest_detail=(
+                        f"{ref.manifest_path} hashes to {observed} "
+                        f"({len(data)} bytes), but the root manifest declares "
+                        f"{ref.sha256} ({ref.byte_length} bytes); the shard's own "
+                        "contents were therefore not checked against it"
+                    ),
+                    file_count=len(_files_under(directory)),
+                )
+            )
+            continue
+        verifications.append(verify_shard(directory))
+
+    undeclared = sorted(on_disk)
+    for shard_id in undeclared:
+        verifications.append(verify_shard(on_disk[shard_id]))
+    return ManifestVerification(
+        missing=tuple(missing),
+        modified=tuple(modified),
+        unexpected=tuple(unexpected),
+        manifest_version=2,
+        shards=tuple(verifications),
+        undeclared_shards=tuple(undeclared),
+    )
+
+
+def _verify_interrupted(base: Path) -> ManifestVerification:
+    """Report what survived a run that never reached :meth:`finalize`.
+
+    Nothing here is a pass. The run concluded nothing, and ``ok`` is ``False``
+    no matter how clean the shards are. What this buys is that the shards which
+    *did* seal are still verified individually and named as intact, so twenty
+    hours of collection is evidence rather than rubble.
+    """
+
+    prefix = f"{SHARDS_DIR}/"
+    unverified = sorted(
+        relative for relative in _files_under(base) if not relative.startswith(prefix)
+    )
+    unverified.extend(_stray_shard_files(base))
+    directories = _shard_directories(base)
+    verifications = [verify_shard(directory) for _id, directory in sorted(directories.items())]
+    return ManifestVerification(
+        root_sealed=False,
+        unverified_root_files=tuple(sorted(unverified)),
+        shards=tuple(verifications),
     )
 
 
@@ -542,11 +1224,18 @@ __all__ = [
     "MANIFEST_NAME",
     "MANIFEST_VERSION",
     "PROVENANCE_NAME",
+    "ROOT_MANIFEST_KIND",
+    "SHARDS_DIR",
+    "SHARD_MANIFEST_KIND",
+    "SHARD_MANIFEST_NAME",
+    "SUPPORTED_MANIFEST_VERSIONS",
     "CallEvidence",
     "EvidenceError",
     "EvidenceRef",
     "EvidenceStore",
     "ManifestVerification",
+    "ShardRef",
+    "ShardVerification",
     "ToolProvenance",
     "build_provenance",
     "canonical_json",
@@ -559,4 +1248,5 @@ __all__ = [
     "source_tree_sha256",
     "utc_now",
     "verify_manifest",
+    "verify_shard",
 ]
