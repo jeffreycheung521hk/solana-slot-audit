@@ -10,6 +10,7 @@ from pathlib import Path
 
 import anyio
 
+from .audit import DEFAULT_EVIDENCE_SHARD_SLOTS
 from .config import ConfigError
 
 EXIT_COMPLETE = 0
@@ -52,6 +53,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=MAX_GET_BLOCKS_SLOTS,
         help=f"inclusive getBlocks chunk size (1-{MAX_GET_BLOCKS_SLOTS})",
+    )
+    audit_parser.add_argument(
+        "--shard-slots",
+        type=int,
+        default=DEFAULT_EVIDENCE_SHARD_SLOTS,
+        help=(
+            "how many slots one evidence shard covers; each shard seals its own "
+            "manifest as it completes, so this is also how much collection an "
+            f"interrupted run leaves unsealed (default {DEFAULT_EVIDENCE_SHARD_SLOTS})"
+        ),
     )
 
     probe_parser = subparsers.add_parser(
@@ -117,6 +128,7 @@ async def run_epoch_audit_command(
     results_dir: str,
     *,
     chunk_size: int,
+    shard_slots: int = DEFAULT_EVIDENCE_SHARD_SLOTS,
     environment: Mapping[str, str] | None = None,
 ) -> int:
     """Load, resolve and run one single-epoch audit, then write the reports."""
@@ -152,6 +164,7 @@ async def run_epoch_audit_command(
         client_factory=client_factory,
         results_dir=output_dir,
         chunk_size=chunk_size,
+        shard_slots=shard_slots,
     )
     summary_path, result_path = write_reports(run, results_dir=output_dir)
     print(f"instrument validation: {run.assessment.status.value}")
@@ -253,6 +266,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.config,
             args.results_dir,
             chunk_size=args.chunk_size,
+            shard_slots=args.shard_slots,
         )
         return anyio.run(operation, backend="asyncio")
     except (ConfigError, AuditError, EvidenceError, ValueError) as exc:

@@ -44,6 +44,17 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(verify.command, "verify-evidence")
         self.assertEqual(verify.evidence_dir, "e")
 
+    def test_the_shard_width_is_a_flag_with_a_declared_default(self) -> None:
+        from slot_audit.audit import DEFAULT_EVIDENCE_SHARD_SLOTS
+
+        parser = build_parser()
+
+        default = parser.parse_args(["audit", "--config", "c.yaml"])
+        chosen = parser.parse_args(["audit", "--config", "c.yaml", "--shard-slots", "64"])
+
+        self.assertEqual(default.shard_slots, DEFAULT_EVIDENCE_SHARD_SLOTS)
+        self.assertEqual(chosen.shard_slots, 64)
+
 
 class VerifyEvidenceCommandTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -287,3 +298,81 @@ class AuditCommandRefusalTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class VerifyShardedEvidenceCommandTests(unittest.IsolatedAsyncioTestCase):
+    """What an operator actually sees after a real, sharded run."""
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+
+    async def _run_audit(self, directory: Path, **kwargs):
+        from tests.epoch_support import run_audit
+
+        return await run_audit(directory=directory, shard_slots=8, **kwargs)
+
+    async def test_a_sharded_run_verifies_and_names_each_shard(self) -> None:
+        run = await self._run_audit(self.tmp_path / "run")
+
+        code, output = _run(["verify-evidence", "--evidence-dir", str(run.evidence_root)])
+
+        self.assertEqual(code, EXIT_COMPLETE)
+        self.assertIn("manifest verified", output)
+        self.assertIn("8 shard(s) verified", output)
+        self.assertEqual(output.count("shard control-"), 8)
+
+    async def test_a_tampered_shard_exits_non_zero_and_names_shard_and_file(
+        self,
+    ) -> None:
+        from tests.epoch_support import evidence_files
+
+        run = await self._run_audit(self.tmp_path / "run")
+        victim = next(
+            path
+            for path in evidence_files(run.evidence_root, "raw/*getBlock.json")
+            if "/shards/" in path.as_posix()
+        )
+        shard_id = victim.relative_to(run.evidence_root).parts[1]
+        victim.write_bytes(b"tampered")
+
+        code, output = _run(["verify-evidence", "--evidence-dir", str(run.evidence_root)])
+
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertIn(shard_id, output)
+        self.assertIn(victim.name, output)
+        self.assertIn("FAILED", output)
+
+    async def test_an_interrupted_run_exits_non_zero_and_names_what_survived(
+        self,
+    ) -> None:
+        from slot_audit.negative_controls import build_simulated_epoch
+
+        epoch = build_simulated_epoch()
+        victim_slot = epoch.produced_slots[-4]
+
+        def wrapper(handler):
+            def wrapped(url, method, params):
+                if method == "getBlock" and int(params[0]) == victim_slot:
+                    raise RuntimeError("the process fell over")
+                return handler(url, method, params)
+
+            return wrapped
+
+        directory = self.tmp_path / "killed"
+        with self.assertRaises(RuntimeError):
+            await self._run_audit(
+                directory, epoch=epoch, handler_wrappers={"control-a": wrapper}
+            )
+
+        code, output = _run(
+            ["verify-evidence", "--evidence-dir", str(directory / "evidence")]
+        )
+
+        self.assertEqual(code, EXIT_FAILED)
+        # The operator is told three things: the run concluded nothing, which
+        # segments are still good, and exactly which one was in flight.
+        self.assertIn("never sealed", output)
+        self.assertEqual(output.count(": verified ("), 3)
+        self.assertIn("NOT SEALED", output)

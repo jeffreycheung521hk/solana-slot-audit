@@ -61,6 +61,7 @@ async def run_audit(
     handler_wrappers: Mapping[str, HandlerWrapper] | None = None,
     config: EpochAuditConfig | None = None,
     chunk_size: int | None = None,
+    shard_slots: int | None = None,
     car_bytes: bytes | None = None,
     write_car: bool = True,
     run_negative_controls: bool = False,
@@ -118,7 +119,21 @@ async def run_audit(
         negative_controls=negative_controls,
         run_negative_controls=run_negative_controls,
         chunk_size=chunk_size or epoch.spec.scheduled_slot_positions,
+        **({} if shard_slots is None else {"shard_slots": shard_slots}),
     )
+
+
+def evidence_files(evidence_root: Path, pattern: str) -> list[Path]:
+    """Every evidence file matching ``pattern``, root-level and sharded alike.
+
+    The hash-link pass writes into slot-segment shards, so a test that reaches
+    for ``evidence/raw/*getBlock.json`` would now find an empty list and pass
+    vacuously. Searching both places keeps such a test honest about the layout
+    instead of quietly measuring nothing.
+    """
+
+    root = Path(evidence_root)
+    return sorted([*root.glob(pattern), *root.glob(f"shards/*/{pattern}")])
 
 
 def realistic_noise(
@@ -222,6 +237,7 @@ __all__ = [
     "Handler",
     "HandlerWrapper",
     "build_simulated_epoch",
+    "evidence_files",
     "failing_get_blocks",
     "get_block_answers",
     "inexact_context",
