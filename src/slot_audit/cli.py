@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
@@ -58,6 +59,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=MAX_GET_BLOCKS_SLOTS,
         help=f"inclusive getBlocks chunk size (1-{MAX_GET_BLOCKS_SLOTS})",
+    )
+    audit_parser.add_argument(
+        "--progress",
+        action="store_true",
+        help=(
+            "report progress on stderr while the run is in flight. Operational "
+            "only: nothing it prints is evidence, no gate reads it, and stdout "
+            "is unchanged by this flag so a runbook parsing the verdict lines "
+            "sees exactly the same bytes either way"
+        ),
     )
     audit_parser.add_argument(
         "--shard-slots",
@@ -178,12 +189,27 @@ async def run_epoch_audit_command(
     chunk_size: int,
     shard_slots: int = DEFAULT_EVIDENCE_SHARD_SLOTS,
     environment: Mapping[str, str] | None = None,
+    progress: bool = False,
+    transport_factory: Callable[[], object] | None = None,
 ) -> int:
-    """Load, resolve and run one single-epoch audit, then write the reports."""
+    """Load, resolve and run one single-epoch audit, then write the reports.
+
+    ``progress`` writes to **stderr**, never stdout. The four lines this command
+    prints are what a runbook reads, and interleaving twenty-two hours of
+    heartbeat into them would turn a machine-readable surface into something
+    that has to be grepped. Redirecting stderr is how an operator files the
+    heartbeat; nothing about it is evidence.
+
+    ``transport_factory`` is the seam ``preflight_command`` already declares, for
+    the same reason it declares it: the socket is a parameter by design, so this
+    command can be executed end to end against a simulated endpoint rather than
+    being the one layer no test reaches.
+    """
 
     from .audit import run_epoch_audit
     from .config import load_epoch_config, read_environment, resolve_epoch_config
     from .evidence import EvidenceStore
+    from .progress import NULL_PROGRESS, StreamProgress
     from .report import write_reports
     from .transport import AuditRpcClient, HttpxTransport
 
@@ -193,12 +219,14 @@ async def run_epoch_audit_command(
     output_dir = Path(results_dir)
     evidence = EvidenceStore(output_dir / "evidence")
 
+    build_transport = transport_factory or HttpxTransport
+
     def client_factory(provider):  # type: ignore[no-untyped-def]
         return AuditRpcClient(
             provider=provider.name,
             url=provider.rpc_url,
             endpoint_fingerprint=provider.endpoint_fingerprint,
-            transport=HttpxTransport(),
+            transport=build_transport(),  # type: ignore[operator]
             evidence=evidence,
             commitment=model.scope.commitment,
             rps=provider.rps,
@@ -213,6 +241,7 @@ async def run_epoch_audit_command(
         results_dir=output_dir,
         chunk_size=chunk_size,
         shard_slots=shard_slots,
+        progress=StreamProgress(sys.stderr) if progress else NULL_PROGRESS,
     )
     summary_path, result_path = write_reports(run, results_dir=output_dir)
     print(f"instrument validation: {run.assessment.status.value}")
@@ -403,6 +432,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.results_dir,
             chunk_size=args.chunk_size,
             shard_slots=args.shard_slots,
+            progress=args.progress,
         )
         return anyio.run(operation, backend="asyncio")
     except (ConfigError, AuditError, EvidenceError, ValueError) as exc:
