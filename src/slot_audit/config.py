@@ -417,36 +417,36 @@ class ResolvedEpochAuditConfig:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def resolve_epoch_config(
+def resolve_providers(
     config: EpochAuditConfig,
     *,
     environment: Mapping[str, str] | None = None,
-) -> ResolvedEpochAuditConfig:
-    """Resolve environment references and reject non-independent sources.
+) -> tuple[ResolvedProvider, ...]:
+    """Resolve the two provider endpoints and reject non-independent sources.
 
     Two providers that differ only by API key are one provider wearing two
     names, so the host fingerprint -- not just the URL -- must differ.
+
+    Separate from :func:`resolve_epoch_config` so the live preflight can obtain
+    exactly these providers, under exactly these rules, without also demanding
+    the 62.9 GB archive it never reads: the whole point of a preflight is to
+    learn in six calls whether the endpoints can do the job, before anyone
+    downloads anything. Duplicating the distinctness checks would be the worst
+    imaginable place for two implementations to drift.
     """
 
     from .evidence import endpoint_fingerprint, endpoint_host_fingerprint
 
     source = os.environ if environment is None else environment
     missing = [
-        name
-        for name in (
-            *(provider.url_env for provider in config.providers),
-            config.ground_truth.car_path_env,
-            *(
-                (config.ground_truth.endpoint_env,)
-                if config.ground_truth.endpoint_env
-                else ()
-            ),
-        )
-        if not source.get(name)
+        provider.url_env
+        for provider in config.providers
+        if not source.get(provider.url_env)
     ]
     if missing:
         raise ConfigError(
-            "Missing environment variable(s) required by config: " + ", ".join(sorted(set(missing)))
+            "Missing environment variable(s) required by config: "
+            + ", ".join(sorted(set(missing)))
         )
 
     resolved: list[ResolvedProvider] = []
@@ -479,6 +479,43 @@ def resolve_epoch_config(
             f"Providers {first.name!r} and {second.name!r} resolve to the same host; "
             "differing only by credential does not make them independent sources"
         )
+    return tuple(resolved)
+
+
+def resolve_epoch_config(
+    config: EpochAuditConfig,
+    *,
+    environment: Mapping[str, str] | None = None,
+) -> ResolvedEpochAuditConfig:
+    """Resolve environment references and reject non-independent sources.
+
+    Two providers that differ only by API key are one provider wearing two
+    names, so the host fingerprint -- not just the URL -- must differ.
+    """
+
+    from .evidence import endpoint_fingerprint, endpoint_host_fingerprint
+
+    source = os.environ if environment is None else environment
+    missing = [
+        name
+        for name in (
+            *(provider.url_env for provider in config.providers),
+            config.ground_truth.car_path_env,
+            *(
+                (config.ground_truth.endpoint_env,)
+                if config.ground_truth.endpoint_env
+                else ()
+            ),
+        )
+        if not source.get(name)
+    ]
+    if missing:
+        raise ConfigError(
+            "Missing environment variable(s) required by config: " + ", ".join(sorted(set(missing)))
+        )
+
+    resolved = list(resolve_providers(config, environment=source))
+    first, second = resolved
 
     anchor_url: SecretStr | None = None
     anchor_fingerprint: str | None = None
