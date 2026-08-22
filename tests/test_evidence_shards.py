@@ -239,6 +239,23 @@ class TamperingInsideAShardTests(ShardTestCase):
         self.assertFalse(verification.ok)
         self.assertEqual([s.shard_id for s in verification.failed_shards], [self._second_shard()])
         self.assertEqual(verification.failed_shards[0].unexpected, ("raw/smuggled.json",))
+        # Reported by the shard that owns it, not as a root-level stray: the two
+        # closed worlds are separate, and each has to be complete on its own.
+        self.assertEqual(verification.unexpected, ())
+
+    def test_a_root_level_unmanifested_file_is_still_caught_alongside_shards(
+        self,
+    ) -> None:
+        """The root's own closed world did not get looser by gaining shards."""
+
+        store = self._sharded_store()
+        (store.root / "artifacts" / "smuggled.json").write_text("{}", encoding="utf-8")
+
+        verification = verify_manifest(store.root)
+
+        self.assertFalse(verification.ok)
+        self.assertEqual(verification.unexpected, ("artifacts/smuggled.json",))
+        self.assertEqual(verification.failed_shards, ())
 
     def test_an_isolated_shard_check_catches_the_same_edit(self) -> None:
         """The shard does not need the root to notice its own damage."""

@@ -943,6 +943,26 @@ def _files_under(base: Path) -> set[str]:
     }
 
 
+def _root_level_files(base: Path) -> set[str]:
+    """Files outside the shard tree, without descending into it.
+
+    Equivalent to filtering :func:`_files_under`, but it never walks the shards.
+    At epoch scale that subtree is ~1.6 million files, and each shard is walked
+    again by its own verification, so filtering afterwards would mean walking
+    almost the whole store twice to answer a question about the small part of it.
+    """
+
+    found: set[str] = set()
+    for child in sorted(base.iterdir()):
+        if child.is_file():
+            found.add(child.name)
+        elif child.is_dir() and child.name != SHARDS_DIR:
+            for path in child.rglob("*"):
+                if path.is_file():
+                    found.add(path.relative_to(base).as_posix())
+    return found
+
+
 def verify_shard(shard_dir: str | Path) -> ShardVerification:
     """Verify one shard against its own sealed manifest, in isolation.
 
@@ -1117,11 +1137,7 @@ def _verify_v2(base: Path, payload: Mapping[str, object]) -> ManifestVerificatio
     shard_refs = [ShardRef.from_payload(item) for item in raw_shards]
 
     prefix = f"{SHARDS_DIR}/"
-    present = {
-        relative
-        for relative in _files_under(base)
-        if relative != MANIFEST_NAME and not relative.startswith(prefix)
-    }
+    present = _root_level_files(base) - {MANIFEST_NAME}
     missing, modified, unexpected = _compare(base, declared, present)
     unexpected.extend(_stray_shard_files(base))
     unexpected.sort()
@@ -1202,10 +1218,7 @@ def _verify_interrupted(base: Path) -> ManifestVerification:
     hours of collection is evidence rather than rubble.
     """
 
-    prefix = f"{SHARDS_DIR}/"
-    unverified = sorted(
-        relative for relative in _files_under(base) if not relative.startswith(prefix)
-    )
+    unverified = sorted(_root_level_files(base))
     unverified.extend(_stray_shard_files(base))
     directories = _shard_directories(base)
     verifications = [verify_shard(directory) for _id, directory in sorted(directories.items())]
