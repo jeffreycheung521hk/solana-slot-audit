@@ -6,7 +6,7 @@ document applies the same rule to the tool's own development.
 Four rounds of adversarial review ran against this repository between
 2026-08-20 and 2026-08-21. Thirty-four claims and design decisions were
 examined. Twenty-four did not survive and were changed; ten were attacked and
-held; nine limits remain, stated rather than removed.
+held; ten limits remain, stated rather than removed.
 
 **How those numbers are counted**, so a reader can check them against the
 headings rather than take them on trust. The twenty-four are the labels in
@@ -18,8 +18,8 @@ the instrument something and each was changed, so they are counted and kept
 alongside the rest. `R2`–`R5` share one heading, which is why section 1 carries
 21 headings for 24 labels, and `F10` is one label covering four smaller
 defects, listed individually in its table. The ten that held are the ten rows
-of the table in [section 2](#2-claims-that-were-attacked-and-held). The nine
-limits are `L1`–`L9` in [section 3](#3-limits-that-remain).
+of the table in [section 2](#2-claims-that-were-attacked-and-held). The ten
+limits are `L1`–`L10` in [section 3](#3-limits-that-remain).
 
 **Eight further rounds ran on 2026-08-22 and 2026-08-23**, and are counted
 separately because their subject is different: they reviewed *upgrades* to a
@@ -1172,6 +1172,28 @@ candidate of that genus which survived tracing. `RequestStats.retries`
 and `logical_calls` are ungated too and were deliberately left alone: retrying is
 normal operation, not incompleteness.
 
+### L10 — A run cannot be resumed, and `--resume` says so by failing
+
+`solana-slot-audit audit --resume` exists, reaches `resume_for_run`, and the run
+still cannot continue. Two refusals sit in the way, both correct in themselves:
+a resumed run performs the negative controls again under
+`<results-dir>/negative-controls`, which the first attempt already used and an
+evidence store will not reopen; and behind that, giving the controls a fresh
+directory exposes a second — the resumed run re-performs root-level artifacts
+and compares their bytes, and a negative control's artifact is not byte-identical
+between runs, so the store refuses the run as "not a continuation".
+
+Neither refusal is wrong about what it refuses. Deciding which root work a
+resumed run re-performs and which it adopts changes what that run claims about
+its own evidence, and that was out of bounds for the change that found it.
+
+**Operationally: a twenty-two-hour run that is interrupted must start over.**
+The evidence it wrote is not lost — sealed shards verify on their own — but no
+shipped command continues from them. Pinned by
+`tests/test_epoch_cli.py::AuditResumeCommandTests::test_resuming_through_the_command_is_blocked_and_this_is_documented`,
+which asserts the blockage and therefore turns red on the day resuming starts
+working, which is the day this entry should be deleted.
+
 ---
 
 ## 4. Findings assessed and deferred
@@ -1501,6 +1523,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | `83079ff` | 08-23 | `U7` | 434 |
 | W4 resume wired in | `w4c3-wire-resume` | `5eaf1fb` | `bac26ed` | 08-23 | `U8`, `U9` | 446 |
 | — scope removal | — | — | — | 08-23 | `U10`, `L9`; token pass removed, `L8` rewritten | 418 |
+| — freeze exception | — | — | — | 08-23 | `--resume` wired; blocked, pinned as `L10` | 421 |
 
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
@@ -1822,6 +1845,39 @@ specifically.** A provider's missing capability, a gate's missing rationale, and
 a caller that was never written are the same shape at three altitudes — and in
 all three cases the instrument reported success right up until somebody asked
 the absence-shaped question.
+
+**The freeze exception's first boundary, revised into a usable test.** The rule
+began as "only the CLI flag; the library gains no new capability" and needed
+explaining twice, so it now reads: *no new capability may be added, but an
+existing capability may be made to hold on the resume path — and the test is
+whether a claim changes.* Performing the negative controls into a differently
+named directory leaves the claim identical: they execute on this run as on any
+other. Deciding which root artifacts a resumed run re-performs rather than
+adopts does change a claim, and was therefore out of bounds even though it is
+also one line. **If a change makes the instrument assert one thing more, or one
+thing less, it is outside — length is not the measure.**
+
+**The exception hit its own stop condition, and stopped.** It was granted with
+the rule that a third round of boundary-arguing would end it rather than be
+adjudicated, so that an exception could not grow into a project. The third
+arrived — the re-performed-artifact refusal above — and the fallback ran without
+being asked for: the library change was reverted, `--resume` stays wired and
+tested at the two layers that pass, the blockage is pinned by a test and written
+up as [`L10`](#l10--a-run-cannot-be-resumed-and---resume-says-so-by-failing),
+and the twenty-two-hour run proceeds accepting that an interruption means
+starting over. A stop condition that is not honoured the first time it triggers
+is not a stop condition.
+
+**A rule made from finding (c) caught the next instance of (c) on its first
+run.** Boundary 3 of the exception said the new test had to go through the
+command line rather than re-test `resume_for_run`, precisely because finding (c)
+was that a library tested from every direction had no caller and the suite could
+not see it. That test was written, run once, and immediately failed on a defect
+no library-level test could reach: the resumed run collided with its own
+negative-controls directory. The rule did not describe a past mistake; it caught
+the next one before a twenty-two-hour run could. **This is the strongest form the
+three findings take — not three anecdotes side by side, but a rule derived from
+one of them proving itself on its first use.**
 
 **`solaudittrial` stays retired.** Recorded above with the rename, repeated here
 because it is a standing constraint rather than a finished action. The failure

@@ -81,6 +81,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    audit_parser.add_argument(
+        "--resume",
+        action="store_true",
+        help=(
+            "continue an interrupted run in --results-dir instead of refusing it. "
+            "Shards that sealed are kept and re-verified on the way in; a shard "
+            "left open is of unknown completeness and is discarded by the "
+            "instrument, counted, and named in the resumed run's own provenance"
+        ),
+    )
+
     preflight_parser = subparsers.add_parser(
         "preflight",
         help=(
@@ -188,6 +199,7 @@ async def run_epoch_audit_command(
     *,
     chunk_size: int,
     shard_slots: int = DEFAULT_EVIDENCE_SHARD_SLOTS,
+    resume: bool = False,
     environment: Mapping[str, str] | None = None,
     progress: bool = False,
     transport_factory: Callable[[], object] | None = None,
@@ -208,7 +220,7 @@ async def run_epoch_audit_command(
 
     from .audit import run_epoch_audit
     from .config import load_epoch_config, read_environment, resolve_epoch_config
-    from .evidence import EvidenceStore
+    from .evidence import EvidenceStore, resume_for_run
     from .progress import NULL_PROGRESS, StreamProgress
     from .report import write_reports
     from .transport import AuditRpcClient, HttpxTransport
@@ -217,7 +229,10 @@ async def run_epoch_audit_command(
     merged = read_environment(config_path, environment=environment)
     resolved = resolve_epoch_config(model, environment=merged)
     output_dir = Path(results_dir)
-    evidence = EvidenceStore(output_dir / "evidence")
+    if resume:
+        evidence, resume_events = resume_for_run(output_dir / "evidence")
+    else:
+        evidence, resume_events = EvidenceStore(output_dir / "evidence"), ()
 
     build_transport = transport_factory or HttpxTransport
 
@@ -242,6 +257,7 @@ async def run_epoch_audit_command(
         chunk_size=chunk_size,
         shard_slots=shard_slots,
         progress=StreamProgress(sys.stderr) if progress else NULL_PROGRESS,
+        resume_events=resume_events,
     )
     summary_path, result_path = write_reports(run, results_dir=output_dir)
     print(f"instrument validation: {run.assessment.status.value}")
@@ -432,6 +448,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.results_dir,
             chunk_size=args.chunk_size,
             shard_slots=args.shard_slots,
+            resume=args.resume,
             progress=args.progress,
         )
         return anyio.run(operation, backend="asyncio")

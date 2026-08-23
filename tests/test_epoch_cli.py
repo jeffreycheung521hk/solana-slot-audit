@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import atexit
 import io
+import os
 import shutil
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
+from unittest import mock
 
 from slot_audit.cli import EXIT_COMPLETE, EXIT_FAILED, EXIT_PARTIAL, build_parser, main
 from slot_audit.evidence import EvidenceStore, build_provenance, utc_now
@@ -391,6 +393,178 @@ class AuditCommandRefusalTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class AuditResumeCommandTests(unittest.IsolatedAsyncioTestCase):
+    """--resume, driven through the command an operator actually types.
+
+    The defect this flag fixes was not a broken function. ``resume_for_run`` was
+    built, reviewed over three rounds and tested from every direction except the
+    one that matters: no command reached it, so a twenty-two-hour run that lost
+    its connection had to start over. A green suite could not see the missing
+    wire, because every test it had called the library directly.
+
+    So these tests do not call ``resume_for_run``. Testing it again would repeat
+    the mistake inside its own correction. They go through
+    ``run_epoch_audit_command`` and through ``main`` with an argv list.
+    """
+
+    URLS = (
+        "https://alpha.invalid/rpc?api-key=alpha-resume",
+        "https://bravo.invalid/rpc?api-key=bravo-resume",
+    )
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+
+    def _prepare(self, name: str):
+        """A fixture epoch, a config on disk, and the environment to run it."""
+
+        import yaml
+
+        from slot_audit.groundtruth import PINNED_EPOCH_GROUND_TRUTH
+        from slot_audit.negative_controls import (
+            build_control_config,
+            build_simulated_epoch,
+        )
+        from tests.epoch_support import _materialize
+
+        directory = self.tmp_path / name
+        directory.mkdir(parents=True)
+        epoch = build_simulated_epoch()
+        car_path = _materialize(directory, epoch, car_bytes=None, write_car=True)
+        model = build_control_config(epoch)
+        config_path = directory / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump(model.model_dump(mode="json"), sort_keys=False),
+            encoding="utf-8",
+        )
+        pinned = mock.patch.dict(
+            PINNED_EPOCH_GROUND_TRUTH, {epoch.spec.epoch: epoch.spec}
+        )
+        pinned.start()
+        self.addCleanup(pinned.stop)
+        env = mock.patch.dict(
+            os.environ,
+            {
+                **{
+                    provider.url_env: url
+                    for provider, url in zip(model.providers, self.URLS, strict=True)
+                },
+                model.ground_truth.car_path_env: str(car_path),
+            },
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        return epoch, config_path, directory / "out"
+
+    async def _invoke(self, config_path, out_dir, *, epoch, handler, resume: bool):
+        from slot_audit.cli import run_epoch_audit_command
+        from slot_audit.transport import ScriptedTransport
+
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = await run_epoch_audit_command(
+                str(config_path),
+                str(out_dir),
+                chunk_size=epoch.spec.scheduled_slot_positions,
+                shard_slots=4,
+                resume=resume,
+                transport_factory=lambda: ScriptedTransport(handler),
+            )
+        return code, out.getvalue()
+
+    async def test_resuming_through_the_command_is_blocked_and_this_is_documented(
+        self,
+    ) -> None:
+        """`--resume` reaches the library and the run still cannot continue (`L10`).
+
+        This asserts the blockage rather than the fix, in the shape `L4`'s test
+        already uses here: a limitation that is pinned is a limitation somebody
+        can find, and this test turns red the day resuming starts working, which
+        is when the limit entry needs deleting.
+
+        Two refusals sit in the way, both of them correct in themselves. The
+        first: a resumed run performs the negative controls again and they are
+        written under `<results-dir>/negative-controls`, which the first attempt
+        already used, and an evidence store refuses to reopen a used directory.
+        Behind it is a second, found by giving the controls a fresh directory --
+        the resumed run re-performs root-level artifacts and compares the bytes,
+        and a negative control's artifact is not byte-identical between runs, so
+        the store refuses the run as "not a continuation".
+
+        Neither is a bug in what it refuses. Deciding which root work a resumed
+        run re-performs and which it adopts changes what that run claims about
+        its own evidence, which is why it was not changed here.
+        """
+
+        from slot_audit.evidence import EvidenceError
+        from slot_audit.negative_controls import SimulatedProviderLedger
+        from tests.epoch_support import SimulatedInterruption, interrupt_after
+
+        epoch, config_path, out_dir = self._prepare("blocked")
+        ledger = SimulatedProviderLedger(epoch)
+
+        with self.assertRaises(SimulatedInterruption):
+            await self._invoke(
+                config_path,
+                out_dir,
+                epoch=epoch,
+                handler=interrupt_after(6)(ledger.handle),
+                resume=False,
+            )
+        self.assertTrue((out_dir / "evidence").is_dir(), "nothing was left to resume")
+        # The flag does reach the library: the refusal below comes from the
+        # resume path, not from the command declining to try.
+        with self.assertRaisesRegex(EvidenceError, "never be overwritten"):
+            await self._invoke(
+                config_path, out_dir, epoch=epoch, handler=ledger.handle, resume=True
+            )
+
+    async def test_without_the_flag_a_used_directory_is_still_refused(self) -> None:
+        """The refusal the flag makes optional must not become unreachable."""
+
+        from slot_audit.negative_controls import SimulatedProviderLedger
+        from tests.epoch_support import SimulatedInterruption, interrupt_after
+
+        epoch, config_path, out_dir = self._prepare("refused")
+        ledger = SimulatedProviderLedger(epoch)
+        with self.assertRaises(SimulatedInterruption):
+            await self._invoke(
+                config_path, out_dir, epoch=epoch,
+                handler=interrupt_after(6)(ledger.handle), resume=False,
+            )
+
+        with self.assertRaisesRegex(Exception, "never be overwritten"):
+            await self._invoke(
+                config_path, out_dir, epoch=epoch, handler=ledger.handle, resume=False
+            )
+
+    def test_the_typed_resume_flag_reaches_the_command(self) -> None:
+        """The link an end-to-end test cannot see, and the reason this exists.
+
+        Deleting ``resume=args.resume`` from the dispatch leaves every test above
+        green, because they pass ``resume=`` themselves. That is the exact shape
+        of the defect being fixed, one layer up, so it is asserted directly.
+        """
+
+        seen: dict[str, object] = {}
+
+        async def fake(*args: object, **kwargs: object) -> int:
+            seen.update(kwargs)
+            return EXIT_COMPLETE
+
+        for flag, expected in ((["--resume"], True), ([], False)):
+            with self.subTest(flag=flag or "<none>"):
+                seen.clear()
+                with mock.patch("slot_audit.cli.run_epoch_audit_command", fake):
+                    code = main(
+                        ["audit", "--config", "c.yaml", "--results-dir", "o", *flag]
+                    )
+                self.assertEqual(code, EXIT_COMPLETE)
+                self.assertEqual(seen.get("resume"), expected, seen)
 
 
 class AuditProgressCommandTests(unittest.IsolatedAsyncioTestCase):
