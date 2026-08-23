@@ -1419,7 +1419,7 @@ table. Test counts are the whole suite at the merge commit.
 | — live preflight run | — | — | — | 08-23 | `U6` measured against both endpoints | — |
 | pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | `1fd11fc` | 08-23 | `U6` | 418 |
 | W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | `83079ff` | 08-23 | `U7` | 434 |
-| W4 resume wired in | `w4c3-wire-resume` | — | — | 08-23 | `U8`, `U9` | 446 |
+| W4 resume wired in | `w4c3-wire-resume` | `5eaf1fb` | `bac26ed` | 08-23 | `U8`, `U9` | 446 |
 
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
