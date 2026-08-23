@@ -26,8 +26,8 @@ separately because their subject is different: they reviewed *upgrades* to a
 verified instrument rather than the instrument itself. `W1` sharded the evidence
 format, `W2` added the live preflight, `W3` added progress reporting, one round
 repaired the test suite's dependence on a developer's `.env`, and `W4`'s first
-commit made an interrupted evidence store reopenable. Six claims did not survive
-them — `U1`–`U6` in [section 1](#1-claims-that-did-not-hold) — and each was
+commit made an interrupted evidence store reopenable. Seven claims did not survive
+them — `U1`–`U7` in [section 1](#1-claims-that-did-not-hold) — and each was
 fixed on its branch before merge, except `U1`, which was found in `W1` and
 discharged in `W4`. `W4` itself is not finished: only its first commit is
 merged. The paragraph above is left as it was written, describing rounds one to
@@ -812,6 +812,67 @@ now distinguishes the two.
 
 **Verdict.** `Fixed`.
 
+### U7 — Resuming had no way to say what it had decided
+
+**Claim.** An interrupted run can be reopened and continued.
+
+**Attacked.** `executed` — by trying to continue one.
+
+**Failure.** Two gaps, both about the record rather than the mechanism. The only
+disposition available for a shard opened and never sealed was deleting the
+directory by hand and reopening, which left the finished run carrying no sign
+that collected work had been thrown away — an untraceable operation on an
+instrument whose whole argument is that it has none. And re-recording a
+root-level path the reopen had adopted was refused as `already recorded`, so a
+continuation could not re-perform even the cheap deterministic work; the choice
+was between trusting adopted bytes blindly and building an invalidation API that
+does not exist.
+
+**Fixed.** `EvidenceStore.discard_unsealed_shard` performs the deletion, refuses
+a sealed or open shard, and returns the file count. `ResumeEvent` carries the
+inspection's findings *and the decisions made about them* — which shards were
+re-verified, which were discarded and how many files went with them, and how
+many root-level entries were adopted on trust — and `ToolProvenance.resumed`
+appends it, so a run interrupted twice carries two events and a run performed in
+one go carries none.
+
+The disposition for root-level material is **trust and disclose**, because
+re-performing it would produce something of exactly the same standing: no
+manifest covers it until a run finalizes, so a substitution is equally
+undetectable either way, and an invalidation API would add surface and failure
+modes for no gain in what can be proved. Signing is what would raise it, and
+signing is deferred until after a live run.
+
+One step further than that requires: a resumed store accepts a re-performed
+write of **identical** bytes as a no-op and refuses one whose bytes **differ**.
+Where re-performance is deterministic this turns "trusted" into "trusted, and
+checked by re-doing it" at no cost. Narrowed to resumed stores on purpose — a
+fresh run recording the same path twice is a bug and stays loudly refused, and
+relaxing every store to serve one path would trade a guarantee for a
+convenience.
+
+Two residuals named in review close with it: a file directly under `shards/` was
+invisible to the inspection and caught only after finalize, and `describe()`
+misspelled its own plural.
+
+The structural checks on this log are now
+`tests/test_review_log.py`, run with the suite rather than by hand, because the
+blank line that split the Author error table survived two attempts at a checker
+— one that counted totals and could not see fragmentation, and one that walked
+the lines but tracked only rows already inside a table, so the orphaned half was
+dropped instead of reported. The version that works compares every row present
+against the rows a header actually owns, and it was verified by putting the
+blank line back.
+
+**Residual.** This is the store layer only. Wiring it into `run_epoch_audit`
+remains, and the acceptance criteria stated for that work in review — an
+interrupted-and-resumed run byte-equal to an uninterrupted one after
+normalisation, the resume event verifiable in the evidence tree, double
+interruption not degrading, and interruption forced at the ugliest points —
+apply to that commit rather than to this one.
+
+**Verdict.** `Fixed`.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -1202,10 +1263,10 @@ autobiography, not a review record.
 | E4 | `git merge -F -` was used to supply a merge message from stdin, which `git merge` does not support. The merge silently did not happen | See [P3](#p3--output-that-looks-right-is-not-evidence-the-thing-happened) | Detected by the test count, not by the error line |
 | E7 | A sentence in the sourcing rule claimed that searching for the pending mark "also finds this paragraph and the one above it". Only the paragraph above contains the mark; the sentence describing it does not. This was the second consecutive wrong answer to the same count | `git show f09401f:REVIEW-LOG.md \| grep -n "and the one above it"`; the pattern and its three siblings are in [P3](#p3--output-that-looks-right-is-not-evidence-the-thing-happened) | Found by review. The sentence was removed rather than repaired, because the class of sentence is fragile, not just this instance |
 | E8 | This log quoted a sentence as coming "from `c768982`" that `c768982` does not contain, and that no commit message in the history at the time contained. It came from a review report. `F6` carried it from `7810f80` until `f09401f`. Misattribution is worse than an unmarked claim: it manufactures provenance rather than merely lacking it | `git show 7810f80:REVIEW-LOG.md \| grep -n "naturally infers"` → line 207, and it appears in no commit message that existed when it was written: `git log 7810f80 --format=%H \| while read h; do git log -1 --format=%B "$h" \| grep -q "naturally infers" && echo "$h"; done` → no output. The sweep must be scoped to `7810f80`: run over all history it now returns `f09401f`, which quotes the sentence in order to describe this defect | Found by review. Fixed in `f09401f` by quoting what the commit actually says and sourcing the reader-facing half of the defect separately. This row was added after the fix shipped rather than with it — a smaller instance of the same lapse. The commit that added it: `git log -S"naturally infers" --oneline -- REVIEW-LOG.md` |
-
 | E9 | A fix report and the commit message `cd2d84c` both named `audit.py`'s null-handling function `_denies_block`. It is `confirms_absence`; `denies_block` is the `solana_codes` predicate it calls. The substance of the claim was right and its symbol was wrong, which in a document whose rule is reconstructibility is a defect — a reader following the message finds nothing | `grep -n "def confirms_absence" src/slot_audit/audit.py`; `git log -1 cd2d84c --format=%B \| grep "_denies_block"` | Surfaced by the reviewer using the correct name. Corrected in the merge message `b1738b1`, which travels with the history, rather than by amending a reviewed commit. The same wrong name survived in a test docstring for one further round and is fixed on this branch |
 | E10 | The mutation harness attacking `W4` grepped pytest output for `^FAILED` and no error pattern. The mutation that removes `audit.py`'s progress import stops the package importing at all, so pytest reported a collection error and the harness read it as a surviving mutation | The distinction is visible in the full output: the run ends `ERROR ... NameError: name 'NULL_PROGRESS' is not defined`, not in a `FAILED` line | Reported as five-of-five only after re-running and reading the whole output. Attack tooling is subject to the same suspicion as the code it attacks — see the reviewer's `E12`, which is the same class |
 | E11 | A `W2` fix report claimed 44 attack tests in `41f2c1b`. The file held 43; the 44th arrived in `fd55816` | `git show 41f2c1b:tests/test_preflight.py \| grep -c "def test"` → 43 | Found by the reviewer's ledger. Counts in reports are now measured immediately before the report is written rather than carried from memory; the practice caught two of the author's own miscounts in the following round before the reviewer saw them |
+| E16 | Mutation testing restored `evidence.py` from a backup between iterations, which reset the file's mtime. CPython invalidates `.pyc` on mtime and size, so a restored file the same size as the mutated one kept running the *mutated* bytecode: a test that should have passed failed, and the reverse — a mutation appearing to survive because the unmutated bytecode was still cached — is the same fault pointing the other way and is the dangerous direction | Reproduced by clearing `__pycache__` and re-running: the failure vanished. The six mutations reported for `U7` were re-run from scratch with the cache cleared between every iteration, and each still kills exactly one named test | `cp` is not a safe restore in a Python tree under test. Clear `__pycache__` after every mutation *and* after every restore. This is the fourth tooling trap of the session, after the `^FAILED`-only grep ([`E10`](#author)), a macOS `timeout` that does not exist ([`E15`](#reviewer)), and a structural checker that passed on the very fragmentation it was written to catch — all four had the same shape: the harness reported success it had not observed |
 | E14 | A commit on this branch contained `.env.parked` — a rename of the operator's real `.env`, holding a live API key. `.gitignore` matched the exact name `.env` and nothing else; the file was staged by a `git add -A`, and the commit was made without the diff being read file by file. Never pushed | Removed by amend, then `reflog expire --expire-unreachable=now` and `gc --prune=now`. Verified three ways: the old commit no longer resolves, the blob no longer resolves, and a scan of every object in the repository for the key returns nothing. No reachable commit has ever held a real credential: `git grep -IlE "api-key=[0-9a-f]{8}-[0-9a-f]{4}" $(git rev-list --all)` returns zero files. That command covers *reachable* history only, which is the weaker half of the claim; the complete form is a scan of the whole object database, `git cat-file --batch-all-objects --batch-check` piped through a check of each blob, and the review re-ran it independently — zero hits for the key, the host, the query parameter or the path segment, and no tree object carrying `.env.parked` as an entry | Two rules. `git add -A` is not a safe default in a repository that holds credentials — stage explicitly. And the safety of an ignore rule was *assumed* from the existence of a `.gitignore` entry rather than checked against the filename being staged; `git check-ignore -v <path>` answers that in one command and was not run. The remedy shipped as part of [`U5`](#u5--the-suite-read-a-file-ci-cannot-see-and-started-a-real-collection). This instrument spends considerable effort proving no credential reaches an evidence tree; its operator applied a lower standard to the repository itself |
 
 ### Reviewer
@@ -1249,14 +1310,47 @@ table. Test counts are the whole suite at the merge commit.
 | — live preflight run | — | — | — | 2026-08-22 14:52 UTC | first non-fixture observation | — |
 | — live preflight run | — | — | — | 2026-08-23 | `U6` measured against both endpoints | — |
 | dotenv hermeticity | `fix-dotenv-hermeticity` | `7900854` | `ef61d7c` | 2026-08-23 | `U5` | 396 |
-| pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | — | 2026-08-23 | `U6` | 418 |
+| pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | `1fd11fc` | 2026-08-23 | `U6` | 418 |
 | W4 checkpoint/resume | `w4-checkpoint-resume` | `b6ea132` | `80bbc2d` | 2026-08-23 | discharges `U1` | 410 |
+| W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | — | 2026-08-23 | `U7` | 434 |
+
+The **Tests after** column of the last row is not a claim a reader has to take
+on trust: `tests/test_review_log.py` counts the suite and fails if the row
+disagrees. The column had already drifted once — a row written before a test
+file landed said 429 where the commit had 433 — which is why it is checked now
+rather than proof-read.
 
 The live run's own timestamp is `run_started_at` in
 `live-runs/preflight-2026-08-22/evidence/artifacts/preflight.json`; the merge
 times beside it are local, which is why the run appears out of order in a column
 that is not comparing like with like. Each merge commit carries the round's
 review in its message: `git log -1 <merge> --format=%B`.
+
+**The plan, and what happened to the last of it.** This engagement's plan is
+`W1`–`W5`: evidence shards, live preflight, progress reporting, checkpoint and
+resume, bounded concurrency. `W1`–`W4` are built.
+
+**`W5`, bounded concurrency, is deferred — a decision, not a lapse.** The
+reasoning: `L8` means no configuration this repository ships can reach a
+conclusion, and `W5` only shortens a run that nobody can usefully perform. It
+would be optimising the throughput of an instrument that correctly refuses to
+answer. It is not cancelled and nothing has absorbed it; the design constraint
+recorded for it stands — the rate limiter remains the only throttle, and
+replay's three properties would have to be re-verified under concurrency
+fixtures before it could ship.
+
+**The condition for reopening it is written down so it cannot be forgotten:**
+when [`L2`](#l2--the-epoch-100-constants-are-unverified) is closed and
+`ground_truth_constants_provenance` can pass — that is, when the epoch-100
+constants trace to the archive rather than to this repository — a full run
+becomes something worth performing, and at that point twenty-two hours per
+provider is worth shortening. Not before.
+
+This paragraph exists because the plan nearly shrank without one. A summary of
+outstanding work written on 2026-08-23 said only `W4` remained, which was
+wrong. A plan that loses an item by attrition, with no sentence recording that
+it lost it, is precisely the failure this log exists to prevent, and the
+omission is recorded here rather than corrected quietly.
 
 W4's first commit is merged; the work item is not finished. Wiring resume into
 `run_epoch_audit` remains, and the review has already narrowed its open design
