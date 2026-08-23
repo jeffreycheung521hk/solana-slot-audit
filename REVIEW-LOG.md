@@ -26,9 +26,9 @@ separately because their subject is different: they reviewed *upgrades* to a
 verified instrument rather than the instrument itself. `W1` sharded the evidence
 format, `W2` added the live preflight, `W3` added progress reporting, one round
 repaired the test suite's dependence on a developer's `.env`, and `W4`'s first
-commit made an interrupted evidence store reopenable. Five claims did not
-survive them — `U1`–`U5` in [section 1](#1-claims-that-did-not-hold) — and each
-was fixed on its branch before merge, except `U1`, which was found in `W1` and
+commit made an interrupted evidence store reopenable. Six claims did not survive
+them — `U1`–`U6` in [section 1](#1-claims-that-did-not-hold) — and each was
+fixed on its branch before merge, except `U1`, which was found in `W1` and
 discharged in `W4`. `W4` itself is not finished: only its first commit is
 merged. The paragraph above is left as it was written, describing rounds one to
 four, rather than restated with numbers that would have to be re-derived.
@@ -764,6 +764,54 @@ query parameter.
 
 **Verdict.** `Fixed`.
 
+### U6 — A green preflight in front of an audit that could not conclude
+
+**Claim.** The preflight tells an operator, in a handful of calls, whether a
+configured audit can run.
+
+**Attacked.** `executed` — against the two configured mainnet endpoints, and by
+reading the audit's mandatory gate list against the declared probe plan.
+
+**Failure.** The preflight went green on 2026-08-22 — exit 0, six gates — for
+two endpoints against which the audit's mandatory `exact_pinned_slot_support`
+gate cannot pass. It had no probe for it. That gate compares the served context
+slot against the pinned slot for **equality**; `minContextSlot` is a floor
+rather than a pin, and standard JSON-RPC has no as-of-historical-slot state
+query, so an ordinary endpoint answers from whatever bank it is on. Measured,
+asking both endpoints for epoch 100's pinned slot 43631999:
+
+    provider-a=served 441062472 for pinned 43631999
+    provider-b=served 441062479 for pinned 43631999
+
+The run it cleared would have collected for twenty-two hours and then refused to
+conclude. That is the same false-ready shape as [`U3`](#u3--any-successful-response-counted-as-a-served-block).
+
+**Fixed.** A seventh probe asks the configured token mint at the pinned slot —
+one of the two calls `_audit_token` makes, chosen over a cheaper stand-in
+because what is under test is the context the real call comes back with, and
+over the `getProgramAccounts` beside it because enumerating every account of the
+mint is not a preflight-sized request. A seventh mandatory gate,
+`preflight_serves_exact_pinned_slot`, fails when any endpoint answers at a
+different slot and names both numbers. Shape discipline is applied at the same
+time: a result that is not a mapping, or whose `context.slot` is not a
+non-negative integer, is `malformed_result`, and `bool` is excluded explicitly
+because it is an `int` in Python. The 2026-08-23 run is committed at
+`live-runs/preflight-2026-08-23/`.
+
+**Residual.** The gate is mandatory on purpose and **will fail for any
+historical epoch against standard RPC**. That is a true statement about the
+world, not a defect in the probe; advisory would restore the false ready. It
+also means the epoch-100 configuration this repository ships cannot conclude
+with either configured endpoint, and obtaining the archive named in
+[`L2`](#l2--the-epoch-100-constants-are-unverified) would not change that. One
+sub-defect was introduced and fixed in the same commit: `minimum_budget()`
+counted every probe whose admissible set contained a retryable code, and this
+probe admits `-32016` without ever eliciting one, so the floor rose from 10 to
+13 and demanded headroom no honest run spends. `ProbeSpec.elicits_retryable`
+now distinguishes the two.
+
+**Verdict.** `Fixed`.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -861,6 +909,16 @@ rather than quietly relaxed: two endpoints are not the protocol. The test above
 still passes and is expected to keep passing.
 
 ### L8 — The exact-context policy needs a provider with as-of-slot support
+
+**Measured 2026-08-23, and it is a wall rather than a preference.** Both
+configured endpoints answered a pinned slot five years in the past from their
+current bank; `exact_context_policy` is a `Literal` with one permitted value, so
+it cannot be relaxed by configuration, and the README says why. The preflight
+now refuses in seven calls rather than leaving it to be discovered after a
+collection — see [`U6`](#u6--a-green-preflight-in-front-of-an-audit-that-could-not-conclude).
+Closing this needs a provider offering true historical state, which is a
+non-standard API this instrument does not speak.
+
 
 Standard mainnet RPC answers `getProgramAccounts` against its current bank, so
 `exact_context_policy: require_exact_pinned_slot` fails against ordinary
@@ -1188,8 +1246,10 @@ table. Test counts are the whole suite at the merge commit.
 | W1 evidence shards | `w1-evidence-shards` | `d0a62ff` | `37fd2fd` | 09:11 | `U1` (survived, unfixed) | 308 |
 | W2 live preflight | `w2-live-preflight` | `fd55816` | `b1738b1` | 18:44 | `U2`, `U3` | 368 |
 | W3 progress logging | `w3-progress-logging` | `603a410` | `fc0f61d` | 23:17 | `U4` | 393 |
-| — live preflight run | — | — | — | 14:52 UTC | first non-fixture observation | — |
+| — live preflight run | — | — | — | 2026-08-22 14:52 UTC | first non-fixture observation | — |
+| — live preflight run | — | — | — | 2026-08-23 | `U6` measured against both endpoints | — |
 | dotenv hermeticity | `fix-dotenv-hermeticity` | `7900854` | `ef61d7c` | 2026-08-23 | `U5` | 396 |
+| pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | — | 2026-08-23 | `U6` | 418 |
 | W4 checkpoint/resume | `w4-checkpoint-resume` | `b6ea132` | `80bbc2d` | 2026-08-23 | discharges `U1` | 410 |
 
 The live run's own timestamp is `run_started_at` in
