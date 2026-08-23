@@ -1,18 +1,47 @@
-"""The command-line surface of the single-epoch audit."""
+"""The command-line surface of the single-epoch audit.
+
+**Why the config is a copy.** ``read_environment`` merges a ``.env`` sitting
+beside the configuration file *before* the process environment, which is correct
+for an operator and ruinous for a test: a developer who followed
+``.env.example`` -- "Copy to .env and supply your own credentials" -- has real
+endpoints in a gitignored file, and any test here that expects a variable to be
+*missing* would find it supplied instead. The refusal under test would not fire,
+``main`` would proceed, and the audit command would begin a real epoch-100
+collection against that developer's own endpoints and quota.
+
+That is not hypothetical. It was measured: the suite took nine minutes instead
+of forty seconds with a populated ``.env`` present, because one test had stopped
+testing a refusal and started collecting 432,000 slots.
+
+So these tests never resolve environment from the repository root. The
+configuration is copied, byte for byte, into a directory that has no ``.env``
+beside it, and :class:`DotenvIsolationTests` below asserts both halves of that:
+that the copy is faithful, and that the isolation is real rather than an
+accident of the machine the suite happens to run on.
+"""
 
 from __future__ import annotations
 
+import atexit
 import io
+import shutil
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 
 from slot_audit.cli import EXIT_COMPLETE, EXIT_FAILED, EXIT_PARTIAL, build_parser, main
 from slot_audit.evidence import EvidenceStore, build_provenance, utc_now
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CONFIG = str(REPO_ROOT / "config.epoch-100.yaml")
+SHIPPED_CONFIG = REPO_ROOT / "config.epoch-100.yaml"
+
+#: The shipped configuration, copied somewhere no developer's ``.env`` can sit
+#: beside it. Every test in this module uses this path and not the original.
+_ISOLATED_DIR = Path(mkdtemp(prefix="slot-audit-cli-config-"))
+atexit.register(shutil.rmtree, _ISOLATED_DIR, True)
+CONFIG = str(_ISOLATED_DIR / SHIPPED_CONFIG.name)
+shutil.copyfile(SHIPPED_CONFIG, CONFIG)
 
 
 def _run(argv: list[str], environment: dict[str, str] | None = None) -> tuple[int, str]:
@@ -233,6 +262,70 @@ class ReportSealingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("by construction, not by omission", payload["sealing_note"])
         self.assertIn("provenance.json", payload["sealing_note"])
         self.assertTrue((run.evidence_root / "provenance.json").is_file())
+
+
+class DotenvIsolationTests(unittest.TestCase):
+    """The suite must not be readable by a file CI cannot see."""
+
+    def test_the_configuration_under_test_has_no_dotenv_beside_it(self) -> None:
+        """The structural half, and the one that holds in CI as well as locally.
+
+        Asserting merely that no ``.env`` exists would pass on a clean checkout
+        while the exposure sat there waiting for the first developer to create
+        one. What is asserted is the property that makes that impossible: these
+        tests do not resolve environment from the repository root at all.
+        """
+
+        self.assertNotEqual(Path(CONFIG).resolve().parent, REPO_ROOT)
+        self.assertFalse((Path(CONFIG).resolve().parent / ".env").exists())
+        self.assertTrue(SHIPPED_CONFIG.is_file())
+
+    def test_the_copy_is_the_shipped_configuration_byte_for_byte(self) -> None:
+        """Isolation is worthless if it quietly tests a different config."""
+
+        self.assertEqual(Path(CONFIG).read_bytes(), SHIPPED_CONFIG.read_bytes())
+
+    def test_a_dotenv_beside_a_config_does_supply_a_missing_variable(self) -> None:
+        """The mechanism the isolation exists to defeat, executed.
+
+        Without this, the two tests above assert a precaution against something
+        nobody has shown to be real. This shows it: a ``.env`` next to a
+        configuration file supplies a variable the process environment does not
+        have, which is exactly how a refusal test stops refusing.
+        """
+
+        from slot_audit.config import read_environment
+
+        with TemporaryDirectory() as directory:
+            beside = Path(directory)
+            shutil.copyfile(SHIPPED_CONFIG, beside / SHIPPED_CONFIG.name)
+            (beside / ".env").write_text(
+                "PROVIDER_B_URL=https://from-the-dotenv.invalid/rpc\n", encoding="utf-8"
+            )
+
+            merged = read_environment(
+                str(beside / SHIPPED_CONFIG.name), environment={}
+            )
+
+        self.assertEqual(
+            merged.get("PROVIDER_B_URL"), "https://from-the-dotenv.invalid/rpc"
+        )
+        # And the isolated config used by every other test in this module does
+        # not do that, because nothing sits beside it.
+        #
+        # Compared as a *key set*, never as a mapping. An earlier version of this
+        # line read `assertEqual(read_environment(CONFIG, environment={}), {})`,
+        # and on failure -- which is precisely the moment a real credential has
+        # been picked up -- unittest renders the mapping into the failure
+        # message, API key included. A test guarding against credential exposure
+        # must not become the exposure. The names are enough to diagnose it.
+        leaked = sorted(read_environment(CONFIG, environment={}))
+        self.assertEqual(
+            leaked,
+            [],
+            f"a .env was resolved beside the isolated config; variables supplied: "
+            f"{leaked}",
+        )
 
 
 class AuditCommandRefusalTests(unittest.TestCase):
