@@ -6,7 +6,7 @@ document applies the same rule to the tool's own development.
 Four rounds of adversarial review ran against this repository between
 2026-08-20 and 2026-08-21. Thirty-four claims and design decisions were
 examined. Twenty-four did not survive and were changed; ten were attacked and
-held; eight limits remain, stated rather than removed.
+held; nine limits remain, stated rather than removed.
 
 **How those numbers are counted**, so a reader can check them against the
 headings rather than take them on trust. The twenty-four are the labels in
@@ -18,8 +18,8 @@ the instrument something and each was changed, so they are counted and kept
 alongside the rest. `R2`–`R5` share one heading, which is why section 1 carries
 21 headings for 24 labels, and `F10` is one label covering four smaller
 defects, listed individually in its table. The ten that held are the ten rows
-of the table in [section 2](#2-claims-that-were-attacked-and-held). The eight
-limits are `L1`–`L8` in [section 3](#3-limits-that-remain).
+of the table in [section 2](#2-claims-that-were-attacked-and-held). The nine
+limits are `L1`–`L9` in [section 3](#3-limits-that-remain).
 
 **Eight further rounds ran on 2026-08-22 and 2026-08-23**, and are counted
 separately because their subject is different: they reviewed *upgrades* to a
@@ -1150,6 +1150,28 @@ as-of-slot support — by removing the claim that needed it rather than by
 acquiring one. What replaces it is narrower and true: this instrument measures
 block presence and hash-link continuity, and says so where a reader meets it.
 
+### L9 — The node version is recorded, not gated
+
+A provider whose `getVersion` call fails leaves `ProviderCollection.version_text`
+unset, and **no gate reads it**. That is deliberate: the node version is not a
+measured claim of this instrument, and a run that could not obtain one should
+not refuse to conclude over it.
+
+What is not acceptable is leaving the hole unmarked. `summary.md` renders a
+`Provider node versions` table that writes `not obtained` together with the
+recorded `getVersion:` error, rather than an empty cell — a blank in a record
+meant to be re-performed reads as data loss, while a named break is
+attributable. Pinned by
+`tests/test_epoch_audit.py::...::test_an_unobtained_node_version_is_named_rather_than_left_blank`,
+which is mutation-checked: rendering a blank instead of `not obtained` kills it,
+and so does dropping the reason.
+
+Found by the bounded sweep that followed
+[`U10`](#u10--a-control-covered-two-claims-only-one-was-written-down), as the one
+candidate of that genus which survived tracing. `RequestStats.retries`
+and `logical_calls` are ungated too and were deliberately left alone: retrying is
+normal operation, not incompleteness.
+
 ---
 
 ## 4. Findings assessed and deferred
@@ -1478,7 +1500,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | `1fd11fc` | 08-23 | `U6` | 418 |
 | W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | `83079ff` | 08-23 | `U7` | 434 |
 | W4 resume wired in | `w4c3-wire-resume` | `5eaf1fb` | `bac26ed` | 08-23 | `U8`, `U9` | 446 |
-| — scope removal | — | — | — | 08-23 | `U10`; token pass removed, `L8` rewritten | 417 |
+| — scope removal | — | — | — | 08-23 | `U10`, `L9`; token pass removed, `L8` rewritten | 418 |
 
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
@@ -1734,6 +1756,18 @@ what was decided. `RequestStats.retries` and `logical_calls` are also ungated an
 are noted as lower severity: retrying is normal operation rather than
 incompleteness. The sweep was time-boxed, so it is a floor on what exists rather
 than a ceiling.
+
+**Engineering is frozen until the first real reading.** Decided 2026-08-23,
+after the third consecutive round in which work on one thing surfaced another.
+Each of the three was real -- the stale status claims, the ungated budget, the
+unmarked version hole -- and finding them is what this log is for. None of them
+was the thing standing between this repository and a measurement. The instrument
+has been past the quality bar for a live run for some time; what is missing is
+the run. **From this entry until a real reading is in hand, a new finding is
+written into the checklist above and nothing is built.** The rule is recorded
+here rather than remembered, because the failure it prevents -- improving an
+instrument that has never been used, indefinitely -- looks exactly like diligence
+from the inside.
 
 **`solaudittrial` stays retired.** Recorded above with the rename, repeated here
 because it is a standing constraint rather than a finished action. The failure

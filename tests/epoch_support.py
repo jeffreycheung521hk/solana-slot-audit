@@ -192,6 +192,22 @@ def realistic_noise(
     return wrapper
 
 
+def failing_get_version() -> HandlerWrapper:
+    """Make ``getVersion`` fail, so the node version cannot be obtained."""
+
+    from slot_audit.transport import ScriptedRpcError
+
+    def wrapper(handler: Handler) -> Handler:
+        def wrapped(url: str, method: str, params: list[Any]) -> Any:
+            if method == "getVersion":
+                raise ScriptedRpcError(-32005, "Node is unhealthy")
+            return handler(url, method, params)
+
+        return wrapped
+
+    return wrapper
+
+
 def failing_get_blocks(slot: int) -> HandlerWrapper:
     """Make exactly the one-slot ``getBlocks`` chunk covering ``slot`` fail."""
 
@@ -266,6 +282,7 @@ __all__ = [
     "build_simulated_epoch",
     "evidence_files",
     "failing_get_blocks",
+    "failing_get_version",
     "SimulatedInterruption",
     "get_block_answers",
     "interrupt_after",

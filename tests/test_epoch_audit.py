@@ -1149,6 +1149,33 @@ class ScopeAndOrderingTests(EpochAuditTestCase):
                 directory=self.tmp_path / "run", epoch=epoch, config=tampered
             )
 
+    async def test_an_unobtained_node_version_is_named_rather_than_left_blank(
+        self,
+    ) -> None:
+        """A blank reads as data loss; a named break is attributable (`L9`).
+
+        No gate depends on the node version, and none should -- it is not a
+        measured claim. But this run genuinely does not know one provider's
+        version, and a record meant to be re-performed has to say which hole is
+        which.
+        """
+
+        from tests.epoch_support import failing_get_version
+
+        directory = self.tmp_path / "run"
+        run = await run_audit(
+            directory=directory,
+            handler_wrappers={"control-a": failing_get_version()},
+        )
+        summary = render_summary(run, results_dir=directory)
+        section = summary.split("## Provider node versions", 1)[1].split("\n## ", 1)[0]
+
+        self.assertIn("| `control-a` | **not obtained** |", section)
+        self.assertIn("getVersion:", section)
+        self.assertIn("`control-b` | `1.18.26`", section)
+        # It is not silently a gate: the run still concludes on its own merits.
+        self.assertNotIn("node_version", [gate.gate_id for gate in run.assessment.gates])
+
     async def test_the_scope_echo_reaches_both_evidence_and_summary(self) -> None:
         directory = self.tmp_path / "run"
         run = await run_audit(directory=directory)

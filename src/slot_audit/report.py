@@ -282,6 +282,28 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
             )
         add("")
 
+    add("## Provider node versions")
+    add("")
+    add(
+        "A version this run could not obtain is written as `not obtained`, with the "
+        "reason, rather than left blank. Node version is not a measured claim and no "
+        "gate depends on it -- but a blank in a record meant to be re-performed reads "
+        "as data loss, and a named break is attributable. See `REVIEW-LOG.md` `L9`."
+    )
+    add("")
+    add("| Provider | Node version | Why not |")
+    add("| --- | --- | --- |")
+    for collection in run.collections:
+        if collection.version_text is not None:
+            add(f"| `{collection.provider}` | `{collection.version_text}` | — |")
+            continue
+        reason = next(
+            (item for item in collection.errors if item.startswith("getVersion:")),
+            "no getVersion error was recorded",
+        )
+        add(f"| `{collection.provider}` | **not obtained** | {reason} |")
+    add("")
+
     add("## Request cost and limits")
     add("")
     add("| Provider | Logical calls | Attempts | Retries | Budget | Budget exhausted |")
