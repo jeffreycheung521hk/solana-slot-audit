@@ -21,6 +21,24 @@ defects, listed individually in its table. The ten that held are the ten rows
 of the table in [section 2](#2-claims-that-were-attacked-and-held). The eight
 limits are `L1`–`L8` in [section 3](#3-limits-that-remain).
 
+**Five further rounds ran on 2026-08-22 and 2026-08-23**, and are counted
+separately because their subject is different: they reviewed *upgrades* to a
+verified instrument rather than the instrument itself. `W1` sharded the evidence
+format, `W2` added the live preflight, `W3` added progress reporting, one round
+repaired the test suite's dependence on a developer's `.env`, and `W4`'s first
+commit made an interrupted evidence store reopenable. Five claims did not
+survive them — `U1`–`U5` in [section 1](#1-claims-that-did-not-hold) — and each
+was fixed on its branch before merge, except `U1`, which was found in `W1` and
+discharged in `W4`. `W4` itself is not finished: only its first commit is
+merged. The paragraph above is left as it was written, describing rounds one to
+four, rather than restated with numbers that would have to be re-derived.
+
+**A live preflight ran for the first time on 2026-08-22.** It is the first
+observation this repository has made that did not come from a fixture, and it
+changes what `L1` and `L7` say. What it established — and the larger part, what
+it still does not — is in
+[section 4](#the-live-preflight-as-built-and-as-run).
+
 ## How to read an entry
 
 Entries are organised by **finding**, not by round, because the question a
@@ -47,7 +65,7 @@ to review correspondence are marked **⚠ PENDING** and are not written as
 established fact. That mark is not a doubt about the reviewer; it is the same
 standard the code is held to, applied to its own history.
 
-Five marks remain. The list names them rather than counting them, so a reader
+Seven marks remain. The list names them rather than counting them, so a reader
 checks it by reading the entries, not by trusting a number:
 
 - `F3` and `H1` — a demonstration the review ran by hand whose script is not in
@@ -59,6 +77,16 @@ checks it by reading the entries, not by trusting a number:
   exists.
 - The attribution on the [preflight acceptance criteria](#acceptance-criteria-for-the-live-preflight)
   — the criteria themselves are now an artifact; who proposed them is not.
+- The specimen count in [`P1`](#p1--tidy-fixtures-hide-the-defects-that-matter)
+  — the review calls `U2` the fifth of its kind and this log identifies four.
+- The word "reviewer" throughout [`U1`](#u1--a-refusal-that-could-not-be-reached)
+  to [`U4`](#u4--a-structural-claim-that-was-false-on-its-face) — that these
+  defects were found by an independent review, rather than by the author, traces
+  to correspondence. What is reconstructible in each case is the defect, the
+  commit that fixed it, and a command that demonstrates both.
+
+`E12` and `E13` carried marks until the reviewer confirmed both against its own
+ledger; they are now stated, with the entries recording that this is the basis.
 
 Two earlier marks are closed rather than explained. The construction behind
 `F7` is reproducible in
@@ -503,7 +531,7 @@ the reasoning.
 
 **Fixed.** `cbb81ab` created `src/slot_audit/solana_codes.py`: sixteen codes,
 mutually exclusive semantics enforced in `__post_init__`, exhaustive test.
-`c764757` completed the wiring — see [E3](#e3--an-inaccurate-self-report-about-the-code-table).
+`c764757` completed the wiring — see `E3` in the [error log](#author).
 
 Verify: `tests/test_classification.py::CodeSemanticsTableTests` (six tests).
 
@@ -566,6 +594,176 @@ in-order matching is sound only because ordering is deterministic
 
 **Verdict.** `Fixed`
 
+⚠ PENDING — the four entries below say that an independent review found these
+defects. That is a statement about correspondence and cannot be anything else.
+What *is* reconstructible in each case, and is what the entries are built from:
+the defect itself, the commit that fixed it, and a command that demonstrates
+both. Read them as findings whose discovery is unattributable rather than as
+findings whose substance is unsupported.
+
+### U1 — A refusal that could not be reached
+
+**Claim.** `finalize()` in `src/slot_audit/evidence.py` refuses to seal a run
+over a shard that was opened and never sealed.
+
+**Attacked.** `executed` — the reviewer mutated the verification code during the
+`W1` round; three mutations died and this one survived. Recorded in the merge:
+`git log -1 37fd2fd --format=%B | grep "unreachable today"`.
+
+**Failure.** The branch is correct but unreachable. Only `seal_shard()` clears
+the open shard, so an unsealed shard was necessarily *the* open shard and was
+stopped by the check above it. A defensive branch no test can reach is, by this
+repository's standard, a finding rather than a safeguard. The author re-derived
+this by execution rather than by reading before acting on it: every route
+through the public API, including a `shard()` context that raises mid-body,
+refuses via "still open" and never via "never sealed".
+
+**Fixed.** Not in merged history. `b6ea132` on `w4-checkpoint-resume` makes it
+reachable — `resume_evidence_store` rebuilds state from disk, which is the only
+way to hold an unsealed shard with no shard open — and adds the kill-test
+`tests/test_resume.py::TheRefusalThatWasDeadCodeTests::test_a_shard_that_never_sealed_makes_finalize_refuse`.
+That branch is unreviewed, so this row records the finding as open in merged
+history.
+
+**Residual.** The disposition chosen was to keep the branch and make it
+reachable rather than delete it. Deleting would have been wrong for a state
+that a rebuild from disk can now produce.
+
+**Verdict.** `Not fixed` in merged history; fix pending review.
+
+### U2 — The retention message was read in a case the wire does not use
+
+**Claim.** The preflight lifts the endpoint's own first-available-block number
+out of a `-32001` message.
+
+**Attacked.** `executed` — a reviewer attack replayed the message agave actually
+sends.
+
+**Failure.** The pattern was case-sensitive:
+`git show fd55816:src/slot_audit/preflight.py | grep "first available block"`.
+On the wire the phrase begins a sentence — agave's
+`RpcCustomError::BlockCleanedUp` formats `Block {slot} cleaned up, does not
+exist on node. First available block: {n}` — so every real mainnet `-32001`
+parsed to `None`, silently, because the field is descriptive and no gate reads
+it. The suite could not see it because the fixture wrote the phrase in lower
+case: `git show fd55816:tests/preflight_support.py | grep "first available block"`.
+
+**Fixed.** `cae74d2`, merged in `b1738b1`. The fixture now emits the upstream
+message verbatim, and
+`tests/test_preflight.py::FirstAvailableBlockTests::test_the_fixture_speaks_the_wire_s_words_and_not_the_parser_s`
+fails if it is ever reworded to suit a parser again.
+
+**Residual.** The number is still uncorroborated by anything and `search` takes
+the first match, so an endpoint can place a false number earlier in the
+sentence. Descriptive only; no gate reads it.
+
+**Verdict.** `Fixed`.
+
+### U3 — Any successful response counted as a served block
+
+**Claim.** The `configured_epoch_reach` probe establishes that an endpoint still
+holds the epoch about to be audited.
+
+**Attacked.** `executed` — the reviewer's endpoint answered
+`getBlock(first_slot)` with the integer `42`. All six gates passed and the
+command exited 0.
+
+**Failure.** The probe did no shape validation at all:
+`git show fd55816:src/slot_audit/preflight.py | grep -c "_served_block"` → `0`.
+`getVersion` validated its string against a pattern and `getSlot` demanded a
+positive integer; this was the one probe in the plan with no shape discipline,
+and the only one admitting a result whose passing answer is a *claim*. A false
+ready here is the specific failure the preflight exists to prevent.
+
+**Fixed.** `cd2d84c`, merged in `b1738b1`. A non-block result is classified
+`malformed_result`, falls outside the declared admissible set, and fails
+`preflight_observations_within_table` by name. The check is `Mapping` and a
+string `blockhash` — one step stricter than the review prescribed, disclosed in
+the commit rather than smuggled, and load-bearing: dropping the `blockhash`
+requirement kills two tests.
+
+**Residual.** A null `getBlock` result is refused here while
+`confirms_absence` (`grep -n 'def confirms_absence' src/slot_audit/audit.py`)
+reads that same shape as a
+legitimate denial. The asymmetry errs toward refusing a usable endpoint rather
+than clearing an unusable one, and is pinned by
+`tests/test_preflight.py::ServedBlockShapeTests::test_a_null_block_is_refused_here_though_the_audit_accepts_one`.
+`recent_range_enumeration` still records a garbage `getBlocks` result as within
+table and fails via the plan gate instead; examined and accepted as
+non-blocking.
+
+**Verdict.** `Fixed`.
+
+### U4 — A structural claim that was false on its face
+
+**Claim.** `src/slot_audit/progress.py` stated, in its module docstring and in a
+test named after the claim, that nothing constructing a `Gate` imports it:
+`git show 5154778:src/slot_audit/progress.py | grep "nothing that constructs"`.
+
+**Attacked.** `read`, then `executed` — the reviewer read the import graph, and
+the fix was then mutation-verified in both directions.
+
+**Failure.** `audit.py` builds fourteen gates (`grep -c "build_gate(" src/slot_audit/audit.py`)
+and imports the module (`grep -c "from .progress import" src/slot_audit/audit.py`),
+because it is the orchestrator and cannot emit progress from outside itself. The
+test checked four modules chosen by hand and the counterexample was not among
+them, so a test named for a false claim was reading as evidence for it. Same
+family as `E9` below: substance right, letter wrong — and worse, because here
+the letter was load-bearing.
+
+**Fixed.** `c77171e`, merged in `fc0f61d`. The import check now scans every
+module in the package and pins the exact set that names this one — `audit.py`
+and `cli.py`, with `audit.py` in it openly — and the guarantee that actually
+holds the line is asserted directly: `ProgressSink` is write-only, so nothing
+can read the channel back even where it is in scope. Mutation-verified: giving
+`preflight.py` a progress import passes the old four-module assertion and fails
+the new one.
+
+**Residual.** None. The docstring keeps the false sentence and explains why it
+was false rather than replacing it, so a reader of the earlier version can see
+what changed.
+
+**Verdict.** `Fixed`.
+
+### U5 — The suite read a file CI cannot see, and started a real collection
+
+**Claim.** `AuditCommandRefusalTests::test_a_missing_environment_variable_names_it_without_values`
+verifies that the audit command refuses when a required endpoint variable is
+absent.
+
+**Attacked.** `executed` — the suite was run on a machine where the operator had
+followed `.env.example` and created a real `.env`.
+
+**Failure.** `read_environment` merges a `.env` beside the configuration file
+*before* the process environment, by design and correctly for an operator. The
+test pops `PROVIDER_B_URL` from the process environment; with a `.env` present
+the variable is supplied from the file instead, the refusal never fires, and
+`main` proceeds. The audit command then began a real epoch-100 collection —
+432,000 `getBlocks` slots against whatever endpoints that file names, on the
+developer's own quota. Measured at nine minutes against a normal forty seconds.
+The test had stopped testing a refusal and started performing an audit, and its
+result depended on a gitignored file no continuous integration can see.
+
+**Fixed.** `7900854`, merged in `ef61d7c`. These tests no longer resolve
+environment from the repository root: the shipped configuration is copied into a
+temporary directory with no `.env` beside it, and `DotenvIsolationTests` asserts
+that the config under test is outside the repository root, that the copy is the
+shipped file byte for byte, and — executed rather than assumed — that a `.env`
+beside a config really does supply a variable the process environment lacks.
+`.gitignore` now covers `.env.*` with `!.env.example` kept.
+
+**Residual.** One sub-finding, `F-DI-1`, found in review before the branch was
+committed: the isolation guard ended with
+`assertEqual(read_environment(CONFIG, environment={}), {})`, and unittest
+renders the mapping into the failure message — at exactly the moment a real
+credential has been picked up. Reproduced directly: the full API key appeared,
+not a truncated form. The guard against credential exposure had become the
+exposure. It now compares the sorted key *set* and names only which variables
+were supplied. Verified adversarially against the real file's value, host and
+query parameter.
+
+**Verdict.** `Fixed`.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -592,12 +790,20 @@ These were attacked and did not break.
 
 These are stated, not solved. Each is enforced or disclosed in the code.
 
-### L1 — No real measurement has been made
+### L1 — No real full-epoch measurement has been made
 
 `LIVE FULL-EPOCH RUN: NOT EXECUTED`. Every number in this repository's example
 output comes from a deterministic fixture whose purpose is to test the
 instrument. *Source: `README.md` status block.* **Do not cite this repository as
 evidence about any provider.**
+
+**Narrowed on 2026-08-22, not lifted.** A live *preflight* ran against two named
+mainnet endpoints — twelve calls per endpoint at most, six probes each. That is
+the first non-fixture observation in this repository's history, and it is
+recorded in [section 4](#the-live-preflight-as-built-and-as-run). It says
+nothing about any epoch's completeness: it asked whether two endpoints answer
+the codes this instrument reads, not whether any slot is missing. The banner
+stands, and the full-epoch audit remains unexecuted.
 
 ### L2 — The epoch-100 constants are unverified
 
@@ -645,7 +851,14 @@ its own notes (`tests/test_replay.py::ReproductionTests::test_the_replay_records
 `src/slot_audit/solana_codes.py` transcribes Solana's `RpcCustomError`; the
 semantic classifications are this project's reading. Asserted by
 `tests/test_classification.py::CodeSemanticsTableTests::test_the_table_states_that_it_is_unverified`.
-A live preflight probe would close this; none exists.
+
+**Narrowed on 2026-08-22, and deliberately not closed.** The preflight now
+exists and has been run. Three codes were observed behaving as the table
+declares, each against a named endpoint at a named version, and
+`TABLE_PROVENANCE.verified_against_live_endpoint` remains `False` in the run's
+own sealed output. That is acceptance criterion 3 of this section being kept
+rather than quietly relaxed: two endpoints are not the protocol. The test above
+still passes and is expected to keep passing.
 
 ### L8 — The exact-context policy needs a provider with as-of-slot support
 
@@ -664,7 +877,7 @@ Raised in review, not built. Recorded so the reasoning is inspectable.
 | --- | --- | --- |
 | Anchor bundle | Derive the anchor once into a cacheable, sealed bundle so `audit` consumes the bundle rather than the archive | Depends on L2. Caching an anchor that cannot currently conclude buys nothing |
 | Summary as a pure function | Seal only `result.json`; define `summary.md` as `render(result.json)` and have `verify-evidence` re-render and diff | Cleaner than the current sealing, but would redo the just-verified F5 fix. The `.get()`-chain fragility it also names is a real separate defect and is **not fixed** |
-| Live preflight | A fourth control that probes real endpoints for the behaviours `confirms_absence` assumes, and gates on the result | The next item of work. It closes L7 and narrows L5. It cannot self-verify without a real endpoint. Its acceptance criteria are fixed below |
+| Live preflight | A fourth control that probes real endpoints for the behaviours `confirms_absence` assumes, and gates on the result | **Built and run.** Merged `b1738b1`; first live run 2026-08-22. Assessed against its own criteria below |
 
 ### Acceptance criteria for the live preflight
 
@@ -692,6 +905,81 @@ already hold inverts the check rather than satisfying it.
 correspondence. The ordering is verifiable: this entry precedes any preflight
 commit in this history.
 
+### The live preflight, as built and as run
+
+The preflight was built over `41f2c1b`, `1c29533`, `fd55816`, corrected at
+`cae74d2` and `cd2d84c` for `U2` and `U3`, and merged at `b1738b1`. It was run
+against two mainnet endpoints on 2026-08-22. The run's whole output is committed
+at `live-runs/preflight-2026-08-22/`, so every number below can be checked
+rather than believed:
+
+```
+python -m slot_audit verify-evidence --evidence-dir live-runs/preflight-2026-08-22/evidence
+```
+
+**Against the four criteria, in order.**
+
+1. **Probe responses are evidence, not log lines.** Kept. The run sealed two
+   shards of eighteen entries each and both verify in isolation. Endpoints
+   appear only as SHA-256 fingerprints; no file in the committed tree contains
+   `api-key`, `://`, or either provider's host. One endpoint's URL carried a
+   live API key, so this is the first time that property has been exercised
+   against a real credential rather than a fixture.
+2. **Behaviour outside the code table fails closed.** Not exercised by this run
+   — every answer fell inside a declared admissible set, so nothing was there to
+   refuse. The refusal path is fixture-tested
+   (`tests/test_preflight.py::OutOfTableTests`) and was strengthened by `U3`.
+   Recording this as *untested live* rather than as *satisfied*: a criterion no
+   observation reached is not one the observation met.
+3. **The provenance upgrade is scoped to what was probed.** Kept, and this is
+   the criterion most easily lost. `TABLE_PROVENANCE.verified_against_live_endpoint`
+   reads `False` in the run's own sealed report
+   (`live-runs/preflight-2026-08-22/evidence/artifacts/preflight.json`), the
+   payload carries no confirmed-codes field that is not attached to an endpoint
+   fingerprint, and `L7` above is narrowed rather than closed.
+4. **Noise and kill-tests ship in the preflight's first commit.** Kept —
+   `git show 41f2c1b --stat` carries `tests/test_preflight.py` — and then
+   tested by two review defects that the shipped kill-tests did *not* catch
+   (`U2`, `U3`). The criterion was met and was not sufficient.
+
+**What was observed.** Three codes behaved as the table declares, each recorded
+against the endpoint and version that produced it, and the run completed all six
+probes against both endpoints with six gates passing:
+
+| Endpoint fingerprint | Version | Codes observed |
+| --- | --- | --- |
+| `1843f848…f5170` | 4.2.0-rc.1 | `-32016`, `-32009` |
+| `d9ac6a03…4ced3` | 4.2.0 | `-32016`, `-32007` |
+
+**The observation worth keeping.** Slot 440943515 was absent from *both*
+endpoints' own enumerations, and the two denied it under **different codes** —
+`-32009` (long-term storage) from one, `-32007` (skipped, or missing after a
+ledger jump) from the other. Both are inside the probe's declared admissible
+set, so both are within table and neither is a defect. But it means the same
+absence, at the same slot, is denied differently depending on which provider is
+asked, and `confirms_absence` treats both as denials
+(`src/slot_audit/solana_codes.py`, `DENIAL_CODES`). Neither endpoint confirmed
+the other's code, and the scoped confirmation sentences say so. This is the
+first evidence in this repository's history that provider disagreement of the
+kind the instrument was built to notice is real rather than hypothesised.
+
+**Two things the run corrected in the author's expectations**, recorded because
+a prediction that was wrong is worth more than one that was never written down.
+Both endpoints served the configured epoch's first slot — 43200000, from
+2020-10-21 — with byte-identical `blockhash` and `previousBlockhash`, where the
+author had predicted `-32001 BLOCK_CLEANED_UP` from at least the public one. And
+that block's `blockHeight` is `null`, which is why the `U3` shape check keys on
+`blockhash`: had it keyed on `blockHeight`, this real block would have been
+refused as malformed.
+
+**What the run did not do.** The first attempt, at the default `--window 256`,
+found no skipped position in either window and so could not build the
+`skipped_slot_denial` probe at all. It exited 2 with
+`preflight_probe_plan_completed` failing and the other five gates passing — the
+instrument declining to call an unasked question answered, which is the property
+`tests/test_preflight.py::NotPerformedIsNotPassedTests` exists for, observed
+live. The widened run at `--window 5000` is the one committed here.
+
 ---
 
 ## 5. Patterns
@@ -706,13 +994,33 @@ Three successive gaps had the same shape, visible only on the timeline
    minimum. The case the instrument exists for was structurally unreachable.
 2. `b5f64da` — the gate that blocks every epoch-100 run had no failure test.
 3. `0963ebd` — replay could not survive a single transient fault.
+4. `cae74d2` ([`U2`](#u2--the-retention-message-was-read-in-a-case-the-wire-does-not-use))
+   — the fixture wrote a `-32001` message in lower case where the wire writes it
+   sentence-initial, so a case-sensitive parser read every real mainnet message
+   as saying nothing and no test could see it.
 
 From `0963ebd`: "Every one answered perfectly on the first attempt, so every
 test exercised the path its author already had in mind."
 
-**Countermeasure.** `tests/epoch_support.realistic_noise(seed=…)` injects seeded
-retryable faults; the end-to-end classes each carry a noisy variant asserting the
-same conclusion and the same counts as the clean run.
+⚠ PENDING — the review's own count calls `U2` the *fifth* specimen of this
+pattern. This list holds four. The discrepancy is recorded rather than
+reconciled: the intermediate specimen traces to correspondence and no artifact
+of it is identified here.
+
+**Countermeasure, original.** `tests/epoch_support.realistic_noise(seed=…)`
+injects seeded retryable faults; the end-to-end classes each carry a noisy
+variant asserting the same conclusion and the same counts as the clean run.
+
+**Countermeasure, added by `U2`, and the more general one.** Noise addresses
+fixtures that are too *calm*. `U2` was a fixture that was too *accommodating* —
+it matched the implementation reading it rather than the endpoint it stood in
+for, and no amount of injected noise would have exposed that. So the fixture's
+fidelity to the wire is now itself asserted:
+`tests/test_preflight.py::FirstAvailableBlockTests::test_the_fixture_speaks_the_wire_s_words_and_not_the_parser_s`
+fails if the message is ever reworded to suit a parser, and the upstream string
+is spelled out literally in the test rather than imported from the fixture —
+because a test that asks the fixture what the wire says can only establish that
+the fixture and the parser agree with each other, which is the failure itself.
 
 ### P2 — A claim's wording drifts ahead of its evidence in small steps
 
@@ -770,6 +1078,55 @@ a failure test?" was not a question anyone could answer (A2).
 **Countermeasure.** `tests/test_gate_coverage.py` makes the question mechanical:
 adding a mandatory gate without a failure scenario breaks the build.
 
+### P5 — A test that compares two runs cannot see an unconditional change
+
+Found by mutation during `W3`. The claim was that attaching a progress sink
+changes nothing that is evidence, and the test compared a quiet run against a
+logging run. Writing progress *into the evidence store on every run* passed it,
+because both compared runs then carried the same extra file and the comparison
+stayed clean. A differential test can only see what differs.
+
+**Countermeasure.** Assert the property directly as well as differentially.
+`tests/test_progress.py::LogsAreNotEvidenceTests::test_nothing_the_channel_said_appears_in_the_sealed_tree`
+scans the sealed tree for anything the channel said, and the faithful form of
+the mutation — recording the event ids a run actually emitted — dies against it.
+A weaker form still survives and should: an artifact whose content has nothing
+to do with progress is not a log, and is indistinguishable from the twenty
+artifacts an audit legitimately records.
+
+### P6 — Testing a command function cannot see the wiring that reaches it
+
+Also `W3`, also found by mutation. Four end-to-end tests drove
+`run_epoch_audit_command` directly and all stayed green when
+`progress=args.progress` was deleted from the dispatch in `main`. An operator
+typing `--progress` would have got silence, with nothing in the suite to notice.
+
+**Countermeasure.** Test the wiring as its own claim: patch the command, invoke
+`main` with the flag present and absent, and assert what was passed through.
+`tests/test_epoch_cli.py::AuditProgressCommandTests::test_the_typed_flag_actually_reaches_the_command`.
+
+### P7 — A test named after a claim becomes evidence for the claim
+
+`U4`. The claim "nothing that constructs a `Gate` imports this module" was false
+— `audit.py` does, fourteen gates' worth — but a test called
+`test_nothing_that_builds_a_gate_imports_progress` sat beside it checking four
+modules chosen by hand, none of which was the counterexample. The name asserted
+the general statement; the body checked a particular list. A reader, and the
+author, took the passing test as evidence for the sentence.
+
+This is [`P2`](#p2--a-claims-wording-drifts-ahead-of-its-evidence-in-small-steps)
+with a new carrier. `P2` is a claim drifting ahead of its evidence in prose;
+`P7` is the same drift wearing a test name, which is worse, because prose is
+read sceptically and a green test is not.
+
+**Countermeasures, both used in `c77171e`.** Name a test for what it checks, not
+for what it would be nice to have proved — and when the shape is "nothing in X
+does Y", prefer an **allowlist scanned over the whole package** to a blocklist
+someone chose, because a blocklist can only ever miss. The author applied the
+same rule to himself two commits later, renaming a `W4` test that claimed a
+rewritten shard manifest is refused when what it actually establishes is that it
+is *not*: `tests/test_resume.py::WhatResumingCannotEstablishTests::test_a_shard_rewritten_to_be_self_consistent_is_not_detected_here`.
+
 ---
 
 ## 6. Error log
@@ -788,12 +1145,20 @@ autobiography, not a review record.
 | E7 | A sentence in the sourcing rule claimed that searching for the pending mark "also finds this paragraph and the one above it". Only the paragraph above contains the mark; the sentence describing it does not. This was the second consecutive wrong answer to the same count | `git show f09401f:REVIEW-LOG.md \| grep -n "and the one above it"`; the pattern and its three siblings are in [P3](#p3--output-that-looks-right-is-not-evidence-the-thing-happened) | Found by review. The sentence was removed rather than repaired, because the class of sentence is fragile, not just this instance |
 | E8 | This log quoted a sentence as coming "from `c768982`" that `c768982` does not contain, and that no commit message in the history at the time contained. It came from a review report. `F6` carried it from `7810f80` until `f09401f`. Misattribution is worse than an unmarked claim: it manufactures provenance rather than merely lacking it | `git show 7810f80:REVIEW-LOG.md \| grep -n "naturally infers"` → line 207, and it appears in no commit message that existed when it was written: `git log 7810f80 --format=%H \| while read h; do git log -1 --format=%B "$h" \| grep -q "naturally infers" && echo "$h"; done` → no output. The sweep must be scoped to `7810f80`: run over all history it now returns `f09401f`, which quotes the sentence in order to describe this defect | Found by review. Fixed in `f09401f` by quoting what the commit actually says and sourcing the reader-facing half of the defect separately. This row was added after the fix shipped rather than with it — a smaller instance of the same lapse. The commit that added it: `git log -S"naturally infers" --oneline -- REVIEW-LOG.md` |
 
+| E9 | A fix report and the commit message `cd2d84c` both named `audit.py`'s null-handling function `_denies_block`. It is `confirms_absence`; `denies_block` is the `solana_codes` predicate it calls. The substance of the claim was right and its symbol was wrong, which in a document whose rule is reconstructibility is a defect — a reader following the message finds nothing | `grep -n "def confirms_absence" src/slot_audit/audit.py`; `git log -1 cd2d84c --format=%B \| grep "_denies_block"` | Surfaced by the reviewer using the correct name. Corrected in the merge message `b1738b1`, which travels with the history, rather than by amending a reviewed commit. The same wrong name survived in a test docstring for one further round and is fixed on this branch |
+| E10 | The mutation harness attacking `W4` grepped pytest output for `^FAILED` and no error pattern. The mutation that removes `audit.py`'s progress import stops the package importing at all, so pytest reported a collection error and the harness read it as a surviving mutation | The distinction is visible in the full output: the run ends `ERROR ... NameError: name 'NULL_PROGRESS' is not defined`, not in a `FAILED` line | Reported as five-of-five only after re-running and reading the whole output. Attack tooling is subject to the same suspicion as the code it attacks — see the reviewer's `E12`, which is the same class |
+| E11 | A `W2` fix report claimed 44 attack tests in `41f2c1b`. The file held 43; the 44th arrived in `fd55816` | `git show 41f2c1b:tests/test_preflight.py \| grep -c "def test"` → 43 | Found by the reviewer's ledger. Counts in reports are now measured immediately before the report is written rather than carried from memory; the practice caught two of the author's own miscounts in the following round before the reviewer saw them |
+| E14 | A commit on this branch contained `.env.parked` — a rename of the operator's real `.env`, holding a live API key. `.gitignore` matched the exact name `.env` and nothing else; the file was staged by a `git add -A`, and the commit was made without the diff being read file by file. Never pushed | Removed by amend, then `reflog expire --expire-unreachable=now` and `gc --prune=now`. Verified three ways: the old commit no longer resolves, the blob no longer resolves, and a scan of every object in the repository for the key returns nothing. No reachable commit has ever held a real credential: `git grep -IlE "api-key=[0-9a-f]{8}-[0-9a-f]{4}" $(git rev-list --all)` returns zero files. That command covers *reachable* history only, which is the weaker half of the claim; the complete form is a scan of the whole object database, `git cat-file --batch-all-objects --batch-check` piped through a check of each blob, and the review re-ran it independently — zero hits for the key, the host, the query parameter or the path segment, and no tree object carrying `.env.parked` as an entry | Two rules. `git add -A` is not a safe default in a repository that holds credentials — stage explicitly. And the safety of an ignore rule was *assumed* from the existence of a `.gitignore` entry rather than checked against the filename being staged; `git check-ignore -v <path>` answers that in one command and was not run. The remedy shipped as part of [`U5`](#u5--the-suite-read-a-file-ci-cannot-see-and-started-a-real-collection). This instrument spends considerable effort proving no credential reaches an evidence tree; its operator applied a lower standard to the repository itself |
+
 ### Reviewer
 
 | # | Error | Correction |
 | --- | --- | --- |
 | E5 | A review report stated that `test_config.py` held 8 tests. The figure was an unverified estimate written in the register of fact; the file held 9. ⚠ PENDING — the reviewer records the sequence as: the author's accounting contradicted the figure first, and the reviewer then verified and acknowledged it. That ordering is a statement about correspondence and is not reconstructible here — "self-corrected", written without it, credited more than the record supports. What is reconstructible: the contradicting accounting, `git log -1 e58a056 --format=%B \| grep "nine more"`, and the true count, `git show c764757:tests/test_config.py \| grep -c "def test"` → 9 | The reviewer identified this as the same class of error the review had been finding in the code: a claim exceeding its observation |
 | E6 | Two review reports cite commits `8cf09d7` and `a14e1b8`, which are not resolvable in this repository. **This is the author's fault, not the reviewer's**: those commits were rewritten to change an author email address after the reports were written. History has been forward-only since `cbb81ab` | Review reports must cite resolvable hashes; published history is not rewritten |
+| E12 | A `W2` review report stated that its attack scripts were on hand for re-use. The session's scratchpad had been reclaimed and the scripts no longer existed; the following round's attacks were rebuilt from scratch. No artifact of either the promise or the loss exists here, and the entry stood marked pending until the reviewer confirmed it against its own ledger | Recorded by the reviewer as: scratchpads do not survive across sessions, and no such promise is made again |
+| E13 | The first attempt to mutation-verify `U4`'s fix substituted a module tree via `PYTHONPATH`, and the mutation appeared to survive. `SOURCE_ROOT` in `tests/test_progress.py` is derived from the test file's own path, so the scan always read the repository's `src` and never the substituted tree. The mutation died once it was made inside a worktree. The mechanism is reconstructible — `grep -n "SOURCE_ROOT =" tests/test_progress.py` — and the incident, which traces to correspondence, is confirmed by the reviewer against its own ledger | A test that scans source files must be mutation-verified inside a worktree; `PYTHONPATH` cannot reach it. Per-commit verification in this project copies the whole tree, tests included, and so is unaffected |
+| E15 | An attack harness wrapped `pytest` in `timeout`, which does not exist on macOS: the shell reports `command not found` and exits 127. Stacked with two other maskings — `$?` after a pipeline measures the last command, and a failure-mode filter matching none of the one line that carried the evidence — the runs printed nothing and read as a clean result when they had never happened | The corrected harness carries its own timeout, captures the exit code before the pipe, and writes full output to a file that is then read whole. It was re-validated against a known-green baseline before being trusted. Same class as the author's [`E10`](#author); recorded on both sides because a ledger of one side's tooling failures is not a ledger | Attack tooling is subject to the same suspicion as the code it attacks. Silence from a harness is not a result |
 
 ---
 
@@ -813,6 +1178,29 @@ autobiography, not a review record.
 Round 4 was a sign-off on a change proposed in round 3 rather than a new attack
 surface. The reviewed commit in each row is the state the round's report was
 written against.
+
+**Upgrade rounds**, 2026-08-22. These reviewed additions to a verified
+instrument rather than the instrument itself, which is why they are a separate
+table. Test counts are the whole suite at the merge commit.
+
+| Round | Branch | Reviewed | Merge | Time | Findings | Tests after |
+| --- | --- | --- | --- | --- | --- | --- |
+| W1 evidence shards | `w1-evidence-shards` | `d0a62ff` | `37fd2fd` | 09:11 | `U1` (survived, unfixed) | 308 |
+| W2 live preflight | `w2-live-preflight` | `fd55816` | `b1738b1` | 18:44 | `U2`, `U3` | 368 |
+| W3 progress logging | `w3-progress-logging` | `603a410` | `fc0f61d` | 23:17 | `U4` | 393 |
+| — live preflight run | — | — | — | 14:52 UTC | first non-fixture observation | — |
+| dotenv hermeticity | `fix-dotenv-hermeticity` | `7900854` | `ef61d7c` | 2026-08-23 | `U5` | 396 |
+| W4 checkpoint/resume | `w4-checkpoint-resume` | `b6ea132` | `80bbc2d` | 2026-08-23 | discharges `U1` | 410 |
+
+The live run's own timestamp is `run_started_at` in
+`live-runs/preflight-2026-08-22/evidence/artifacts/preflight.json`; the merge
+times beside it are local, which is why the run appears out of order in a column
+that is not comparing like with like. Each merge commit carries the round's
+review in its message: `git log -1 <merge> --format=%B`.
+
+W4's first commit is merged; the work item is not finished. Wiring resume into
+`run_epoch_audit` remains, and the review has already narrowed its open design
+question by execution — see that merge's message.
 
 ## Appendix B — Reproducing the checks cited here
 

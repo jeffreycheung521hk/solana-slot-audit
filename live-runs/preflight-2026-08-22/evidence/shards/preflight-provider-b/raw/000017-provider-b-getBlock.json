@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","error":{"code":-32007,"message":"Slot 440943515 was skipped, or missing due to ledger jump to recent snapshot"},"id":8}

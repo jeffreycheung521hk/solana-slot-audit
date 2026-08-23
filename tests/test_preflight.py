@@ -499,7 +499,7 @@ class ServedBlockShapeTests(PreflightTestCase):
     ) -> None:
         """A deliberate asymmetry, pinned so it stays deliberate.
 
-        ``audit.py``'s ``_denies_block`` reads a null ``getBlock`` result as the
+        ``audit.py``'s ``confirms_absence`` reads a null ``getBlock`` result as the
         provider saying "no block here" -- a real shape, with a real meaning, that
         the collection pass handles. This probe refuses it, so an endpoint that
         answers null instead of -32007 fails the preflight even though the audit
