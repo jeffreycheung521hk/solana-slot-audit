@@ -26,8 +26,8 @@ separately because their subject is different: they reviewed *upgrades* to a
 verified instrument rather than the instrument itself. `W1` sharded the evidence
 format, `W2` added the live preflight, `W3` added progress reporting, one round
 repaired the test suite's dependence on a developer's `.env`, and `W4`'s first
-commit made an interrupted evidence store reopenable. Seven claims did not survive
-them — `U1`–`U7` in [section 1](#1-claims-that-did-not-hold) — and each was
+commit made an interrupted evidence store reopenable. Eight claims did not survive
+them — `U1`–`U8` in [section 1](#1-claims-that-did-not-hold) — and each was
 fixed on its branch before merge, except `U1`, which was found in `W1` and
 discharged in `W4`. `W4` itself is not finished: only its first commit is
 merged. The paragraph above is left as it was written, describing rounds one to
@@ -873,6 +873,59 @@ apply to that commit rather than to this one.
 
 **Verdict.** `Fixed`.
 
+### U8 — A resumed run could have reached a cleaner conclusion than its evidence
+
+**Claim.** An interrupted audit, continued, reaches the same result as one that
+was never interrupted.
+
+**Attacked.** `executed` — by interrupting real runs at chosen points and
+comparing conclusions, and by mutating the continuation.
+
+**Failure.** Two, one of them only visible under mutation. The wiring did not
+exist at all: a continued run had no way to use the segments that had already
+sealed, so "resume" meant re-collecting everything the interruption had already
+paid for. And in the first version of the wiring, a block whose retained bytes
+do not decode was silently dropped when the segment was replayed from evidence
+— so a run interrupted after collecting an undecodable block would report one
+fewer indeterminate matter than the uninterrupted run, **concluding something
+cleaner than its own evidence supports**. Nothing caught it, because no test
+had put an undecodable block inside a shard that then sealed.
+
+**Fixed.** Sealed segments are decoded from their retained bytes rather than
+re-collected — the same bytes, the same decoder, the same headers — and a decode
+that fails is recorded as indeterminate exactly as it was the first time. The
+resume event goes into provenance, so a resumed run is distinguishable from an
+uninterrupted one in its own sealed record.
+
+The line between what is re-performed and what is adopted is now explicit, and
+it is the one review fixed in advance: deterministic artifacts are re-performed
+and compared byte for byte against the adopted copies, while retained *call
+records* are not, because a network response is not deterministic and a re-asked
+call would take a new sequence number, leaving two copies with nothing to say
+which the run used. Streamed artifacts get the same comparison, through a
+temporary that is always removed and never written over the adopted file.
+
+**Acceptance, as fixed in review before the work started.** An
+interrupted-and-resumed run reaches the uninterrupted conclusion — gates,
+findings, tally, indeterminate count — and the hash-link chains it validates are
+identical, asserted non-empty so two empty chains cannot agree with each other.
+The resume is verifiable in the sealed tree: `resume_count`, the event, and a
+manifest that verifies whole with no unsealed shard. Interrupting twice is no
+worse than once. And the interruption is forced somewhere ugly rather than
+convenient: inside a shard with work in it, on a shard boundary where the
+directory exists and holds nothing at all, on the very first call before any
+shard opens, and with an undecodable block already sealed into an earlier
+segment.
+
+**Residual.** A run is compared on what it concludes and on the bytes its
+conclusion cites, not on the whole tree, and this is a real limit rather than a
+convenience: a resumed tree legitimately contains *more* than an uninterrupted
+one — the records of the calls made before the interruption are still sealed
+there — and every call record carries its own wall clock. Byte equality of the
+directory is therefore not available and would be the wrong thing to assert.
+
+**Verdict.** `Fixed`.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -1312,7 +1365,8 @@ table. Test counts are the whole suite at the merge commit.
 | dotenv hermeticity | `fix-dotenv-hermeticity` | `7900854` | `ef61d7c` | 2026-08-23 | `U5` | 396 |
 | pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | `1fd11fc` | 2026-08-23 | `U6` | 418 |
 | W4 checkpoint/resume | `w4-checkpoint-resume` | `b6ea132` | `80bbc2d` | 2026-08-23 | discharges `U1` | 410 |
-| W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | — | 2026-08-23 | `U7` | 434 |
+| W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | `83079ff` | 2026-08-23 | `U7` | 434 |
+| W4 resume wired in | `w4c3-wire-resume` | — | — | 2026-08-23 | `U8` | 445 |
 
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row

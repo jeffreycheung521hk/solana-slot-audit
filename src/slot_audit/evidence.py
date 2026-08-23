@@ -44,7 +44,7 @@ import platform
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -926,6 +926,13 @@ class EvidenceStore:
         """
 
         local_path = f"{_ARTIFACT_DIR}/{name}"
+        adopted = self._entries.get(local_path) if self._resumed else None
+        if adopted is not None and self._open_shard is None:
+            # Re-performed on resume. The bytes cannot be compared before they
+            # exist, so they are streamed to a temporary and compared there:
+            # identical, and the adopted copy stands; different, and the run is
+            # refused, the same rule record_artifact applies without streaming.
+            return self._compare_streamed_artifact(local_path, adopted, chunks)
         relative_path, shard = self._reserve(local_path)
         target = self.root / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -949,6 +956,41 @@ class EvidenceStore:
             raise
         ref = EvidenceRef(relative_path, digest.hexdigest(), length)
         return self._register(relative_path, local_path, shard, ref)
+
+    def _compare_streamed_artifact(
+        self, local_path: str, adopted: EvidenceRef, chunks: Iterable[bytes]
+    ) -> EvidenceRef:
+        """Re-perform a streamed artifact and hold it against the adopted copy.
+
+        The temporary is always removed. Nothing is written over the adopted
+        file, whether the comparison passes or fails: a resume that agreed with
+        what it found has no reason to rewrite it, and one that disagreed must
+        not touch it at all.
+        """
+
+        target = self.root / adopted.relative_path
+        digest = hashlib.sha256()
+        length = 0
+        descriptor, temporary_name = tempfile.mkstemp(
+            dir=target.parent, prefix=f".{target.name}.check.", suffix=".tmp"
+        )
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                for chunk in chunks:
+                    stream.write(chunk)
+                    digest.update(chunk)
+                    length += len(chunk)
+        finally:
+            temporary.unlink(missing_ok=True)
+        if digest.hexdigest() == adopted.sha256 and length == adopted.byte_length:
+            return adopted
+        raise EvidenceError(
+            f"re-performing {local_path!r} produced different bytes than the "
+            f"copy this store adopted on resume ({length} bytes against "
+            f"{adopted.byte_length}); the run is not a continuation of the one "
+            "that wrote them"
+        )
 
     def record_call(
         self,
@@ -1340,6 +1382,35 @@ def resume_evidence_store(root: str | Path) -> tuple[EvidenceStore, ResumeInspec
     return store, inspection
 
 
+def resume_for_run(
+    root: str | Path, *, now: Callable[[], str] = utc_now
+) -> tuple[EvidenceStore, ResumeEvent]:
+    """Reopen an interrupted store and settle it, ready for a run to continue.
+
+    Reopening reports; this decides. A shard that was opened and never sealed is
+    of unknown completeness, so it is discarded -- by the instrument, counted,
+    and named in the event this returns, never by a hand at a shell. Everything
+    that sealed is kept, having been re-verified against its own manifest on the
+    way in.
+
+    The event is the caller's to put into provenance. It is returned rather than
+    applied because the store does not own the run's provenance, and a resume
+    that silently rewrote it would be doing the untraceable thing this whole
+    path exists to avoid.
+    """
+
+    store, inspection = resume_evidence_store(root)
+    discarded: list[str] = []
+    files = 0
+    for shard_id in inspection.unsealed_shard_ids:
+        files += store.discard_unsealed_shard(shard_id)
+        discarded.append(shard_id)
+    event = inspection.to_event(
+        at=now(), discarded_shards=discarded, discarded_files=files
+    )
+    return store, event
+
+
 def _sequence_of(relative_path: str) -> int:
     """The call sequence a retained filename encodes, or zero.
 
@@ -1634,6 +1705,7 @@ __all__ = [
     "SHARD_MANIFEST_NAME",
     "SUPPORTED_MANIFEST_VERSIONS",
     "resume_evidence_store",
+    "resume_for_run",
     "CallEvidence",
     "EvidenceError",
     "EvidenceRef",
