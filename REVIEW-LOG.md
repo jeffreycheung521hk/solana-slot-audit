@@ -1548,3 +1548,47 @@ git worktree remove --force /tmp/slot-audit-9af7707
 Every test named in this document is in that suite. A claim in this file that
 cannot be traced to a commit, a test name or a command in this appendix is a
 defect in this file.
+
+## Appendix C — Publication decisions
+
+Decisions about how this repository is published rather than about what it
+measures. The sourcing rule applies here too: each one names the artifact that
+carries it.
+
+**Relicensed from MIT to Apache-2.0.** The repository shipped under the MIT
+License from `9af7707` until this change. `LICENSE` now carries the Apache
+License 2.0 as published at `https://www.apache.org/licenses/LICENSE-2.0.txt`,
+byte for byte except the one line of the appendix boilerplate that names the
+copyright holder; `pyproject.toml` declares `license = "Apache-2.0"`.
+
+The reason is section 4(b), not the patent grant. This instrument's value is
+that its gates refuse, and 4(b) obliges a modified copy to carry a prominent
+notice that its files were changed — so a redistributed build with loosened
+gates cannot present itself as this one. MIT obliges nothing of the kind. The
+patent grant in section 3 and the liability limit in section 8 came with it and
+were not what decided it.
+
+**What relicensing cannot do**, written down so the log does not later read as
+though it could: anyone who obtained a copy under the MIT License keeps those
+terms for the commits they took. The change speaks for what is published after
+it, and no amount of rewriting here alters what was already taken.
+
+**The declaration was checked by building, not by reading a changelog.** The
+SPDX string form of PEP 639 is accepted both at the floor this repository
+declares and at the current release; the other half of PEP 639 is not, and was
+therefore left out.
+
+```bash
+# hatchling==1.25.0, the floor declared in [build-system]:
+#   license = "Apache-2.0"       builds, and emits License-Expression: Apache-2.0
+#   license-files = ["LICENSE"]  TypeError: Field `project.license-files` must be a table
+# hatchling 1.32.0, the current release: both forms build, metadata version 2.5
+python3 -m pip wheel --no-deps --wheel-dir /tmp/lic-check .
+python3 -c "import glob, zipfile; z = zipfile.ZipFile(glob.glob('/tmp/lic-check/*.whl')[0]); \
+n = next(x for x in z.namelist() if x.endswith('METADATA')); \
+print([l for l in z.read(n).decode().splitlines() if l.startswith('License')])"
+```
+
+`license-files` buys nothing here in any case: hatchling bundles `LICENSE` into
+the wheel's `.dist-info/licenses/` without being told to, which is where the
+second line of that output comes from.

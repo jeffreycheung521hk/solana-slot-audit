@@ -1,5 +1,15 @@
 # solana-slot-audit
 
+**Conformance measurement, not an exposé.** It reports whether named
+endpoints' answers conform to the archive and the protocol; it alleges
+nothing about anyone's conduct.
+
+**Published once, as is.** No warranty, no maintenance, no support channel,
+and nothing here is professional advice.
+
+**The status block below is part of the claim.** Read it before quoting
+anything in this repository.
+
 `solana-slot-audit` measures whether a Solana RPC provider is missing finalized
 blocks, and says so in a form somebody else can re-perform. Solana returns the
 same `-32007` for a protocol-skipped slot and for data discarded during a ledger
@@ -452,6 +462,24 @@ root CID are identical on every machine.
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
+
+## License
+
+Apache License 2.0 — see [`LICENSE`](LICENSE). One license covers the whole
+repository: the code, this file, `REVIEW-LOG.md`, and the tool-produced
+output committed under `live-runs/`.
+
+Two of its terms are worth stating here rather than leaving to be looked up.
+Section 4(b) requires a modified copy to carry a prominent notice that its
+files were changed: in an instrument whose value is that its gates refuse, a
+redistributed build with loosened gates has to say that it is one. Sections 7
+and 8 disclaim warranty and limit liability, which is the legal form of the
+as-is line at the top of this file.
+
+This repository was published under the MIT License from its first commit
+(`9af7707`) until this change. Anyone who obtained a copy under those terms
+keeps them for the commits they took; the change speaks for what is published
+after it.
 
 ## What this does not prove
 
