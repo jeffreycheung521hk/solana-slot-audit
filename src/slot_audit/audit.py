@@ -19,6 +19,7 @@ Order matters and is enforced here:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -44,7 +45,14 @@ from .continuity import (
     decode_block_header,
     validate_hash_links,
 )
-from .evidence import EvidenceRef, EvidenceStore, ToolProvenance, build_provenance, utc_now
+from .evidence import (
+    EvidenceRef,
+    EvidenceStore,
+    ResumeEvent,
+    ToolProvenance,
+    build_provenance,
+    utc_now,
+)
 from .groundtruth import (
     CarBlockHeaderExtractor,
     EpochGroundTruthSpec,
@@ -970,6 +978,66 @@ def _hash_link_population(
     return tuple(sorted(wanted))
 
 
+def _headers_from_sealed_shard(
+    evidence: EvidenceStore,
+    shard_id: str,
+    *,
+    provider: str,
+    indeterminate: list[IndeterminateMatter],
+) -> dict[int, BlockHeader]:
+    """Rebuild one segment's headers from bytes that are already sealed.
+
+    A resumed run does not re-ask for blocks it already has. It decodes them
+    from the retained responses -- the same bytes, through the same decoder,
+    reaching the same headers -- which is what makes an interrupted run's result
+    equal to an uninterrupted one rather than merely similar.
+
+    Those bytes were re-hashed against the shard's own manifest when the store
+    was reopened, so this reads verified evidence rather than whatever is on
+    disk. A decode that fails here is recorded as indeterminate exactly as it
+    would have been the first time: the run does not get a cleaner answer for
+    having been interrupted.
+    """
+
+    from .evidence import SHARDS_DIR
+
+    headers: dict[int, BlockHeader] = {}
+    shard_root = evidence.root / SHARDS_DIR / shard_id
+    for meta_path in sorted((shard_root / "meta").glob("*.json")):
+        record = json.loads(meta_path.read_text(encoding="utf-8"))
+        if record.get("method") != "getBlock":
+            continue
+        params = record.get("params") or []
+        if not params:
+            continue
+        slot = int(params[0])
+        response = record.get("response") or {}
+        relative = response.get("relative_path")
+        if not relative:
+            continue
+        raw_ref = EvidenceRef(
+            str(relative), str(response["sha256"]), int(response["byte_length"])
+        )
+        body = json.loads((evidence.root / relative).read_bytes().decode("utf-8"))
+        try:
+            headers[slot] = decode_block_header(
+                body.get("result"),
+                slot=slot,
+                source=f"provider:{provider}",
+                evidence=(raw_ref,),
+            )
+        except HeaderDecodeError as exc:
+            indeterminate.append(
+                IndeterminateMatter(
+                    slot=slot,
+                    subject=f"provider_header:{provider}",
+                    reason=str(exc),
+                    evidence=(raw_ref,),
+                )
+            )
+    return headers
+
+
 async def run_epoch_audit(
     resolved: ResolvedEpochAuditConfig,
     *,
@@ -985,8 +1053,28 @@ async def run_epoch_audit(
     shard_slots: int = DEFAULT_EVIDENCE_SHARD_SLOTS,
     now: Callable[[], str] = utc_now,
     progress: ProgressSink = NULL_PROGRESS,
+    resume_events: Sequence[ResumeEvent] = (),
 ) -> AuditRun:
     """Run one complete single-epoch audit and self-assess it.
+
+    ``resume_events`` continues an interrupted run. Pass the chain
+    :func:`slot_audit.evidence.resume_for_run` returned alongside the store it
+    reopened, and the audit will decode the segments that already sealed instead
+    of re-asking for them, while re-performing everything else. The whole chain
+    goes into provenance, oldest first, so a resumed run is distinguishable from
+    an uninterrupted one in its own sealed record -- and a twice-interrupted run
+    carries two events rather than admitting only to the second. The chain
+    survives the crashes between runs because each reopening journals its event
+    into the store the moment it happens; see :func:`resume_for_run` and U9.
+
+    **What is re-performed and what is adopted, because the line matters.**
+    Deterministic artifacts -- the scope echo, the frozen inference, the derived
+    ground truth -- are re-performed, and the store compares them byte for byte
+    against the copies it adopted: identical is a no-op, different refuses the
+    run. Retained *call records* are not re-performed, because a network
+    response is not deterministic and a re-asked call would take a new sequence
+    number, leaving the adopted and re-performed copies side by side with
+    nothing to say which the run used.
 
     ``progress`` is operational only. Nothing emitted through it is read back by
     this function, enters the evidence store, or reaches a gate; the default
@@ -1014,6 +1102,8 @@ async def run_epoch_audit(
     provenance = build_provenance(
         resolved_config_sha256=resolved.config_sha256(), started_at=started_at
     )
+    for resume_event in resume_events:
+        provenance = provenance.resumed(resume_event)
     evidence.set_provenance(provenance)
     evidence.record_json_artifact("scope.json", scope_payload)
     progress.emit(
@@ -1142,9 +1232,35 @@ async def run_epoch_audit(
                     slots_total=slots_total,
                 )
             )
+            sealed_ids = {ref.shard_id for ref in evidence.sealed_shards}
             for first_slot, last_slot, segment in _slot_segments(population, shard_slots):
+                shard_id = _shard_id(provider.name, first_slot, last_slot)
+                if shard_id in sealed_ids:
+                    # Already collected, already sealed, already re-verified on
+                    # the way in. Decoding the retained bytes reaches the same
+                    # headers the calls did, without spending the calls again.
+                    headers.update(
+                        _headers_from_sealed_shard(
+                            evidence,
+                            shard_id,
+                            provider=provider.name,
+                            indeterminate=indeterminate,
+                        )
+                    )
+                    slots_done += len(segment)
+                    progress.emit(
+                        build_event(
+                            "shard_sealed",
+                            endpoint_fingerprint=provider.endpoint_fingerprint,
+                            first_slot=first_slot,
+                            last_slot=last_slot,
+                            slots_done=slots_done,
+                            slots_total=slots_total,
+                        )
+                    )
+                    continue
                 with evidence.shard(
-                    _shard_id(provider.name, first_slot, last_slot),
+                    shard_id,
                     slot_range=(first_slot, last_slot),
                 ):
                     for slot in segment:

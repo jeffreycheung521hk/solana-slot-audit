@@ -26,8 +26,8 @@ separately because their subject is different: they reviewed *upgrades* to a
 verified instrument rather than the instrument itself. `W1` sharded the evidence
 format, `W2` added the live preflight, `W3` added progress reporting, one round
 repaired the test suite's dependence on a developer's `.env`, and `W4`'s first
-commit made an interrupted evidence store reopenable. Seven claims did not survive
-them — `U1`–`U7` in [section 1](#1-claims-that-did-not-hold) — and each was
+commit made an interrupted evidence store reopenable. Nine claims did not survive
+them — `U1`–`U9` in [section 1](#1-claims-that-did-not-hold) — and each was
 fixed on its branch before merge, except `U1`, which was found in `W1` and
 discharged in `W4`. `W4` itself is not finished: only its first commit is
 merged. The paragraph above is left as it was written, describing rounds one to
@@ -873,6 +873,112 @@ apply to that commit rather than to this one.
 
 **Verdict.** `Fixed`.
 
+### U8 — A resumed run could have reached a cleaner conclusion than its evidence
+
+**Claim.** An interrupted audit, continued, reaches the same result as one that
+was never interrupted.
+
+**Attacked.** `executed` — by interrupting real runs at chosen points and
+comparing conclusions, and by mutating the continuation.
+
+**Failure.** Two, one of them only visible under mutation. The wiring did not
+exist at all: a continued run had no way to use the segments that had already
+sealed, so "resume" meant re-collecting everything the interruption had already
+paid for. And in the first version of the wiring, a block whose retained bytes
+do not decode was silently dropped when the segment was replayed from evidence
+— so a run interrupted after collecting an undecodable block would report one
+fewer indeterminate matter than the uninterrupted run, **concluding something
+cleaner than its own evidence supports**. Nothing caught it, because no test
+had put an undecodable block inside a shard that then sealed.
+
+**Fixed.** Sealed segments are decoded from their retained bytes rather than
+re-collected — the same bytes, the same decoder, the same headers — and a decode
+that fails is recorded as indeterminate exactly as it was the first time. The
+resume event goes into provenance, so a resumed run is distinguishable from an
+uninterrupted one in its own sealed record.
+
+The line between what is re-performed and what is adopted is now explicit, and
+it is the one review fixed in advance: deterministic artifacts are re-performed
+and compared byte for byte against the adopted copies, while retained *call
+records* are not, because a network response is not deterministic and a re-asked
+call would take a new sequence number, leaving two copies with nothing to say
+which the run used. Streamed artifacts get the same comparison, through a
+temporary that is always removed and never written over the adopted file.
+
+**Acceptance, as fixed in review before the work started.** An
+interrupted-and-resumed run reaches the uninterrupted conclusion — gates,
+findings, tally, indeterminate count — and the hash-link chains it validates are
+identical, asserted non-empty so two empty chains cannot agree with each other.
+The resume is verifiable in the sealed tree: `resume_count`, the event, and a
+manifest that verifies whole with no unsealed shard. Interrupting twice is no
+worse than once. And the interruption is forced somewhere ugly rather than
+convenient: inside a shard with work in it, on a shard boundary where the
+directory exists and holds nothing at all, on the very first call before any
+shard opens, and with an undecodable block already sealed into an earlier
+segment.
+
+**Residual.** A run is compared on what it concludes and on the bytes its
+conclusion cites, not on the whole tree, and this is a real limit rather than a
+convenience: a resumed tree legitimately contains *more* than an uninterrupted
+one — the records of the calls made before the interruption are still sealed
+there — and every call record carries its own wall clock. Byte equality of the
+directory is therefore not available and would be the wrong thing to assert.
+
+**Verdict.** `Fixed`.
+
+### U9 — A twice-interrupted run's sealed record admitted to one resume
+
+**Claim.** A run interrupted twice carries two resume events and a run performed
+in one go carries none — stated as the design of `ToolProvenance.resumed` when
+the store-level semantics shipped, and repeated in `U7`.
+
+**Attacked.** `executed` — the reviewer crashed a run, resumed it, crashed the
+resumed run, resumed again, finished, and read the sealed `provenance.json`. It
+said `resume_count: 1`.
+
+**Failure.** The first reopening's event lived only in process memory: provenance
+is sealed at finalize and nowhere before, so the second crash took the first
+resume's record — including its discarded-shard and discarded-file counts — with
+it. The chain type supported two events; the wiring could never deliver more
+than the last one, because `run_epoch_audit` took a single event and rebuilt
+provenance from scratch on every attempt. The double-interruption test asserted
+conclusion equality and the length of a *test-side list* of events, never the
+sealed count — the truth lived in a local variable while the sealed record
+disagreed, the same shape as the two blind spots `U4`'s round recorded: a
+comparison that cannot see what both runs carry, and an assertion aimed at
+something other than the artifact.
+
+**Fixed.** Each reopening journals its event into the store as a root-level
+artifact — `artifacts/resume-events/0001.json` onward — *at the moment it
+happens*, so the record survives the crash between resumes the same way sealed
+shards do. `resume_for_run` reads the journalled events of earlier reopenings
+back, and returns the whole chain, oldest first; `run_epoch_audit` takes the
+chain and applies every event to provenance in order. The journal shares the
+root level's disclosed limit — nothing attests it until finalize — and both
+records are inside the manifest's closed world, with a test asserting they are
+byte-for-byte the same history. The double-interruption test now asserts the
+sealed count and the sealed events, not the local list.
+
+This fix was authored by the **reviewer**, at the user's direction, after its
+own attack found the defect — a role inversion recorded here rather than
+smoothed over. The commit is therefore unreviewed by the standard this
+repository holds until the author has re-executed the reviewer's attack and its
+own against it: the sealed `resume_count` after a double crash must read `2`,
+with both events' own discard counts, oldest first, and the conclusions must
+still equal the uninterrupted run's.
+
+**Residual.** A journal entry is a root-level artifact, so between crashes it is
+as unattested as everything else at the root: a hand that edits
+`resume-events/0001.json` before the next reopening forges history undetectably,
+exactly as it could forge any adopted root entry. Signing is what would raise
+that, and signing remains deferred until after a live run. The journal also
+counts toward the next reopening's `trusted_root_entries`, which is correct and
+slightly circular — the record of trusting is itself trusted — and stated here
+rather than hidden.
+
+**Verdict.** `Fixed`, pending the author's re-verification of the reviewer's
+commit.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -1306,19 +1412,26 @@ table. Test counts are the whole suite at the merge commit.
 | --- | --- | --- | --- | --- | --- | --- |
 | W1 evidence shards | `w1-evidence-shards` | `d0a62ff` | `37fd2fd` | 09:11 | `U1` (survived, unfixed) | 308 |
 | W2 live preflight | `w2-live-preflight` | `fd55816` | `b1738b1` | 18:44 | `U2`, `U3` | 368 |
-| W3 progress logging | `w3-progress-logging` | `603a410` | `fc0f61d` | 23:17 | `U4` | 393 |
-| — live preflight run | — | — | — | 2026-08-22 14:52 UTC | first non-fixture observation | — |
-| — live preflight run | — | — | — | 2026-08-23 | `U6` measured against both endpoints | — |
-| dotenv hermeticity | `fix-dotenv-hermeticity` | `7900854` | `ef61d7c` | 2026-08-23 | `U5` | 396 |
-| pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | `1fd11fc` | 2026-08-23 | `U6` | 418 |
-| W4 checkpoint/resume | `w4-checkpoint-resume` | `b6ea132` | `80bbc2d` | 2026-08-23 | discharges `U1` | 410 |
-| W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | — | 2026-08-23 | `U7` | 434 |
+| W3 progress logging | `w3-progress-logging` | `603a410` | `fc0f61d` | 08-22 23:17 | `U4` | 393 |
+| — live preflight run | — | — | — | 08-22 14:52 UTC | first non-fixture observation | — |
+| dotenv hermeticity | `fix-dotenv-hermeticity` | `7900854` | `ef61d7c` | 08-23 | `U5` | 396 |
+| W4 checkpoint/resume | `w4-checkpoint-resume` | `b6ea132` | `80bbc2d` | 08-23 | discharges `U1` | 410 |
+| — live preflight run | — | — | — | 08-23 | `U6` measured against both endpoints | — |
+| pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | `1fd11fc` | 08-23 | `U6` | 418 |
+| W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | `83079ff` | 08-23 | `U7` | 434 |
+| W4 resume wired in | `w4c3-wire-resume` | — | — | 08-23 | `U8`, `U9` | 446 |
 
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
 file landed said 429 where the commit had 433 — which is why it is checked now
 rather than proof-read.
+
+The rows are in the order the work happened, which is not the order the branches
+were created: the dotenv round and `W4`'s first commit were merged before the
+second live run, and the pinned-slot probe came out of what that run measured.
+The two `—` in the last row are filled when it is reviewed and merged, the way
+every row above it was.
 
 The live run's own timestamp is `run_started_at` in
 `live-runs/preflight-2026-08-22/evidence/artifacts/preflight.json`; the merge

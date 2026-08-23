@@ -70,6 +70,9 @@ async def run_audit(
     resolved_sink: list | None = None,
     progress: object | None = None,
     now: object | None = None,
+    resume_events: object | None = None,
+    evidence: object | None = None,
+    interrupt: object | None = None,
 ) -> AuditRun:
     """Run the production audit over a fixture epoch with injectable defects."""
 
@@ -93,7 +96,7 @@ async def run_audit(
         )
         for provider in resolved.providers
     }
-    evidence = EvidenceStore(directory / "evidence")
+    store = evidence if evidence is not None else EvidenceStore(directory / "evidence")
 
     def client_factory(provider: ResolvedProvider) -> AuditRpcClient:
         handler: Handler = ledgers[provider.name].handle
@@ -105,15 +108,25 @@ async def run_audit(
             url=provider.rpc_url,
             endpoint_fingerprint=provider.endpoint_fingerprint,
             transport=ScriptedTransport(handler),
-            evidence=evidence,
+            evidence=store,
             max_requests=model.limits.max_requests_per_provider,
             max_retries=model.limits.max_retries,
             backoff_base=0.0,
         )
 
+    if interrupt is not None:
+        # Wrap every provider handler so a test can stop the run at a chosen
+        # moment. The exception escapes run_epoch_audit exactly as a crash
+        # would: shards left open stay unsealed, and nothing is finalized.
+        for name in list(ledgers):
+            inner = wrappers.get(name)
+            base = ledgers[name].handle
+            handler = inner(base) if inner is not None else base
+            wrappers[name] = (lambda h: lambda _outer: interrupt(h))(handler)
+
     return await run_epoch_audit(
         resolved,
-        evidence=evidence,
+        evidence=store,
         client_factory=client_factory,
         results_dir=directory,
         spec=epoch.spec,
@@ -124,6 +137,7 @@ async def run_audit(
         **({} if shard_slots is None else {"shard_slots": shard_slots}),
         **({} if progress is None else {"progress": progress}),
         **({} if now is None else {"now": now}),
+        **({} if resume_events is None else {"resume_events": resume_events}),
     )
 
 
@@ -196,6 +210,35 @@ def failing_get_blocks(slot: int) -> HandlerWrapper:
     return wrapper
 
 
+def interrupt_after(count: int, *, method: str = "getBlock") -> Any:
+    """Stop a run mid-flight, the way a crash does rather than the way a test
+    usually does: no cleanup, no sealing, whatever was open stays open.
+
+    Counting calls of one method is what lets a test land the interruption
+    somewhere specific -- inside a shard rather than between two of them.
+    """
+
+    state = {"seen": 0}
+
+    def factory(handler: Handler) -> Handler:
+        def wrapped(url: str, rpc_method: str, params: list[Any]) -> Any:
+            if rpc_method == method:
+                state["seen"] += 1
+                if state["seen"] > count:
+                    raise SimulatedInterruption(
+                        f"interrupted after {count} {method} call(s)"
+                    )
+            return handler(url, rpc_method, params)
+
+        return wrapped
+
+    return factory
+
+
+class SimulatedInterruption(RuntimeError):
+    """A crash, as far as the audit is concerned."""
+
+
 def get_block_answers(slot: int, answer: Any) -> HandlerWrapper:
     """Replace one slot's ``getBlock`` answer.
 
@@ -243,7 +286,9 @@ __all__ = [
     "build_simulated_epoch",
     "evidence_files",
     "failing_get_blocks",
+    "SimulatedInterruption",
     "get_block_answers",
+    "interrupt_after",
     "inexact_context",
     "realistic_noise",
     "run_audit",
