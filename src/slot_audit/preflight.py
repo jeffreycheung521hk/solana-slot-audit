@@ -991,7 +991,6 @@ async def probe_endpoint(
             attempts=observations[-1].attempts,
         )
 
-    pinned_context: int | None = None
     pinned_call = await client.get_account_info(token_mint, min_context_slot=pinned_slot)
     pinned_context = _served_context_slot(pinned_call.result)
     observations.append(
@@ -1045,7 +1044,12 @@ async def probe_endpoint(
 def build_preflight_assessment(
     endpoints: Sequence[EndpointPreflight], *, evidence: EvidenceStore
 ) -> PreflightAssessment:
-    """Six gates, each of which can be made to fail by a real endpoint."""
+    """Seven gates, each of which can be made to fail by a real endpoint.
+
+    The count is stated because it is checked: every mandatory gate must have a
+    declared failure scenario, and a docstring naming a number the registry has
+    outgrown is the shape of a claim that reads as evidence for itself.
+    """
 
     gates: list[Gate] = []
 
