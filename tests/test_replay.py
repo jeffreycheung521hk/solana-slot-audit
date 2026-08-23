@@ -500,6 +500,152 @@ class ShardedEvidenceReplayTests(ReplayTestCase):
         self.assertIn("not checked", verification.failed_shards[0].manifest_detail)
 
 
+class VersionOneStoreReplayTests(ReplayTestCase):
+    """The other item the W1 review left owed, now executed rather than read.
+
+    Before W1, evidence was one flat manifest over one flat directory. Stores in
+    that shape exist -- they were what this instrument produced -- and replay is
+    the tool that says whether a past run still holds. W1 reasoned that a v1
+    store would replay because the comparison never consults evidence paths, and
+    recorded that as read rather than executed. By this project's own standard
+    that is secondary evidence, so here it is executed.
+
+    The store under test is not hand-built. It is a real sealed run, flattened
+    into the layout v1 wrote and re-manifested as version 1, so what is replayed
+    is a genuine audit's evidence in the old shape rather than a fixture that
+    only resembles one.
+    """
+
+    def _flatten_to_v1(self, evidence_root: Path) -> Path:
+        """Rewrite a sealed v2 store into the shape version 1 produced."""
+
+        import shutil
+
+        from slot_audit.evidence import (
+            MANIFEST_NAME,
+            SHARDS_DIR,
+            canonical_json,
+            sha256_hex,
+        )
+
+        root = evidence_root
+        shards = root / SHARDS_DIR
+        moved = 0
+        for shard_dir in sorted(child for child in shards.iterdir() if child.is_dir()):
+            for kind in ("raw", "meta", "artifacts"):
+                source = shard_dir / kind
+                if not source.is_dir():
+                    continue
+                (root / kind).mkdir(parents=True, exist_ok=True)
+                for path in sorted(source.iterdir()):
+                    if path.is_file():
+                        shutil.move(str(path), str(root / kind / path.name))
+                        moved += 1
+        self.assertGreater(moved, 0, "the run had no sharded evidence to flatten")
+        shutil.rmtree(shards)
+
+        # A v1 store's records point at root-relative paths, because v1 had no
+        # shard to be relative to. Moving the bytes without rewriting the
+        # records would produce a v2 store with its files shuffled, not a v1
+        # store, and the test would be measuring a shape that never existed.
+        rewritten = 0
+
+        def unshard(value: object) -> object:
+            nonlocal rewritten
+            if isinstance(value, str) and value.startswith(f"{SHARDS_DIR}/"):
+                rewritten += 1
+                return value.split("/", 2)[2]
+            if isinstance(value, dict):
+                return {key: unshard(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [unshard(item) for item in value]
+            return value
+
+        for path in sorted((root / "meta").glob("*.json")):
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            path.write_text(json.dumps(unshard(payload)), encoding="utf-8")
+        self.assertGreater(rewritten, 0, "no shard-relative record was rewritten")
+
+        files: dict[str, bytes] = {}
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and path.name != MANIFEST_NAME:
+                files[path.relative_to(root).as_posix()] = path.read_bytes()
+        (root / MANIFEST_NAME).write_bytes(
+            canonical_json(
+                {
+                    "manifest_version": 1,
+                    "generated_at": "2026-01-01T00:00:00Z",
+                    "entry_count": len(files),
+                    "write_order": sorted(files),
+                    "entries": [
+                        {
+                            "relative_path": relative,
+                            "sha256": sha256_hex(data),
+                            "byte_length": len(data),
+                        }
+                        for relative, data in sorted(files.items())
+                    ],
+                }
+            )
+            + b"\n"
+        )
+        return root
+
+    async def test_a_version_one_store_still_replays(self) -> None:
+        run, _epoch, target = await self._sealed_run()
+        self.assertEqual(run.conclusion.result.value, "FINDINGS")
+        root = self._flatten_to_v1(run.evidence_root)
+
+        from slot_audit.evidence import SHARDS_DIR, verify_manifest
+
+        verification = verify_manifest(root)
+        self.assertEqual(verification.manifest_version, 1)
+        self.assertTrue(verification.ok, verification.describe())
+        self.assertFalse((root / SHARDS_DIR).exists())
+
+        result, replayed = await replay_audit(root, output_dir=self.tmp_path / "v1replay")
+
+        self.assertTrue(result.reproduced, result.describe())
+        self.assertEqual(result.original_result, "FINDINGS")
+        self.assertEqual(result.replayed_result, "FINDINGS")
+        self.assertEqual(result.gate_differences, ())
+        self.assertEqual(result.finding_differences, ())
+        self.assertEqual([item.slot for item in replayed.findings], [target])
+
+    async def test_every_call_of_a_version_one_store_is_found_and_consumed(self) -> None:
+        """The shape of the bug this would have had: silently reading fewer calls.
+
+        ``load_exchanges`` looks in two places since W1. A v1 store has only one
+        of them, and reading zero from the other must not quietly shrink the run
+        -- which is exactly the failure mode the sharding change introduced
+        elsewhere in this suite.
+        """
+
+        from slot_audit.evidence import SHARDS_DIR
+
+        run, _epoch, _target = await self._sealed_run()
+        before = len(load_exchanges(run.evidence_root))
+        # Counted, not assumed: if none of this run's calls lived in a shard,
+        # flattening would exercise nothing and the test would prove nothing.
+        sharded = len(list((run.evidence_root / SHARDS_DIR).glob("*/meta/*.json")))
+        self.assertGreater(sharded, 0, "this run had no shard-borne calls to move")
+        self.assertGreater(before, sharded, "this run had no root-level calls either")
+
+        root = self._flatten_to_v1(run.evidence_root)
+        after = load_exchanges(root)
+
+        self.assertEqual(len(after), before)
+        self.assertEqual(
+            [item.sequence for item in after], sorted(item.sequence for item in after)
+        )
+
+        result, _replayed = await replay_audit(root, output_dir=self.tmp_path / "v1calls")
+        self.assertTrue(result.unconsumed_calls)
+        for provider, unconsumed in result.unconsumed_calls.items():
+            with self.subTest(provider=provider):
+                self.assertEqual(unconsumed, ())
+
+
 class ForgeryTests(ReplayTestCase):
     async def test_forging_a_finding_in_demands_evidence_that_does_not_exist(
         self,

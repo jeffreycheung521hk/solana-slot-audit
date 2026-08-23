@@ -45,7 +45,7 @@ import sys
 import tempfile
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -963,6 +963,214 @@ def _root_level_files(base: Path) -> set[str]:
     return found
 
 
+@dataclass(frozen=True, slots=True)
+class ResumeInspection:
+    """What reopening an interrupted store found, and what it refused to trust.
+
+    Every number here is a statement about what was *verified*, except
+    :attr:`uncorroborated_root_entries`, which is the opposite: the count of
+    files this reopen adopted without any manifest attesting them. It is
+    reported rather than hidden because it is the honest limit of what resuming
+    can establish -- see :func:`resume_evidence_store`.
+    """
+
+    root: Path
+    verified_shards: tuple[ShardRef, ...]
+    unsealed_shard_ids: tuple[str, ...]
+    uncorroborated_root_entries: tuple[str, ...]
+    next_sequence: int
+
+    @property
+    def resumable(self) -> bool:
+        """Whether a run may continue here without first deciding something."""
+
+        return not self.unsealed_shard_ids
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "verified_shard_count": len(self.verified_shards),
+            "verified_shards": [ref.shard_id for ref in self.verified_shards],
+            "unsealed_shards": list(self.unsealed_shard_ids),
+            "uncorroborated_root_entry_count": len(self.uncorroborated_root_entries),
+            "next_sequence": self.next_sequence,
+            "resumable": self.resumable,
+        }
+
+    def describe(self) -> str:
+        lines = [
+            f"{len(self.verified_shards)} sealed shard(s) re-verified against their "
+            "own manifests",
+            f"{len(self.uncorroborated_root_entries)} root-level entrie(s) adopted "
+            "with nothing attesting them",
+        ]
+        if self.unsealed_shard_ids:
+            lines.append(
+                f"shard(s) {list(self.unsealed_shard_ids)} were opened and never "
+                "sealed; this store cannot be finalized until that is decided"
+            )
+        return "\n".join(lines)
+
+
+def resume_evidence_store(root: str | Path) -> tuple[EvidenceStore, ResumeInspection]:
+    """Reopen an interrupted evidence directory, trusting none of it on sight.
+
+    A crash at hour twenty leaves a directory nobody has attested: sealed shards
+    with their own manifests, at most one shard that was in flight, and
+    root-level material written before any manifest could cover it. Resuming is
+    only worth having if it refuses to turn any of that into evidence by
+    assumption, so this re-derives every digest it can and says plainly what it
+    cannot.
+
+    **Sealed shards are re-verified, not believed.** Each one goes through
+    :func:`verify_shard`, which re-reads and re-hashes every file it lists. A
+    shard whose bytes have moved since it sealed is refused by name, and the
+    reopen fails rather than continuing over it. This is the whole reason W1
+    made a shard verifiable in isolation.
+
+    **A shard that never sealed is never sealed here.** It is recorded as
+    unsealed and its files are deliberately *not* adopted, so the store cannot
+    be finalized while it is present -- see :meth:`EvidenceStore.finalize`. That
+    refusal was unreachable code until this function existed; making it
+    reachable, rather than deleting it, is the disposition chosen, because the
+    state it guards is exactly the one a rebuild from disk can produce.
+
+    **What this cannot establish, stated rather than glossed.** Root-level
+    entries -- the range enumerations, the ground truth, the artifacts -- are
+    adopted by re-hashing whatever is on disk, because no manifest covers them
+    until the run finalizes. Nothing corroborates them. Anyone with write access
+    to the directory between the crash and the resume can substitute them
+    undetectably, exactly as the unsigned manifest lets a forger rewrite a
+    finished run. The count is returned in
+    :attr:`ResumeInspection.uncorroborated_root_entries` so a caller cannot fail
+    to know, and a test pins that this is a disclosure and not a control.
+    """
+
+    base = Path(root)
+    if not base.is_dir():
+        raise EvidenceError(f"evidence directory {base} does not exist")
+    if (base / MANIFEST_NAME).is_file():
+        raise EvidenceError(
+            f"{base} holds a finalized run; a sealed run is verified, never "
+            "resumed. Use verify_manifest instead."
+        )
+
+    store = EvidenceStore(base, allow_existing=True)
+
+    sealed: list[tuple[str, ShardRef]] = []
+    unsealed: list[str] = []
+    shards_root = base / SHARDS_DIR
+    if shards_root.is_dir():
+        for shard_dir in sorted(child for child in shards_root.iterdir() if child.is_dir()):
+            shard_id = shard_dir.name
+            _validate_shard_id(shard_id)
+            manifest_path = shard_dir / SHARD_MANIFEST_NAME
+            if not manifest_path.is_file():
+                unsealed.append(shard_id)
+                continue
+            verification = verify_shard(shard_dir)
+            if not verification.ok:
+                raise EvidenceError(
+                    f"shard {shard_id!r} does not verify against its own manifest "
+                    f"and cannot be resumed over: {verification.describe()}"
+                )
+            data = manifest_path.read_bytes()
+            payload = json.loads(data.decode("utf-8"))
+            slot_range = _validate_slot_range(
+                None
+                if payload.get("slot_range") is None
+                else tuple(payload["slot_range"])
+            )
+            sealed.append(
+                (
+                    str(payload.get("opened_at") or ""),
+                    ShardRef(
+                        shard_id=shard_id,
+                        # Placeholder; replaced once the write order is known.
+                        index=0,
+                        manifest_path=f"{SHARDS_DIR}/{shard_id}/{SHARD_MANIFEST_NAME}",
+                        sha256=sha256_hex(data),
+                        byte_length=len(data),
+                        entry_count=int(payload.get("entry_count") or 0),
+                        opened_at=str(payload.get("opened_at") or ""),
+                        sealed_at=str(payload.get("sealed_at") or ""),
+                        slot_range=slot_range,
+                    ),
+                )
+            )
+
+    # Write order is audit-relevant, and a directory listing is alphabetical
+    # rather than chronological. The shard manifests carry the time they opened,
+    # so the original order is recoverable rather than guessed at.
+    sealed.sort(key=lambda item: (item[0], item[1].shard_id))
+    for index, (_opened, ref) in enumerate(sealed):
+        placed = replace(ref, index=index)
+        store._shard_order.append(placed.shard_id)
+        store._sealed_shards[placed.shard_id] = placed
+        locals_in_order: list[str] = []
+        shard_payload = json.loads(
+            (base / placed.manifest_path).read_text(encoding="utf-8")
+        )
+        for local in shard_payload.get("write_order") or []:
+            locals_in_order.append(str(local))
+        store._shard_local[placed.shard_id] = locals_in_order
+        store._shard_slot_range[placed.shard_id] = placed.slot_range
+        store._shard_opened_at[placed.shard_id] = placed.opened_at
+        for entry in shard_payload.get("entries") or []:
+            local = str(entry["relative_path"])
+            store._entries[f"{SHARDS_DIR}/{placed.shard_id}/{local}"] = EvidenceRef(
+                f"{SHARDS_DIR}/{placed.shard_id}/{local}",
+                str(entry["sha256"]),
+                int(entry["byte_length"]),
+            )
+
+    for shard_id in unsealed:
+        # Registered, and deliberately empty: the files inside are of unknown
+        # completeness, so they are not adopted as evidence. finalize() refuses
+        # while this is here, which is the point.
+        store._shard_order.append(shard_id)
+        store._shard_local[shard_id] = []
+        store._shard_slot_range[shard_id] = None
+        store._shard_opened_at[shard_id] = ""
+
+    uncorroborated: list[str] = []
+    highest = 0
+    for path in sorted(base.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(base).as_posix()
+        if relative.startswith(f"{SHARDS_DIR}/") or relative == MANIFEST_NAME:
+            continue
+        data = path.read_bytes()
+        store._entries[relative] = EvidenceRef(relative, sha256_hex(data), len(data))
+        uncorroborated.append(relative)
+        highest = max(highest, _sequence_of(relative))
+    for relative in store._entries:
+        highest = max(highest, _sequence_of(relative))
+    store._sequence = highest
+
+    inspection = ResumeInspection(
+        root=base,
+        verified_shards=tuple(store._sealed_shards[i] for i in store._shard_order
+                              if i in store._sealed_shards),
+        unsealed_shard_ids=tuple(unsealed),
+        uncorroborated_root_entries=tuple(sorted(uncorroborated)),
+        next_sequence=highest + 1,
+    )
+    return store, inspection
+
+
+def _sequence_of(relative_path: str) -> int:
+    """The call sequence a retained filename encodes, or zero.
+
+    Reused rather than reinvented on resume: a new call must never be handed a
+    number an existing file already owns, and the number lives in the name.
+    """
+
+    name = relative_path.rsplit("/", 1)[-1]
+    head = name.split("-", 1)[0]
+    return int(head) if head.isdigit() else 0
+
+
 def verify_shard(shard_dir: str | Path) -> ShardVerification:
     """Verify one shard against its own sealed manifest, in isolation.
 
@@ -1236,12 +1444,14 @@ def describe_refs(refs: Iterable[EvidenceRef]) -> list[str]:
 __all__ = [
     "MANIFEST_NAME",
     "MANIFEST_VERSION",
+    "ResumeInspection",
     "PROVENANCE_NAME",
     "ROOT_MANIFEST_KIND",
     "SHARDS_DIR",
     "SHARD_MANIFEST_KIND",
     "SHARD_MANIFEST_NAME",
     "SUPPORTED_MANIFEST_VERSIONS",
+    "resume_evidence_store",
     "CallEvidence",
     "EvidenceError",
     "EvidenceRef",
