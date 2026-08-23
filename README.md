@@ -1,5 +1,7 @@
 # solana-slot-audit
 
+Jeffrey Cheung · <https://github.com/jeffreycheung521hk>
+
 **Conformance measurement, not an exposé.** It reports whether named
 endpoints' answers conform to the archive and the protocol; it alleges
 nothing about anyone's conduct.

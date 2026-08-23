@@ -21,17 +21,21 @@ defects, listed individually in its table. The ten that held are the ten rows
 of the table in [section 2](#2-claims-that-were-attacked-and-held). The eight
 limits are `L1`–`L8` in [section 3](#3-limits-that-remain).
 
-**Five further rounds ran on 2026-08-22 and 2026-08-23**, and are counted
+**Eight further rounds ran on 2026-08-22 and 2026-08-23**, and are counted
 separately because their subject is different: they reviewed *upgrades* to a
 verified instrument rather than the instrument itself. `W1` sharded the evidence
 format, `W2` added the live preflight, `W3` added progress reporting, one round
-repaired the test suite's dependence on a developer's `.env`, and `W4`'s first
-commit made an interrupted evidence store reopenable. Nine claims did not survive
-them — `U1`–`U9` in [section 1](#1-claims-that-did-not-hold) — and each was
-fixed on its branch before merge, except `U1`, which was found in `W1` and
-discharged in `W4`. `W4` itself is not finished: only its first commit is
-merged. The paragraph above is left as it was written, describing rounds one to
-four, rather than restated with numbers that would have to be re-derived.
+repaired the test suite's dependence on a developer's `.env`, one added the
+pinned-slot probe that the second live run called for, and `W4` made an
+interrupted evidence store reopenable over three commits — checkpointing, then
+resume semantics, then resume wired into the audit. They are the eight branch
+rows of the upgrade table in [Appendix A](#appendix-a--chronology), which is how
+the count is checked rather than trusted. Nine claims did not survive them —
+`U1`–`U9` in [section 1](#1-claims-that-did-not-hold) — and each was fixed on
+its branch before merge, except `U1`, which was found in `W1` and discharged in
+`W4`. `W5` was decided rather than built, for the reasons Appendix A gives. The
+paragraph above is left as it was written, describing rounds one to four, rather
+than restated with numbers that would have to be re-derived.
 
 **A live preflight ran for the first time on 2026-08-22.** It is the first
 observation this repository has made that did not come from a fixture, and it
@@ -1404,9 +1408,9 @@ Round 4 was a sign-off on a change proposed in round 3 rather than a new attack
 surface. The reviewed commit in each row is the state the round's report was
 written against.
 
-**Upgrade rounds**, 2026-08-22. These reviewed additions to a verified
-instrument rather than the instrument itself, which is why they are a separate
-table. Test counts are the whole suite at the merge commit.
+**Upgrade rounds**, 2026-08-22 and 2026-08-23. These reviewed additions to a
+verified instrument rather than the instrument itself, which is why they are a
+separate table. Test counts are the whole suite at the merge commit.
 
 | Round | Branch | Reviewed | Merge | Time | Findings | Tests after |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1430,8 +1434,8 @@ rather than proof-read.
 The rows are in the order the work happened, which is not the order the branches
 were created: the dotenv round and `W4`'s first commit were merged before the
 second live run, and the pinned-slot probe came out of what that run measured.
-The two `—` in the last row are filled when it is reviewed and merged, the way
-every row above it was.
+The last row's reviewed and merge hashes were filled once they existed, the
+way every row above it was.
 
 The live run's own timestamp is `run_started_at` in
 `live-runs/preflight-2026-08-22/evidence/artifacts/preflight.json`; the merge
@@ -1465,9 +1469,13 @@ wrong. A plan that loses an item by attrition, with no sentence recording that
 it lost it, is precisely the failure this log exists to prevent, and the
 omission is recorded here rather than corrected quietly.
 
-W4's first commit is merged; the work item is not finished. Wiring resume into
-`run_epoch_audit` remains, and the review has already narrowed its open design
-question by execution — see that merge's message.
+`W4` is finished. Its three commits made an interrupted evidence store
+reopenable, gave a resumed run a record of what it decided, and wired resume
+into `run_epoch_audit`; the last of them merged at `bac26ed`. This paragraph
+replaces one written while that work was still in flight, which said the item
+was not finished. It is corrected rather than deleted, on the rule the paragraph
+above states: a plan whose status changes without a sentence recording the
+change is the failure this log exists to prevent.
 
 ## Appendix B — Reproducing the checks cited here
 
@@ -1592,3 +1600,40 @@ print([l for l in z.read(n).decode().splitlines() if l.startswith('License')])"
 `license-files` buys nothing here in any case: hatchling bundles `LICENSE` into
 the wheel's `.dist-info/licenses/` without being told to, which is where the
 second line of that output comes from.
+
+**Renamed to `solana-slot-audit`.** The repository was published at
+`solaudittrial` until 2026-08-23. The name now matches the distribution in
+`pyproject.toml`, the console script and the title of the README, so the tool
+has one name instead of four. GitHub redirects the old path, and that redirect
+survives only for as long as the old name goes unused — so `solaudittrial` is
+retired permanently, and this sentence is the record of it, because a repository
+created under that name later would silently break every link written before the
+rename.
+
+**The copyright holder is named, and the commit identity follows it.** Every
+commit up to the relicensing was authored as `AI trial`, which was a placeholder
+rather than a name. `LICENSE` now names the holder and `git config user.name`
+matches it for what comes after; the earlier commits keep the placeholder.
+Rewriting them would change every hash quoted in this log and in the merge
+messages that carry the reviews, which would cost the one property this
+repository is published for — that a claim here resolves to a commit that still
+exists.
+
+**The output committed under `live-runs/` is not licensed separately, and that
+is a decision rather than an oversight.** Measurements sit closer to fact than
+to authorship, and a CC0 dedication over that directory would say so more
+exactly than Apache-2.0 does. It was not done because a split license is a
+boundary somebody has to maintain — which file falls on which side, and who
+answers that when a new one lands — and this repository is published once, with
+no commitment to maintain anything. One license slightly over-broad for 97 files
+is worth more than a boundary nobody is minding. **The condition for revisiting
+it** is written down so it is not simply forgotten: if the output of a live run
+is ever cited as data by someone who needs its terms to be unambiguous, the
+split earns its upkeep. Not before.
+
+**Branch refs pruned.** The ten review branches were deleted from this clone
+after checking that every commit hash cited in this document, and every branch
+tip, is an ancestor of `main`. Deleting a merged ref removes a name, not a
+commit: `git show 5eaf1fb` and every other hash quoted here still resolves,
+which is the property that mattered and the reason the check ran before the
+deletion rather than after it.
