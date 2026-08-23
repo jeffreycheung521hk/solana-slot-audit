@@ -371,7 +371,6 @@ def _resolved_from_scope(
             "population",
             "scope",
             "thresholds",
-            "token",
             "continuity",
             "limits",
             "ground_truth",
@@ -427,7 +426,6 @@ VOLATILE_GATE_METRICS: Mapping[str, Mapping[str, str]] = {
         ),
     },
     "negative_control_provider_hole": {"evidence_refs": _CONTROL_EVIDENCE_REASON},
-    "negative_control_token_truncation": {"evidence_refs": _CONTROL_EVIDENCE_REASON},
     "negative_control_previous_blockhash": {"evidence_refs": _CONTROL_EVIDENCE_REASON},
 }
 

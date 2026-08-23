@@ -15,10 +15,6 @@ names it:
     emit ``PROVIDER_HOLE`` -- never ``PROTOCOL_SKIPPED`` -- and the finding must
     cite the range response, the direct response and the ground-truth header.
 
-``truncated_token_enumeration``
-    One account holding ``N`` base units disappears from the enumeration.  The
-    reconciliation must under-report by exactly ``-N``.
-
 ``corrupted_previous_blockhash``
     A ``previousBlockhash`` is corrupted in the raw response.  The run must
     report ``PREVIOUS_BLOCKHASH_MISMATCH`` rather than pass quietly.
@@ -39,6 +35,7 @@ from pydantic import SecretStr
 
 from .assessment import GateStatus
 from .audit import AuditRun, NegativeControlResult, run_epoch_audit
+from .base58 import base58_encode
 from .car import CarBlock, Cid, cbor_encode, encode_car
 from .config import (
     ContinuityConfig,
@@ -51,7 +48,6 @@ from .config import (
     ResolvedProvider,
     ScopeConfig,
     ThresholdConfig,
-    TokenConfig,
 )
 from .continuity import LinkOutcome
 from .evidence import EvidenceStore, endpoint_fingerprint, endpoint_host_fingerprint, utc_now
@@ -62,17 +58,6 @@ from .groundtruth import (
     EpochGroundTruthSpec,
     GroundTruthHeader,
 )
-from .token import (
-    LEGACY_TOKEN_PROGRAM_ID,
-    AccountState,
-    DuplicatePubkeyPolicy,
-    TokenScope,
-    ZeroBalancePolicy,
-    base58_encode,
-    encode_account_payload,
-    encode_mint_account,
-    encode_token_account,
-)
 from .transport import AuditRpcClient, ScriptedRpcError, ScriptedTransport
 from .verdict import Verdict
 
@@ -81,8 +66,6 @@ CONTROL_EPOCH = 900_100
 CONTROL_FIRST_SLOT = 388_843_200
 CONTROL_POSITIONS = 32
 CONTROL_PRODUCED = 24
-CONTROL_MINT = base58_encode(hashlib.sha256(b"slot-audit/control-mint").digest())
-CONTROL_TOKEN_ACCOUNTS = 6
 PROVIDER_A_URL = "https://control-a.invalid/rpc?api-key=control-a"
 PROVIDER_B_URL = "https://control-b.invalid/rpc?api-key=control-b"
 
@@ -104,9 +87,6 @@ class SimulatedEpoch:
     headers: Mapping[int, GroundTruthHeader]
     predecessor: GroundTruthHeader
     car_bytes: bytes
-    token_accounts: tuple[tuple[str, int, AccountState], ...]
-    mint_supply: int
-    pinned_slot: int
 
     @property
     def produced_slots(self) -> tuple[int, ...]:
@@ -204,23 +184,11 @@ def build_simulated_epoch(
         ),
     )
 
-    accounts = tuple(
-        (
-            base58_encode(hashlib.sha256(f"control/token/{index}".encode()).digest()),
-            (index + 1) * 1_000,
-            AccountState.INITIALIZED,
-        )
-        for index in range(CONTROL_TOKEN_ACCOUNTS)
-    )
-    supply = sum(amount for _, amount, _ in accounts)
     return SimulatedEpoch(
         spec=spec,
         headers=headers,
         predecessor=predecessor,
         car_bytes=car_bytes,
-        token_accounts=accounts,
-        mint_supply=supply,
-        pinned_slot=produced_slots[-1],
     )
 
 
@@ -229,7 +197,6 @@ class LedgerDefects:
     """The defects a control injects into one provider's answers."""
 
     dropped_slots: frozenset[int] = frozenset()
-    dropped_token_accounts: frozenset[str] = frozenset()
     corrupted_previous_blockhash: Mapping[int, str] = field(default_factory=dict)
 
 
@@ -240,12 +207,10 @@ class SimulatedProviderLedger:
         self,
         epoch: SimulatedEpoch,
         *,
-        scope: TokenScope,
         defects: LedgerDefects | None = None,
         version: str = "1.18.26",
     ) -> None:
         self.epoch = epoch
-        self.scope = scope
         self.defects = defects or LedgerDefects()
         self.version = version
 
@@ -262,10 +227,6 @@ class SimulatedProviderLedger:
             return [slot for slot in self.visible_slots() if start <= slot <= end]
         if method == "getBlock":
             return self._get_block(int(params[0]))
-        if method == "getProgramAccounts":
-            return self._get_program_accounts()
-        if method == "getAccountInfo":
-            return self._get_account_info(str(params[0]))
         raise ScriptedRpcError(-32601, f"Method not found: {method}")
 
     def _get_block(self, slot: int) -> Any:
@@ -284,57 +245,6 @@ class SimulatedProviderLedger:
             "blockTime": 1_600_000_000 + slot,
         }
 
-    def _get_program_accounts(self) -> Any:
-        value = []
-        for pubkey, amount, state in self.epoch.token_accounts:
-            if pubkey in self.defects.dropped_token_accounts:
-                continue
-            data = encode_token_account(
-                mint=self.epoch_mint,
-                owner=pubkey,
-                amount=amount,
-                state=state,
-                scope=self.scope,
-            )
-            value.append(
-                {
-                    "pubkey": pubkey,
-                    "account": encode_account_payload(data, owner=self.scope.program_id),
-                }
-            )
-        return {
-            "context": {"slot": self.epoch.pinned_slot, "apiVersion": self.version},
-            "value": value,
-        }
-
-    def _get_account_info(self, pubkey: str) -> Any:
-        if pubkey != self.epoch_mint:
-            return {"context": {"slot": self.epoch.pinned_slot}, "value": None}
-        data = encode_mint_account(supply=self.epoch.mint_supply, scope=self.scope)
-        return {
-            "context": {"slot": self.epoch.pinned_slot, "apiVersion": self.version},
-            "value": encode_account_payload(data, owner=self.scope.program_id),
-        }
-
-    @property
-    def epoch_mint(self) -> str:
-        return CONTROL_MINT
-
-
-def control_token_scope() -> TokenScope:
-    return TokenScope(
-        program_id=LEGACY_TOKEN_PROGRAM_ID,
-        account_size=165,
-        mint_offset=0,
-        amount_offset=64,
-        state_offset=108,
-        supply_offset=36,
-        included_account_states=(AccountState.INITIALIZED, AccountState.FROZEN),
-        zero_balance_policy=ZeroBalancePolicy.INCLUDE,
-        duplicate_pubkey_policy=DuplicatePubkeyPolicy.REJECT,
-    )
-
-
 def build_control_config(epoch: SimulatedEpoch) -> EpochAuditConfig:
     """Restate the fixture spec as a complete, defaults-free configuration."""
 
@@ -344,8 +254,7 @@ def build_control_config(epoch: SimulatedEpoch) -> EpochAuditConfig:
         population=PopulationConfig(
             definition=(
                 f"every scheduled slot position of epoch {spec.epoch} "
-                f"({spec.first_slot}-{spec.last_slot}) plus every token account of one "
-                "legacy SPL Token mint at the pinned slot"
+
             ),
             unit="scheduled slot position",
             description="deterministic offline fixture epoch used by the negative controls",
@@ -356,26 +265,12 @@ def build_control_config(epoch: SimulatedEpoch) -> EpochAuditConfig:
             last_slot=spec.last_slot,
             scheduled_slot_positions=spec.scheduled_slot_positions,
             commitment="finalized",
-            pinned_slot=epoch.pinned_slot,
-            exact_context_policy="require_exact_pinned_slot",
         ),
         thresholds=ThresholdConfig(
             indeterminate_threshold="0.01",
             denominator_policy="determinate_positions_only",
             materiality_threshold="0.0001",
             minimum_provider_agreement="0.99",
-        ),
-        token=TokenConfig(
-            mint=CONTROL_MINT,
-            program_id=LEGACY_TOKEN_PROGRAM_ID,
-            account_size=165,
-            mint_offset=0,
-            amount_offset=64,
-            state_offset=108,
-            supply_offset=36,
-            included_account_states=["initialized", "frozen"],
-            zero_balance_policy="include",
-            duplicate_pubkey_policy="reject",
         ),
         continuity=ContinuityConfig(hash_link_validation_population="all_produced_blocks"),
         limits=EpochLimitsConfig(max_requests_per_provider=5_000, max_retries=3),
@@ -456,11 +351,9 @@ async def run_control_audit(
     car_path = _materialize_fixture(directory, epoch)
     config = build_control_config(epoch)
     resolved = resolve_control_config(config, car_path=car_path)
-    scope = control_token_scope()
     ledgers = {
         provider.name: SimulatedProviderLedger(
             epoch,
-            scope=scope,
             defects=defects_by_provider.get(provider.name, LedgerDefects()),
         )
         for provider in resolved.providers
@@ -573,47 +466,6 @@ async def control_removed_known_block(
     )
 
 
-async def control_truncated_token_enumeration(
-    *, directory: Path, now: Callable[[], str] = utc_now
-) -> NegativeControlResult:
-    """Drop one funded token account and require an exact signed shortfall."""
-
-    epoch = build_simulated_epoch()
-    pubkey, amount, _state = epoch.token_accounts[2]
-    defects = LedgerDefects(dropped_token_accounts=frozenset({pubkey}))
-    run = await run_control_audit(
-        directory=directory,
-        epoch=epoch,
-        defects_by_provider={"control-a": defects, "control-b": defects},
-        now=now,
-    )
-    differences = {
-        name: result.signed_difference for name, result in run.token_results.items()
-    }
-    detected = bool(differences) and all(
-        value == -amount for value in differences.values()
-    )
-    return NegativeControlResult(
-        control_id="truncated_token_enumeration",
-        title="A truncated enumeration under-reports supply by exactly the dropped balance",
-        detected=detected,
-        detail=(
-            f"removed token account holding {amount} base units; observed signed "
-            f"differences {differences} against an expected {-amount}"
-        ),
-        observed={
-            "removed_account": pubkey,
-            "removed_amount_base_units": amount,
-            "expected_signed_difference": -amount,
-            "observed_signed_differences": differences,
-            "mint_supply": epoch.mint_supply,
-            "enumerated_totals": {
-                name: result.enumerated_total for name, result in run.token_results.items()
-            },
-        },
-    )
-
-
 async def control_corrupted_previous_blockhash(
     *, directory: Path, now: Callable[[], str] = utc_now
 ) -> NegativeControlResult:
@@ -668,7 +520,6 @@ async def control_corrupted_previous_blockhash(
 
 CONTROLS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("removed_known_block", control_removed_known_block),
-    ("truncated_token_enumeration", control_truncated_token_enumeration),
     ("corrupted_previous_blockhash", control_corrupted_previous_blockhash),
 )
 
@@ -688,7 +539,6 @@ async def run_all_negative_controls(
 __all__ = [
     "CONTROLS",
     "CONTROL_EPOCH",
-    "CONTROL_MINT",
     "LedgerDefects",
     "SimulatedEpoch",
     "SimulatedProviderLedger",
@@ -696,8 +546,6 @@ __all__ = [
     "build_simulated_epoch",
     "control_corrupted_previous_blockhash",
     "control_removed_known_block",
-    "control_token_scope",
-    "control_truncated_token_enumeration",
     "resolve_control_config",
     "run_all_negative_controls",
     "run_control_audit",

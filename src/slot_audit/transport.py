@@ -23,7 +23,6 @@ from .ratelimit import TokenBucket
 from .solana_codes import is_retryable
 
 FINALIZED = "finalized"
-TOKEN_ACCOUNT_ENCODING = "base64"
 
 #: The audit never retries more than this, whatever a caller asks for. An
 #: unbounded retry turns a provider outage into an arbitrarily long run whose
@@ -455,45 +454,6 @@ class AuditRpcClient:
                     "transactionDetails": "none",
                     "rewards": False,
                     "maxSupportedTransactionVersion": 0,
-                },
-            ],
-        )
-
-    async def get_account_info(self, pubkey: str, *, min_context_slot: int) -> RecordedCall:
-        return await self.call(
-            "getAccountInfo",
-            [
-                pubkey,
-                {
-                    "commitment": self.commitment,
-                    "encoding": TOKEN_ACCOUNT_ENCODING,
-                    "minContextSlot": min_context_slot,
-                },
-            ],
-        )
-
-    async def get_program_accounts(
-        self,
-        program_id: str,
-        *,
-        mint: str,
-        account_size: int,
-        mint_offset: int,
-        min_context_slot: int,
-    ) -> RecordedCall:
-        return await self.call(
-            "getProgramAccounts",
-            [
-                program_id,
-                {
-                    "commitment": self.commitment,
-                    "encoding": TOKEN_ACCOUNT_ENCODING,
-                    "withContext": True,
-                    "minContextSlot": min_context_slot,
-                    "filters": [
-                        {"dataSize": account_size},
-                        {"memcmp": {"offset": mint_offset, "bytes": mint}},
-                    ],
                 },
             ],
         )

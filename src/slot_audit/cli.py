@@ -37,8 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
     audit_parser = subparsers.add_parser(
         "audit",
         help=(
-            "run the fail-closed single-epoch audit: two distinct providers, one "
-            "Old Faithful ground-truth anchor, one legacy SPL Token mint"
+            "run the fail-closed single-epoch audit: two distinct providers and "
+            "one Old Faithful ground-truth anchor"
         ),
     )
     audit_parser.add_argument(

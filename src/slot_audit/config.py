@@ -109,7 +109,7 @@ class PopulationConfig(BaseModel):
 
 
 class ScopeConfig(BaseModel):
-    """The epoch, its inclusive bounds, and the exact-context policy."""
+    """The epoch and its inclusive bounds."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -118,8 +118,6 @@ class ScopeConfig(BaseModel):
     last_slot: _STRICT_INT
     scheduled_slot_positions: _STRICT_INT
     commitment: Literal["finalized"]
-    pinned_slot: _STRICT_INT
-    exact_context_policy: Literal["require_exact_pinned_slot"]
 
     @model_validator(mode="after")
     def validate_bounds(self) -> ScopeConfig:
@@ -131,8 +129,6 @@ class ScopeConfig(BaseModel):
                 f"the inclusive slot bounds span {span} positions but "
                 f"scheduled_slot_positions is {self.scheduled_slot_positions}"
             )
-        if not self.first_slot <= self.pinned_slot <= self.last_slot:
-            raise ValueError("pinned_slot must lie inside the audited epoch")
         return self
 
 
@@ -158,47 +154,6 @@ class ThresholdConfig(BaseModel):
             value = getattr(self, name)
             if not Decimal(0) <= value <= Decimal(1):
                 raise ValueError(f"{name} must be between 0 and 1 inclusive")
-        return self
-
-
-class TokenConfig(BaseModel):
-    """The single legacy SPL Token mint and its exact decoding contract."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    mint: str = Field(min_length=32, max_length=44)
-    program_id: str = Field(min_length=32, max_length=44)
-    account_size: _STRICT_INT
-    mint_offset: _STRICT_INT
-    amount_offset: _STRICT_INT
-    state_offset: _STRICT_INT
-    supply_offset: _STRICT_INT
-    included_account_states: Annotated[list[str], Field(min_length=1)]
-    zero_balance_policy: Literal["include", "exclude"]
-    duplicate_pubkey_policy: Literal["reject", "first_wins"]
-
-    @model_validator(mode="after")
-    def validate_layout(self) -> TokenConfig:
-        if self.account_size <= 0:
-            raise ValueError("account_size must be positive")
-        for name, width in (
-            ("mint_offset", 32),
-            ("amount_offset", 8),
-            ("state_offset", 1),
-        ):
-            offset = getattr(self, name)
-            if offset < 0 or offset + width > self.account_size:
-                raise ValueError(f"{name} does not fit inside a {self.account_size}-byte account")
-        if self.supply_offset < 0:
-            raise ValueError("supply_offset must be non-negative")
-        seen: set[str] = set()
-        for state in self.included_account_states:
-            key = state.strip().casefold()
-            if key not in {"uninitialized", "initialized", "frozen"}:
-                raise ValueError(f"unknown token account state {state!r}")
-            if key in seen:
-                raise ValueError(f"token account state {state!r} is listed twice")
-            seen.add(key)
         return self
 
 
@@ -311,7 +266,6 @@ class EpochAuditConfig(BaseModel):
     population: PopulationConfig
     scope: ScopeConfig
     thresholds: ThresholdConfig
-    token: TokenConfig
     continuity: ContinuityConfig
     limits: EpochLimitsConfig
     ground_truth: GroundTruthConfig
@@ -399,7 +353,6 @@ class ResolvedEpochAuditConfig:
                     model.thresholds.minimum_provider_agreement
                 ),
             },
-            "token": model.token.model_dump(mode="json"),
             "continuity": model.continuity.model_dump(mode="json"),
             "limits": model.limits.model_dump(mode="json"),
             "ground_truth": model.ground_truth.model_dump(mode="json"),
@@ -608,7 +561,6 @@ __all__ = [
     "ResolvedProvider",
     "ScopeConfig",
     "ThresholdConfig",
-    "TokenConfig",
     "load_epoch_config",
     "read_environment",
     "resolve_epoch_config",

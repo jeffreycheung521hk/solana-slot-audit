@@ -25,17 +25,19 @@ jump, so an error message is never evidence of provider loss.
 > purpose is to test the instrument, not to measure any provider.
 >
 > The code, the validation gates and the offline tests are finished and green.
-> The inputs are not available here: the 62.9 GB archive, credentials for two
-> genuinely distinct archive-capable providers, and a provider able to serve
-> account state at an exact historical slot. See
+> The inputs are not available here: the 62.9 GB archive, and credentials for two
+> genuinely distinct archive-capable providers. See
 > [What this does not prove](#what-this-does-not-prove) for the full list and for
 > the one assumption that still needs checking against the real archive.
 >
 > Do not cite this repository as evidence about any provider.
 
-The tool is a fail-closed instrument scoped to exactly one complete epoch,
-exactly two genuinely distinct RPC providers, and exactly one legacy SPL Token
-mint, anchored to a verified Old Faithful CAR.
+The tool is a fail-closed instrument scoped to exactly one complete epoch and
+exactly two genuinely distinct RPC providers, anchored to a verified Old Faithful
+CAR. It measures **block presence and hash-link continuity**. It does not measure
+account state — see
+[What this does not measure](#what-this-does-not-measure-and-how-that-was-established),
+which states how that was established rather than asserting it.
 
 It used to ship a second, cheaper pass as well: a cross-provider diff with no
 anchor and no direct confirmation. That pass could only ever produce candidates,
@@ -123,14 +125,9 @@ table says it may produce. It needs the two provider credentials and **not** the
 six calls, not a download. Every probe response is retained in an ordinary
 evidence store, one shard per endpoint, verifiable with `verify-evidence`.
 
-An answer outside a probe's declared set fails the run. Two of the probes are
+An answer outside a probe's declared set fails the run. One of the probes is
 worth naming:
 
-- **`min_context_slot_enforced`** asks for an account at a context slot the
-  endpoint cannot have reached. It must answer `-32016`. An endpoint that accepts
-  `minContextSlot` and answers anyway would serve *today's* account state while
-  the audit believed it was reading epoch 100 — so a returned result here is a
-  hard failure, not a lenient pass.
 - **`skipped_slot_denial`** asks for a position the endpoint itself omitted from
   its own `getBlocks` enumeration. It must answer `-32007` or `-32009`. This is
   the single most consequential code in the tool.
@@ -205,14 +202,13 @@ renders it; neither recomputes a gate. Any failed mandatory gate forces
 | Gate | What it asserts |
 | --- | --- |
 | `negative_control_provider_hole` | Removing a block known to exist yields `PROVIDER_HOLE`, never `PROTOCOL_SKIPPED` |
-| `negative_control_token_truncation` | A dropped account under-reports supply by exactly its balance |
 | `negative_control_previous_blockhash` | A corrupted `previousBlockhash` surfaces as `PREVIOUS_BLOCKHASH_MISMATCH` |
 | `ground_truth_constants_provenance` | The pinned constants trace to an authority — **currently fails for epoch 100** |
 | `ground_truth_provenance_binding` | The archive is the pinned one, structurally and by digest |
 | `ground_truth_full_epoch_coverage` | Every scheduled position of the epoch is accounted for |
 | `per_provider_agreement` | Each provider separately meets the configured minimum |
 | `indeterminate_threshold` | Indeterminate positions stay within the configured exact-decimal threshold |
-| `exact_pinned_slot_support` | Both providers served the exact pinned context slot |
+| `request_budget_respected` | No provider's configured request budget was exhausted |
 | `distinct_endpoints` | The two providers, and the anchor, are independent sources |
 | `finding_evidence_completeness` | Every conclusive finding carries what a reviewer needs to re-perform it |
 | `manifest_provenance_completeness` | Evidence is complete, unmodified and fully attributed |
@@ -228,13 +224,13 @@ which is the specific gap that shipped once and had to be caught by review.
 The same question is asked of the controls themselves. A control reporting
 `detected=True` could be right for the wrong reason, so
 `tests/test_negative_controls.py::ControlSensitivityTests` breaks
-`classify_epoch`, `reconcile_mint` and `validate_hash_links` in turn — the way a
+`classify_epoch` and `validate_hash_links` in turn — the way a
 plausible regression would — and requires the matching control to go blind and
 to name the sabotage in what it observed. A control that has quietly stopped
 depending on the code it claims to exercise fails there.
 
-`hash_link_continuity`, `token_supply_reconciliation` and `materiality_assessment`
-are reported but are **not** mandatory: their failure is a *finding about the
+`hash_link_continuity` and `materiality_assessment` are reported but are
+**not** mandatory: their failure is a *finding about the
 providers*, not a malfunction of the instrument, and conflating the two would
 make every real finding suppress its own result. `materiality_assessment` in
 particular will fail on any run that reports something — that is it doing its
@@ -410,14 +406,11 @@ store keeps both attempts so it cannot be presented as the latter.
 
 Every scoping and judgment value is required in configuration and echoed into
 `result.json` and `summary.md`: population definition, epoch and inclusive slot
-bounds, commitment, pinned slot, exact-context policy, indeterminate threshold
-and denominator policy, materiality threshold, minimum provider agreement, token
-program id, account size, mint/amount/state/supply offsets, included account
-states, zero-balance policy, duplicate-pubkey policy, hash-link validation
-population, request limits, and the ground-truth source and expected hashes.
+bounds, commitment, indeterminate threshold and denominator policy, materiality
+threshold, minimum provider agreement, hash-link validation population, request
+limits, and the ground-truth source and expected hashes.
 Unknown keys fail; missing keys fail. `materiality_threshold` is applied by the
-`materiality_assessment` gate, which weighs the finding rate and the token
-discrepancy against it.
+`materiality_assessment` gate, which weighs the finding rate against it.
 
 Thresholds must be quoted (`"0.01"`). An unquoted YAML `0.01` is a binary float
 and is rejected: comparisons use `Decimal` and exact `Fraction` arithmetic
@@ -483,6 +476,76 @@ This repository was published under the MIT License from its first commit
 keeps them for the commits they took; the change speaks for what is published
 after it.
 
+## What this does not measure, and how that was established
+
+This instrument measures block presence and hash-link continuity. It does not
+measure account state at any slot. That is a scope decision, and the reason is
+written here in a form somebody else can re-perform rather than as an assertion.
+
+**What was wanted.** The removed pass reconciled every token account of one mint
+against that mint's declared supply, at one exact historical slot. It needed one
+capability: *enumerate every token account of a given mint, across all owners, as
+of an exact past slot*. It shipped for months without that capability existing.
+
+**What was checked, on 2026-08-23, against vendor documentation only.**
+
+| Provider | Enumerate a mint across all owners? | Pin it to an exact past slot? |
+| --- | --- | --- |
+| Alchemy | No — `getProgramAccounts` is current-bank only; the DAS `getTokenAccounts` requires `ownerAddress` | Account Archive implements **`getAccountInfo` only**, and only back to July 2025 |
+| Helius | **Yes** — DAS `getTokenAccounts` takes a `mint` | No — the method has no slot parameter at all |
+| QuickNode | No — `getProgramAccounts` takes `pubkey`, `commitment`, `minContextSlot`, `withContext`, `filters`, `dataSlice`, `encoding` | No |
+| Triton / Old Faithful | n/a | n/a — the public archive is ledger data, built from RocksDB |
+
+Sources, each checked directly rather than through a summary:
+[Alchemy Account Archive](https://www.alchemy.com/docs/solana/account-archive) ·
+[Alchemy getProgramAccounts](https://www.alchemy.com/docs/chains/solana/solana-api-endpoints/get-program-accounts) ·
+[Alchemy getTokenAccountsByOwnerAtSlot](https://www.alchemy.com/docs/chains/solana/solana-api-endpoints/get-token-accounts-by-owner-at-slot) ·
+[Helius getTokenAccounts](https://www.helius.dev/docs/api-reference/das/gettokenaccounts) ·
+[QuickNode getProgramAccounts](https://www.quicknode.com/docs/solana/getProgramAccounts) ·
+[Old Faithful](https://docs.old-faithful.net/)
+
+**The gap is on the time axis, not the enumeration axis.** This is the precise
+finding, and it is worth stating precisely because the imprecise version — "no
+provider can do it" — is false. Helius enumerates every token account of a mint
+across all owners today; Alchemy serves any single account's state at any slot
+since July 2025. Neither does both. The missing capability is not enumeration
+and it is not history; it is enumeration *and* history in the same query.
+
+**One trap, recorded because it is easy to fall into.** Every provider's
+`getProgramAccounts` lists a `minContextSlot` parameter, and it is tempting to
+read that as historical access. Solana's own specification defines it as *"The
+minimum slot that the request can be evaluated at"* —
+[solana.com](https://solana.com/docs/rpc/http/getprogramaccounts). It is a floor
+that makes a node refuse to answer from a stale bank; it cannot make a node
+answer as of a past slot. Two documentation summarisers consulted while checking
+this both glossed it as enabling historical reads. Both were wrong, and the
+quoted primary text is why the error was caught.
+
+**A near miss, and why it was still refused.**
+[SolArchive](https://huggingface.co/datasets/solarchive/solarchive) publishes a
+free public archive of Solana account snapshots including token accounts,
+covering October 2020 onward — which does reach epoch 100. It was refused on two
+counts: it is partitioned **by day, not by slot**, so it cannot answer a question
+pinned to an exact slot; and it is derived from Google BigQuery's public Solana
+dataset with no documented verification method, which is a re-derivation of a
+re-derivation, and this instrument's ground truth must trace to an authority.
+
+**Two things were not determined, and are marked as such rather than assumed.**
+
+- The exact earliest slot Alchemy's Account Archive indexes. The documentation
+  states "July 2025" and its `-32020` error names an "earliest indexed slot", but
+  no slot number is published. **ND.**
+- Whether Google BigQuery's public Solana dataset carries historical account
+  state, and at what granularity. The schema was not read inside the time
+  allotted. **ND.**
+
+**Not asking is not evidence of absence.** Four vendors were checked and one
+non-RPC path was checked. That is a statement about those five things on that
+date. A provider not listed here was not checked, and a capability that did not
+exist on 2026-08-23 may exist later. If it does, the missing piece is a mint-wide
+enumeration that accepts a slot — and this section, not a rumour, is the record
+of what was true when the pass was removed.
+
 ## What this does not prove
 
 **LIVE FULL-EPOCH RUN: NOT EXECUTED.** No epoch-100 measurement has been
@@ -499,14 +562,9 @@ complete; the inputs are not. To run it for real you need:
    retention covers slots 43,200,000–43,631,999, in `$PROVIDER_A_URL` and
    `$PROVIDER_B_URL` — different hosts, not two keys on one host. Run
    [`preflight`](#before-any-of-that-check-the-endpoints-in-six-calls) first: it
-   answers points 2 and 3 in six calls per endpoint, before anything is
-   downloaded or spent;
-3. a provider that can serve `getProgramAccounts` at an **exact** context slot.
-   Standard mainnet RPC answers against its current bank, so
-   `exact_context_policy: require_exact_pinned_slot` will fail against ordinary
-   endpoints and the run will correctly conclude nothing. This is deliberate: an
-   account-state figure measured at an unknown slot is not a measurement;
-4. permission to spend the request budget: with
+   answers point 2 in five calls per endpoint, before anything is downloaded or
+   spent;
+3. permission to spend the request budget: with
    `hash_link_validation_population: all_produced_blocks`, the run issues
    402,076 `getBlock` calls **per provider**.
 

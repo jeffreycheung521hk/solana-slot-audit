@@ -43,7 +43,7 @@ from slot_audit.negative_controls import (
     LedgerDefects,
     build_simulated_epoch,
 )
-from tests.epoch_support import failing_get_blocks, inexact_context, run_audit
+from tests.epoch_support import failing_get_blocks, run_audit
 
 LEVELS = {"orchestration", "assessment"}
 
@@ -107,7 +107,7 @@ def _assessment_arguments(run, resolved, evidence) -> dict:
         "tally": run.tally,
         "findings": run.findings,
         "continuity": run.continuity,
-        "token_results": run.token_results,
+        "request_stats": run.request_stats,
         "collections": run.collections,
         "controls": run.negative_controls,
         "provider_agreements": run.provider_agreements,
@@ -173,13 +173,17 @@ async def _uncovered_epoch(directory: Path) -> InstrumentAssessment:
     return run.assessment
 
 
-async def _inexact_context(directory: Path) -> InstrumentAssessment:
+async def _starved_budget(directory: Path) -> InstrumentAssessment:
+    """A budget too small to finish the collection it was given."""
+
+    from slot_audit.config import EpochLimitsConfig
+    from slot_audit.negative_controls import build_control_config
+
     epoch = build_simulated_epoch()
-    run = await run_audit(
-        directory=directory,
-        epoch=epoch,
-        handler_wrappers={"control-a": inexact_context(epoch.pinned_slot - 1)},
+    config = build_control_config(epoch).model_copy(
+        update={"limits": EpochLimitsConfig(max_requests_per_provider=4, max_retries=3)}
     )
+    run = await run_audit(directory=directory, epoch=epoch, config=config)
     return run.assessment
 
 
@@ -230,12 +234,6 @@ SCENARIOS: tuple[GateFailScenario, ...] = (
         _no_controls,
     ),
     GateFailScenario(
-        "negative_control_token_truncation",
-        "orchestration",
-        "same run, same omission",
-        _no_controls,
-    ),
-    GateFailScenario(
         "negative_control_previous_blockhash",
         "orchestration",
         "same run, same omission",
@@ -272,10 +270,11 @@ SCENARIOS: tuple[GateFailScenario, ...] = (
         _uncovered_epoch,
     ),
     GateFailScenario(
-        "exact_pinned_slot_support",
+        "request_budget_respected",
         "orchestration",
-        "a provider answering at a different context slot",
-        _inexact_context,
+        "a budget too small to finish; before the token pass was removed this "
+        "case was caught only as a side effect of that pass failing too",
+        _starved_budget,
     ),
     GateFailScenario(
         "distinct_endpoints",
@@ -328,7 +327,7 @@ class GateCoverageMetaTests(unittest.TestCase):
             MANDATORY_GATES,
             tuple(spec.gate_id for spec in GATE_REGISTRY if spec.mandatory),
         )
-        self.assertEqual(len(MANDATORY_GATES), 12)
+        self.assertEqual(len(MANDATORY_GATES), 11)
 
     def test_every_registered_gate_states_why_it_exists(self) -> None:
         for spec in GATE_REGISTRY:
@@ -355,7 +354,7 @@ class GateCoverageMetaTests(unittest.TestCase):
 
         self.assertTrue(all(level in LEVELS for level in levels))
         # If this ratio slips, gates are drifting out of reach of the real path.
-        self.assertGreaterEqual(levels.count("orchestration"), 10)
+        self.assertGreaterEqual(levels.count("orchestration"), 9)
 
 
 class GateFailureExecutionTests(unittest.IsolatedAsyncioTestCase):

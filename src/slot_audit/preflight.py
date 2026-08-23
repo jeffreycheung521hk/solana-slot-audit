@@ -72,16 +72,6 @@ class PreflightError(RuntimeError):
 #: is that the set is declared in advance either way.
 RESULT = "result"
 
-#: The system program account: present on every Solana cluster, tiny, and owned
-#: by nobody. Probing it means the only thing that can make the call fail is the
-#: constraint under test, rather than the account's own existence.
-SYSTEM_PROGRAM = "11111111111111111111111111111111"
-
-#: Added to the endpoint's own finalized slot to build a slot it cannot have
-#: reached. Roughly twelve years of slots, so no plausible clock skew or fork
-#: choice closes the gap while the probe is in flight.
-UNREACHABLE_SLOT_DISTANCE = 1_000_000_000
-
 #: How many recent slots the enumeration probe covers when looking for a
 #: position the endpoint says was skipped.
 DEFAULT_PROBE_WINDOW_SLOTS = 256
@@ -205,30 +195,6 @@ PROBE_PLAN: tuple[ProbeSpec, ...] = (
         ),
     ),
     ProbeSpec(
-        probe_id="min_context_slot_enforced",
-        title="The endpoint enforces minContextSlot rather than ignoring it",
-        method="getAccountInfo",
-        admissible=frozenset({int(RpcErrorCode.MIN_CONTEXT_SLOT_NOT_REACHED)}),
-        confirms={
-            int(RpcErrorCode.MIN_CONTEXT_SLOT_NOT_REACHED): (
-                "this endpoint answers -32016 for a context slot it has not "
-                "reached, which is what the token pass's require_exact_pinned_slot "
-                "policy relies on to know it is reading state at the pinned slot "
-                "and not at some later one"
-            )
-        },
-        rationale=(
-            "the token reconciliation is only meaningful at an exact historical "
-            "slot. An endpoint that accepts minContextSlot and ignores it would "
-            "return today's state and the audit would compare it against an "
-            "epoch-100 supply, so a returned result here is a hard failure "
-            "rather than a lenient pass"
-        ),
-        # Built to elicit -32016, which the table classifies retryable, so this
-        # probe alone spends its retry ceiling on every healthy run.
-        elicits_retryable=True,
-    ),
-    ProbeSpec(
         probe_id="recent_range_enumeration",
         title="The endpoint enumerates a recent slot range",
         method="getBlocks",
@@ -312,36 +278,6 @@ PROBE_PLAN: tuple[ProbeSpec, ...] = (
         # flag.
         discriminating=False,
     ),
-    ProbeSpec(
-        probe_id="exact_pinned_slot_context",
-        title="The endpoint serves account state at the configured pinned slot",
-        method="getAccountInfo",
-        admissible=frozenset(
-            {RESULT, int(RpcErrorCode.MIN_CONTEXT_SLOT_NOT_REACHED)}
-        ),
-        confirms={
-            RESULT: (
-                "this endpoint answered one of the two calls the token pass "
-                "makes, and reported the slot its answer was served at"
-            ),
-            int(RpcErrorCode.MIN_CONTEXT_SLOT_NOT_REACHED): (
-                "this endpoint has not reached the configured pinned slot, so it "
-                "cannot serve the token reconciliation at all"
-            ),
-        },
-        rationale=(
-            "the token reconciliation is only meaningful at an exact historical "
-            "slot: the audit's mandatory exact_pinned_slot_support gate requires "
-            "the response's context slot to *equal* the pinned slot. "
-            "minContextSlot is a floor rather than a pin, and standard JSON-RPC "
-            "has no as-of-historical-slot state query, so an ordinary endpoint "
-            "answers at whatever slot its bank is on. Learning that here costs "
-            "one call; learning it from the audit costs twenty-two hours and "
-            "then concludes nothing. This probe asks the mint account exactly as "
-            "the token pass asks it, rather than a cheaper stand-in, because "
-            "what is under test is the context the real call comes back with"
-        ),
-    ),
 )
 
 PROBES_BY_ID: Mapping[str, ProbeSpec] = {probe.probe_id: probe for probe in PROBE_PLAN}
@@ -383,16 +319,6 @@ PREFLIGHT_GATE_REGISTRY: tuple[GateSpec, ...] = (
         True,
         "an endpoint that has pruned the audited epoch cannot be audited over "
         "it, and discovering that after twenty hours of collection helps nobody",
-    ),
-    GateSpec(
-        "preflight_serves_exact_pinned_slot",
-        "Every endpoint served account state at the configured pinned slot",
-        True,
-        "the audit's exact_pinned_slot_support gate is mandatory and compares "
-        "the served context slot against the pinned slot for equality; an "
-        "endpoint that answers at a later slot would have the audit weigh "
-        "today's supply against a historical enumeration, and the run would "
-        "refuse to conclude after the collection rather than before it",
     ),
     GateSpec(
         "preflight_evidence_retained",
@@ -532,8 +458,6 @@ class EndpointPreflight:
     first_available_block: int | None
     #: The slot the audit will demand account state at, echoed so the record is
     #: self-contained, and the slot this endpoint actually served it at.
-    pinned_slot: int
-    pinned_context_slot: int | None
     observations: tuple[ProbeObservation, ...]
     attempts: int
     budget: int
@@ -567,17 +491,6 @@ class EndpointPreflight:
                 continue
             return observation.outcome == int(RpcErrorCode.BLOCK_CLEANED_UP)
         return False
-
-    @property
-    def serves_pinned_slot(self) -> bool:
-        """Whether this endpoint answered *at* the pinned slot, not merely after it.
-
-        Equality, because that is what the audit's own
-        ``exact_pinned_slot_support`` gate tests. ``None`` -- no context slot
-        obtained at all -- is not equality, and is not treated as one.
-        """
-
-        return self.pinned_context_slot == self.pinned_slot
 
     def confirmed_codes(self) -> tuple[int, ...]:
         """Codes this endpoint answered as the table says it may."""
@@ -622,9 +535,6 @@ class EndpointPreflight:
             "node_version_refused": self.node_version_refused,
             "finalized_slot": self.finalized_slot,
             "endpoint_reported_first_available_block": self.first_available_block,
-            "pinned_slot": self.pinned_slot,
-            "endpoint_served_context_slot": self.pinned_context_slot,
-            "serves_pinned_slot": self.serves_pinned_slot,
             "attempts": self.attempts,
             "budget": self.budget,
             "budget_exhausted": self.budget_exhausted,
@@ -820,8 +730,6 @@ async def probe_endpoint(
     *,
     provider: ResolvedProvider,
     configured_first_slot: int,
-    token_mint: str,
-    pinned_slot: int,
     window: int,
     budget: int,
 ) -> EndpointPreflight:
@@ -865,30 +773,6 @@ async def probe_endpoint(
             detail=slot_detail,
             evidence=observations[-1].evidence,
             attempts=observations[-1].attempts,
-        )
-
-    if finalized_slot is None:
-        observations.append(
-            _not_built(
-                "min_context_slot_enforced",
-                "no finalized slot was obtained, so no unreachable context slot "
-                "could be constructed",
-            )
-        )
-    else:
-        context_call = await client.get_account_info(
-            SYSTEM_PROGRAM, min_context_slot=finalized_slot + UNREACHABLE_SLOT_DISTANCE
-        )
-        observations.append(
-            _observe(
-                "min_context_slot_enforced",
-                context_call,
-                detail=(
-                    "asked for the system program at a context slot "
-                    f"{UNREACHABLE_SLOT_DISTANCE} beyond the endpoint's own "
-                    "finalized slot"
-                ),
-            )
         )
 
     enumerated: list[int] | None = None
@@ -991,39 +875,6 @@ async def probe_endpoint(
             attempts=observations[-1].attempts,
         )
 
-    pinned_call = await client.get_account_info(token_mint, min_context_slot=pinned_slot)
-    pinned_context = _served_context_slot(pinned_call.result)
-    observations.append(
-        _observe(
-            "exact_pinned_slot_context",
-            pinned_call,
-            detail=(
-                f"asked for the configured token mint at the pinned slot "
-                f"{pinned_slot}"
-                + (
-                    f"; the endpoint served its answer at slot {pinned_context}"
-                    if pinned_context is not None
-                    else ""
-                )
-            ),
-        )
-    )
-    if observations[-1].outcome == RESULT and pinned_context is None:
-        observations[-1] = ProbeObservation(
-            probe_id="exact_pinned_slot_context",
-            performed=True,
-            outcome="malformed_result",
-            detail=(
-                f"asked for the configured token mint at the pinned slot "
-                f"{pinned_slot}; the endpoint returned a "
-                f"{type(pinned_call.result).__name__} carrying no context slot, "
-                "so it has not said which slot it answered at and is not being "
-                "read as if it had"
-            ),
-            evidence=observations[-1].evidence,
-            attempts=observations[-1].attempts,
-        )
-
     return EndpointPreflight(
         provider=provider.name,
         endpoint_fingerprint=provider.endpoint_fingerprint,
@@ -1032,8 +883,6 @@ async def probe_endpoint(
         node_version_refused=version_refused,
         finalized_slot=finalized_slot,
         first_available_block=first_available,
-        pinned_slot=pinned_slot,
-        pinned_context_slot=pinned_context,
         observations=tuple(observations),
         attempts=int(getattr(client, "attempt_count", 0)),
         budget=budget,
@@ -1044,7 +893,7 @@ async def probe_endpoint(
 def build_preflight_assessment(
     endpoints: Sequence[EndpointPreflight], *, evidence: EvidenceStore
 ) -> PreflightAssessment:
-    """Seven gates, each of which can be made to fail by a real endpoint.
+    """Six gates, each of which can be made to fail by a real endpoint.
 
     The count is stated because it is checked: every mandatory gate must have a
     declared failure scenario, and a docstring naming a number the registry has
@@ -1166,33 +1015,6 @@ def build_preflight_assessment(
         )
     )
 
-    off_pin = [
-        f"{item.provider}=served {item.pinned_context_slot} for pinned {item.pinned_slot}"
-        for item in endpoints
-        if not item.serves_pinned_slot
-    ]
-    gates.append(
-        build_preflight_gate(
-            "preflight_serves_exact_pinned_slot",
-            "Every endpoint served account state at the configured pinned slot",
-            passed=bool(endpoints) and not off_pin,
-            detail=(
-                f"{len(off_pin)} endpoint(s) answered at a slot other than the "
-                "configured pinned slot"
-                if off_pin
-                else "every endpoint served its answer at the pinned slot"
-            ),
-            metrics={
-                "off_pin": ", ".join(off_pin) or "none",
-                "pinned_slot": str(endpoints[0].pinned_slot) if endpoints else "none",
-                "served_context_slot": ", ".join(
-                    f"{item.provider}={item.pinned_context_slot}" for item in endpoints
-                )
-                or "none",
-            },
-        )
-    )
-
     missing_evidence: list[str] = []
     for item in endpoints:
         for observation in item.observations:
@@ -1217,6 +1039,7 @@ def build_preflight_assessment(
                         f"{item.provider}:{observation.probe_id}: modified "
                         f"{ref.relative_path}"
                     )
+
     gates.append(
         build_preflight_gate(
             "preflight_evidence_retained",
@@ -1365,8 +1188,6 @@ async def run_preflight(
                         client,
                         provider=provider,
                         configured_first_slot=config.scope.first_slot,
-                        token_mint=config.token.mint,
-                        pinned_slot=config.scope.pinned_slot,
                         window=window,
                         budget=budget,
                     )
@@ -1419,8 +1240,6 @@ __all__ = [
     "PROBES_BY_ID",
     "PROBE_PLAN",
     "RESULT",
-    "SYSTEM_PROGRAM",
-    "UNREACHABLE_SLOT_DISTANCE",
     "EndpointPreflight",
     "NotPerformed",
     "PreflightAssessment",

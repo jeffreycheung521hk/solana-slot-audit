@@ -431,7 +431,6 @@ class AuditProgressCommandTests(unittest.IsolatedAsyncioTestCase):
         from slot_audit.negative_controls import (
             build_control_config,
             build_simulated_epoch,
-            control_token_scope,
         )
         from slot_audit.transport import ScriptedTransport
         from tests.epoch_support import SimulatedProviderLedger, _materialize
@@ -446,7 +445,7 @@ class AuditProgressCommandTests(unittest.IsolatedAsyncioTestCase):
             yaml.safe_dump(model.model_dump(mode="json"), sort_keys=False),
             encoding="utf-8",
         )
-        ledger = SimulatedProviderLedger(epoch, scope=control_token_scope())
+        ledger = SimulatedProviderLedger(epoch)
 
         previous = dict(os.environ)
         out, err = io.StringIO(), io.StringIO()
@@ -713,7 +712,7 @@ class PreflightCommandTests(unittest.TestCase):
 
         self.assertEqual(code, EXIT_COMPLETE, output)
         self.assertIn("preflight: PASS", output)
-        self.assertIn("min_context_slot_enforced: -32016", output)
+        self.assertIn("skipped_slot_denial: -32007", output)
         self.assertIn("not a statement about", output)
 
     def test_an_endpoint_outside_the_table_exits_non_zero(self) -> None:

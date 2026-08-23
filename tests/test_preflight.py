@@ -3,10 +3,10 @@
 The preflight exists to say one thing: *these specific endpoints answer these
 specific codes the way this build's table says they do*. Every way that sentence
 could quietly become false is a test here -- an endpoint that answers with a code
-nobody declared, one that ignores the constraint the token pass depends on, one
-that serves a block it just said it did not have, one that pruned the epoch under
-audit, a budget too small to finish, a probe that could not be built at all, and
-an endpoint that tries to write prose into a report people read.
+nobody declared, one that serves a block it just said it did not have, one
+that pruned the epoch under audit, a budget too small to finish, a probe that
+could not be built at all, and an endpoint that tries to write prose into a
+report people read.
 
 Two of these deserve naming, because they are the ones a lenient implementation
 would get wrong:
@@ -49,7 +49,6 @@ from slot_audit.preflight import (
 )
 from slot_audit.solana_codes import TABLE_PROVENANCE
 from tests.preflight_support import (
-    SIMULATED_FINALIZED_SLOT,
     EndpointBehaviour,
     ServesRaw,
     block_cleaned_up_message,
@@ -90,19 +89,22 @@ class ConformingEndpointTests(PreflightTestCase):
             )
             self.assertTrue(all(item.within_table for item in endpoint.observations))
 
-    async def test_the_confirmed_codes_are_the_two_the_plan_can_confirm(self) -> None:
+    async def test_the_confirmed_code_is_the_one_the_plan_can_confirm(self) -> None:
         report = await self._run()
 
         for endpoint in report.endpoints:
-            self.assertEqual(endpoint.confirmed_codes(), (-32016, -32007))
+            self.assertEqual(endpoint.confirmed_codes(), (-32007,))
 
     async def test_a_passing_preflight_cannot_have_established_nothing(self) -> None:
         """The shape of a vacuous pass, closed off explicitly.
 
-        Two probes admit only error codes, so if the run passes they were both
-        performed and both answered in the table -- which means every endpoint
-        confirmed at least two codes. A pass with an empty confirmation list
-        would be the preflight reporting success at having asked nothing.
+        One probe admits only error codes, so if the run passes it was performed
+        and answered in the table -- which means every endpoint confirmed at
+        least one code. A pass with an empty confirmation list would be the
+        preflight reporting success at having asked nothing.
+
+        It was two probes until the pass that needed the second one was removed;
+        the floor moved with the plan rather than being left where it was.
         """
 
         report = await self._run()
@@ -110,7 +112,7 @@ class ConformingEndpointTests(PreflightTestCase):
         self.assertTrue(report.passed, report.describe())
         for endpoint in report.endpoints:
             with self.subTest(provider=endpoint.provider):
-                self.assertGreaterEqual(len(endpoint.confirmed_codes()), 2)
+                self.assertGreaterEqual(len(endpoint.confirmed_codes()), 1)
         code_only = [
             probe
             for probe in PROBE_PLAN
@@ -118,7 +120,7 @@ class ConformingEndpointTests(PreflightTestCase):
         ]
         self.assertEqual(
             [probe.probe_id for probe in code_only],
-            ["min_context_slot_enforced", "skipped_slot_denial"],
+            ["skipped_slot_denial"],
         )
 
     async def test_the_declared_minimum_budget_actually_completes_the_plan(self) -> None:
@@ -162,21 +164,31 @@ class ConformingEndpointTests(PreflightTestCase):
             self.assertTrue(verify_shard(path).ok)
 
     async def test_the_preflight_still_concludes_under_transient_faults(self) -> None:
-        """A tidy fixture would only prove it works on a perfect endpoint."""
+        """A tidy fixture would only prove it works on a perfect endpoint.
+
+        The seeds are chosen so that faults actually land, and re-chosen when the
+        plan changes. Removing two probes left the previous pair (11/29 at 0.15)
+        injecting nothing at all: attempts came back exactly at the floor, the
+        assertion below still passed, and the test proved only that a clean run
+        is clean. A noise fixture that has stopped making noise is the tidiest
+        fixture of all.
+        """
 
         from tests.epoch_support import realistic_noise
 
         report = await self._run(
             handler_wrappers={
-                "control-a": realistic_noise(seed=11, failure_rate=0.15),
-                "control-b": realistic_noise(seed=29, failure_rate=0.15),
+                "control-a": realistic_noise(seed=3, failure_rate=0.25),
+                "control-b": realistic_noise(seed=7, failure_rate=0.25),
             }
         )
 
         self.assertTrue(report.passed, report.describe())
-        # Retries really happened -- otherwise this test proves nothing.
+        # Retries really happened -- otherwise this test proves nothing. Every
+        # endpoint, not merely one: `any` was satisfied by a single retry while
+        # the other endpoint ran clean.
         self.assertTrue(
-            any(endpoint.attempts > minimum_budget() for endpoint in report.endpoints),
+            all(endpoint.attempts > minimum_budget() for endpoint in report.endpoints),
             [endpoint.attempts for endpoint in report.endpoints],
         )
 
@@ -216,29 +228,6 @@ class OutOfTableTests(PreflightTestCase):
         self.assertEqual(observation.outcome, -32099)
         self.assertFalse(observation.within_table)
         self.assertIn("unrecognised RPC error code", observation.detail)
-
-    async def test_an_endpoint_that_ignores_min_context_slot_fails(self) -> None:
-        """The sharp one: this is what the token pass's exactness rests on.
-
-        An endpoint that accepts minContextSlot and answers anyway would serve
-        today's account state while the audit believed it was reading epoch 100.
-        A returned result here is a hard failure, never a lenient pass.
-        """
-
-        report = await self._run(
-            behaviours={"control-a": EndpointBehaviour(min_context_code=None)}
-        )
-
-        self.assertFalse(report.passed)
-        self.assert_gate(report, "preflight_observations_within_table", GateStatus.FAIL)
-        observation = next(
-            item
-            for item in report.endpoints[0].observations
-            if item.probe_id == "min_context_slot_enforced"
-        )
-        self.assertEqual(observation.outcome, RESULT)
-        self.assertFalse(observation.within_table)
-        self.assertNotIn(-32016, report.endpoints[0].confirmed_codes())
 
     async def test_an_endpoint_that_serves_a_slot_it_omitted_fails(self) -> None:
         """Contradicting its own enumeration is the audit's whole subject."""
@@ -537,159 +526,6 @@ class ServedBlockShapeTests(PreflightTestCase):
         self.assertNotIn(leak, json.dumps(report.to_payload()["assessment"]))
 
 
-class ExactPinnedSlotTests(PreflightTestCase):
-    """The probe that says, in one call, whether the token pass can ever conclude.
-
-    The audit's `exact_pinned_slot_support` gate is mandatory and tests the
-    served context slot for *equality* with the pinned slot. `minContextSlot` is
-    a floor rather than a pin, and standard JSON-RPC has no as-of-historical-slot
-    query, so an ordinary endpoint answers from whatever bank it is on. Measured
-    against two real mainnet endpoints on 2026-08-23: asked for epoch 100's
-    pinned slot 43631999, both returned their current slot, around 441056921.
-
-    A preflight that went green in front of that would be handing back a false
-    ready twenty-two hours before the audit refused to conclude -- the same shape
-    as the scalar-42 defect this module already shipped once.
-    """
-
-    def _observation(self, report, index: int = 0):
-        return next(
-            item
-            for item in report.endpoints[index].observations
-            if item.probe_id == "exact_pinned_slot_context"
-        )
-
-    async def test_an_ordinary_endpoint_fails_the_pinned_slot_gate(self) -> None:
-        """The real-world case, and the reason this probe exists."""
-
-        report = await self._run(
-            "ordinary",
-            behaviours={"control-a": EndpointBehaviour(serves_pinned_context=False)},
-        )
-
-        self.assertFalse(report.passed, report.describe())
-        self.assert_gate(report, "preflight_serves_exact_pinned_slot", GateStatus.FAIL)
-        endpoint = report.endpoints[0]
-        self.assertFalse(endpoint.serves_pinned_slot)
-        self.assertEqual(endpoint.pinned_context_slot, SIMULATED_FINALIZED_SLOT)
-        self.assertNotEqual(endpoint.pinned_context_slot, endpoint.pinned_slot)
-        # Named, with both numbers, in the gate's own metrics.
-        metrics = report.assessment.gate("preflight_serves_exact_pinned_slot").metrics
-        self.assertIn("control-a", metrics["off_pin"])
-        self.assertIn(str(endpoint.pinned_slot), metrics["off_pin"])
-        # Answering at the wrong slot is not answering with a code the table has
-        # never heard of. Two questions, two gates.
-        self.assert_gate(report, "preflight_observations_within_table", GateStatus.PASS)
-        self.assert_gate(report, "preflight_probe_plan_completed", GateStatus.PASS)
-        self.assertTrue(report.endpoints[1].serves_pinned_slot)
-
-    async def test_an_archival_endpoint_passes(self) -> None:
-        """The control. Without it the test above shows only that a knob works."""
-
-        report = await self._run("archival")
-
-        self.assertTrue(report.passed, report.describe())
-        for endpoint in report.endpoints:
-            with self.subTest(provider=endpoint.provider):
-                self.assertTrue(endpoint.serves_pinned_slot)
-                self.assertEqual(endpoint.pinned_context_slot, endpoint.pinned_slot)
-        self.assertEqual(self._observation(report).outcome, RESULT)
-
-    async def test_a_scalar_where_a_context_should_be_is_refused(self) -> None:
-        """U3's lesson, applied before this probe could repeat it."""
-
-        report = await self._run(
-            "scalar",
-            behaviours={"control-a": EndpointBehaviour(pinned_answer=ServesRaw(42))},
-        )
-
-        self.assertFalse(report.passed, report.describe())
-        observation = self._observation(report)
-        self.assertEqual(observation.outcome, "malformed_result")
-        self.assertFalse(observation.within_table)
-        self.assert_gate(report, "preflight_observations_within_table", GateStatus.FAIL)
-        self.assertIn(
-            "control-a:exact_pinned_slot_context=malformed_result",
-            report.assessment.gate("preflight_observations_within_table").metrics[
-                "outside_table"
-            ],
-        )
-        self.assertIsNone(report.endpoints[0].pinned_context_slot)
-
-    async def test_a_context_without_a_slot_is_refused(self) -> None:
-        """The obvious second move once a bare scalar stops working."""
-
-        report = await self._run(
-            "noslot",
-            behaviours={
-                "control-a": EndpointBehaviour(
-                    pinned_answer=ServesRaw({"context": {}, "value": None})
-                )
-            },
-        )
-
-        self.assertEqual(self._observation(report).outcome, "malformed_result")
-        self.assertFalse(report.passed)
-
-    async def test_a_boolean_is_not_a_slot(self) -> None:
-        """`True` is an `int` in Python and would otherwise read as slot 1."""
-
-        report = await self._run(
-            "boolslot",
-            behaviours={
-                "control-a": EndpointBehaviour(
-                    pinned_answer=ServesRaw({"context": {"slot": True}, "value": None})
-                )
-            },
-        )
-
-        self.assertEqual(self._observation(report).outcome, "malformed_result")
-        self.assertIsNone(report.endpoints[0].pinned_context_slot)
-
-    async def test_the_refusal_quotes_no_provider_bytes(self) -> None:
-        leak = "api-key=pinned-slot-leak"
-        report = await self._run(
-            "prose",
-            behaviours={
-                "control-a": EndpointBehaviour(
-                    pinned_answer=ServesRaw({"context": {"note": leak}})
-                )
-            },
-        )
-
-        detail = self._observation(report).detail
-        self.assertNotIn(leak, detail)
-        self.assertIn("dict", detail)
-        self.assertNotIn(leak, json.dumps(report.to_payload()["assessment"]))
-
-    async def test_the_report_says_both_numbers_so_a_reader_can_check(self) -> None:
-        report = await self._run(
-            "payload",
-            behaviours={"control-a": EndpointBehaviour(serves_pinned_context=False)},
-        )
-        endpoint = report.to_payload()["endpoints"][0]
-
-        self.assertEqual(endpoint["pinned_slot"], report.endpoints[0].pinned_slot)
-        self.assertEqual(endpoint["endpoint_served_context_slot"], SIMULATED_FINALIZED_SLOT)
-        self.assertFalse(endpoint["serves_pinned_slot"])
-
-    def test_admitting_a_retryable_code_does_not_inflate_the_budget_floor(self) -> None:
-        """A regression guard on a defect this probe introduced and then fixed.
-
-        The floor is derived from the plan. Its first form counted every probe
-        whose admissible set contained a retryable code, and this probe admits
-        -32016 without ever eliciting it, so the floor jumped from 10 to 13 and
-        demanded headroom no honest run spends. Only probes built to *elicit* a
-        retryable answer are counted now.
-        """
-
-        from slot_audit.preflight import PROBE_PLAN
-
-        eliciting = [probe.probe_id for probe in PROBE_PLAN if probe.elicits_retryable]
-        self.assertEqual(eliciting, ["min_context_slot_enforced"])
-        self.assertEqual(minimum_budget(max_retries=3), len(PROBE_PLAN) + 3)
-
-
 class FirstAvailableBlockTests(PreflightTestCase):
     """The -32001 message as a node writes it, not as a parser would prefer it."""
 
@@ -749,8 +585,8 @@ class ScopedProvenanceTests(PreflightTestCase):
 
         self.assertTrue(report.passed, report.describe())
         first, second = report.endpoints
-        self.assertEqual(first.confirmed_codes(), (-32016, -32007))
-        self.assertEqual(second.confirmed_codes(), (-32016, -32009))
+        self.assertEqual(first.confirmed_codes(), (-32007,))
+        self.assertEqual(second.confirmed_codes(), (-32009,))
         self.assertNotIn("-32009", first.scoped_confirmation())
         self.assertNotIn("-32007", second.scoped_confirmation())
 
@@ -792,7 +628,6 @@ class ScopedProvenanceTests(PreflightTestCase):
         plan = {item["probe_id"]: item for item in report.to_payload()["probe_plan"]}
 
         self.assertFalse(plan["configured_epoch_reach"]["discriminating"])
-        self.assertTrue(plan["min_context_slot_enforced"]["discriminating"])
         self.assertTrue(plan["skipped_slot_denial"]["discriminating"])
 
 
@@ -989,7 +824,7 @@ class GateRegistryDisciplineTests(unittest.TestCase):
         from slot_audit.assessment import MANDATORY_GATES
 
         self.assertFalse(set(PREFLIGHT_MANDATORY_GATES) & set(MANDATORY_GATES))
-        self.assertEqual(len(PREFLIGHT_MANDATORY_GATES), 7)
+        self.assertEqual(len(PREFLIGHT_MANDATORY_GATES), 6)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1021,8 +856,8 @@ PREFLIGHT_SCENARIOS: tuple[PreflightFailScenario, ...] = (
     ),
     PreflightFailScenario(
         "preflight_observations_within_table",
-        "an endpoint that ignores minContextSlot and answers anyway",
-        {"control-a": EndpointBehaviour(min_context_code=None)},
+        "an endpoint that denies a skipped slot with a code nobody declared",
+        {"control-a": EndpointBehaviour(skipped_slot_code=-32099)},
     ),
     PreflightFailScenario(
         "preflight_call_budget_respected",
@@ -1035,12 +870,6 @@ PREFLIGHT_SCENARIOS: tuple[PreflightFailScenario, ...] = (
         "preflight_reaches_configured_epoch",
         "an endpoint that has pruned the audited epoch",
         {"control-a": EndpointBehaviour(epoch_reach="pruned")},
-    ),
-    PreflightFailScenario(
-        "preflight_serves_exact_pinned_slot",
-        "an ordinary mainnet endpoint, which answers a pinned historical slot "
-        "from whatever bank it is on",
-        {"control-a": EndpointBehaviour(serves_pinned_context=False)},
     ),
     PreflightFailScenario(
         "preflight_evidence_retained",

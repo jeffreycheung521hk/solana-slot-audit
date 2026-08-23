@@ -31,26 +31,12 @@ VALID: dict[str, object] = {
         "last_slot": 43_631_999,
         "scheduled_slot_positions": 432_000,
         "commitment": "finalized",
-        "pinned_slot": 43_631_999,
-        "exact_context_policy": "require_exact_pinned_slot",
     },
     "thresholds": {
         "indeterminate_threshold": "0.01",
         "denominator_policy": "determinate_positions_only",
         "materiality_threshold": "0.0001",
         "minimum_provider_agreement": "0.99",
-    },
-    "token": {
-        "mint": "So11111111111111111111111111111111111111112",
-        "program_id": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-        "account_size": 165,
-        "mint_offset": 0,
-        "amount_offset": 64,
-        "state_offset": 108,
-        "supply_offset": 36,
-        "included_account_states": ["initialized", "frozen"],
-        "zero_balance_policy": "include",
-        "duplicate_pubkey_policy": "reject",
     },
     "continuity": {"hash_link_validation_population": "all_produced_blocks"},
     "limits": {"max_requests_per_provider": 500_000, "max_retries": 3},
@@ -118,8 +104,11 @@ class NoSilentDefaultsTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     EpochAuditConfig.model_validate(candidate)
                 checked += 1
-        # Guard against the loop silently checking nothing.
-        self.assertGreaterEqual(checked, 30)
+        # Guard against the loop silently checking nothing. Thirty until the
+        # token block and the two exact-context keys left the schema with the
+        # pass that consumed them; the floor moved with the schema rather than
+        # being left high enough to fail or low enough to mean nothing.
+        self.assertGreaterEqual(checked, 27)
 
     def test_every_required_provider_field_fails_when_omitted(self) -> None:
         for field in ("name", "url_env", "rps"):
@@ -135,7 +124,6 @@ class NoSilentDefaultsTests(unittest.TestCase):
             payload(unexpected_top_level=1),
             payload(scope={"unexpected": 1}),
             payload(thresholds={"unexpected": 1}),
-            payload(token={"unexpected": 1}),
             payload(ground_truth={"unexpected": 1}),
             payload(continuity={"unexpected": 1}),
             payload(population={"unexpected": 1}),
@@ -175,10 +163,6 @@ class ScopeValidationTests(unittest.TestCase):
     def test_bounds_must_match_the_declared_scheduled_positions(self) -> None:
         with self.assertRaisesRegex(ValueError, "scheduled_slot_positions"):
             EpochAuditConfig.model_validate(payload(scope={"last_slot": 43_631_998}))
-
-    def test_the_pinned_slot_must_lie_inside_the_epoch(self) -> None:
-        with self.assertRaisesRegex(ValueError, "pinned_slot"):
-            EpochAuditConfig.model_validate(payload(scope={"pinned_slot": 43_632_000}))
 
     def test_exactly_two_providers_are_required(self) -> None:
         for providers in ([VALID["providers"][0]], [*VALID["providers"], VALID["providers"][0]]):
@@ -290,25 +274,11 @@ class ResolvedEchoTests(unittest.TestCase):
         self.assertEqual(scope["scope"]["epoch"], 100)
         self.assertEqual(scope["scope"]["inclusive_slot_bounds"], [43_200_000, 43_631_999])
         self.assertEqual(scope["scope"]["commitment"], "finalized")
-        self.assertEqual(scope["scope"]["pinned_slot"], 43_631_999)
-        self.assertEqual(
-            scope["scope"]["exact_context_policy"], "require_exact_pinned_slot"
-        )
         self.assertEqual(scope["thresholds"]["indeterminate_threshold"], "0.01")
         self.assertEqual(
             scope["thresholds"]["denominator_policy"], "determinate_positions_only"
         )
         self.assertEqual(scope["thresholds"]["materiality_threshold"], "0.0001")
-        self.assertEqual(scope["token"]["program_id"], VALID["token"]["program_id"])
-        self.assertEqual(scope["token"]["account_size"], 165)
-        self.assertEqual(scope["token"]["mint_offset"], 0)
-        self.assertEqual(scope["token"]["amount_offset"], 64)
-        self.assertEqual(scope["token"]["state_offset"], 108)
-        self.assertEqual(
-            scope["token"]["included_account_states"], ["initialized", "frozen"]
-        )
-        self.assertEqual(scope["token"]["zero_balance_policy"], "include")
-        self.assertEqual(scope["token"]["duplicate_pubkey_policy"], "reject")
         self.assertEqual(
             scope["continuity"]["hash_link_validation_population"], "all_produced_blocks"
         )

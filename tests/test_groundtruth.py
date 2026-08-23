@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from slot_audit.base58 import base58_encode
 from slot_audit.car import CarBlock, Cid, cbor_encode, encode_car
 from slot_audit.evidence import EvidenceStore, sha256_hex
 from slot_audit.groundtruth import (
@@ -22,7 +23,6 @@ from slot_audit.groundtruth import (
     pinned_spec,
 )
 from slot_audit.negative_controls import build_simulated_epoch
-from slot_audit.token import base58_encode
 
 
 def _hash(label: str) -> str:

@@ -1,5 +1,5 @@
-# Fail-closed single-epoch audit: one complete Solana epoch, exactly two
-# genuinely distinct RPC providers, exactly one legacy SPL Token mint.
+# Fail-closed single-epoch audit: one complete Solana epoch and exactly two
+# genuinely distinct RPC providers.
 #
 # There are no defaults. Every scoping and judgment value below is required, and
 # an unknown key is a hard error rather than a silently ignored typo.
@@ -14,8 +14,7 @@ schema_version: 1
 population:
   definition: >-
     Every scheduled slot position of Solana mainnet-beta epoch 100
-    (slots 43200000-43631999 inclusive), together with every token account of
-    one legacy SPL Token mint as of the pinned slot.
+    (slots 43200000-43631999 inclusive).
   unit: scheduled slot position
   description: >-
     Complete population, not a sample. 432000 scheduled positions are examined;
@@ -28,12 +27,6 @@ scope:
   last_slot: 43631999
   scheduled_slot_positions: 432000
   commitment: finalized
-  # Account state is measured at exactly this slot. Standard mainnet RPC serves
-  # getProgramAccounts against its *current* bank, so satisfying the policy
-  # below requires a provider with genuine as-of-slot support. If neither
-  # provider can pin the context, the gate fails and the run concludes nothing.
-  pinned_slot: 43631999
-  exact_context_policy: require_exact_pinned_slot
 
 thresholds:
   # Quoted so the threshold is an exact decimal. An unquoted YAML 0.01 is a
@@ -43,21 +36,6 @@ thresholds:
   materiality_threshold: "0.0001"
   minimum_provider_agreement: "0.99"
 
-token:
-  # Wrapped SOL: an original-SPL-Token (non-2022) mint that predates epoch 100.
-  mint: So11111111111111111111111111111111111111112
-  program_id: TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
-  account_size: 165
-  mint_offset: 0
-  amount_offset: 64
-  state_offset: 108
-  supply_offset: 36
-  included_account_states:
-    - initialized
-    - frozen
-  zero_balance_policy: include
-  duplicate_pubkey_policy: reject
-
 continuity:
   # all_produced_blocks is the defensible choice: it fetches and validates every
   # produced block's previousBlockhash from both providers. findings_and_adjacent
@@ -66,7 +44,7 @@ continuity:
 
 limits:
   # all_produced_blocks issues 402076 getBlock calls per provider, plus the
-  # getBlocks batches and the token queries. Budget above that, not at it.
+  # getBlocks batches. Budget above that, not at it.
   max_requests_per_provider: 500000
   max_retries: 3
 

@@ -45,7 +45,6 @@ from slot_audit.negative_controls import (
     LedgerDefects,
     build_control_config,
     build_simulated_epoch,
-    control_token_scope,
     resolve_control_config,
 )
 from slot_audit.report import render_summary, write_reports
@@ -58,7 +57,6 @@ from slot_audit.verdict import (
 )
 from tests.epoch_support import (
     failing_get_blocks,
-    inexact_context,
     run_audit,
     with_thresholds,
 )
@@ -262,7 +260,6 @@ class MissingGroundTruthHeaderTests(EpochAuditTestCase):
 
         ledger = SimulatedProviderLedger(
             epoch,
-            scope=control_token_scope(),
             defects=LedgerDefects(dropped_slots=frozenset({target})),
         )
         client = AuditRpcClient(
@@ -560,14 +557,13 @@ class SingleAssessmentTests(EpochAuditTestCase):
             MANDATORY_GATES,
             (
                 "negative_control_provider_hole",
-                "negative_control_token_truncation",
                 "negative_control_previous_blockhash",
                 "ground_truth_constants_provenance",
                 "ground_truth_provenance_binding",
                 "ground_truth_full_epoch_coverage",
                 "per_provider_agreement",
                 "indeterminate_threshold",
-                "exact_pinned_slot_support",
+                "request_budget_respected",
                 "distinct_endpoints",
                 "finding_evidence_completeness",
                 "manifest_provenance_completeness",
@@ -1153,22 +1149,6 @@ class ScopeAndOrderingTests(EpochAuditTestCase):
                 directory=self.tmp_path / "run", epoch=epoch, config=tampered
             )
 
-    async def test_an_inexact_context_slot_blocks_the_conclusion(self) -> None:
-        epoch = build_simulated_epoch()
-
-        run = await run_audit(
-            directory=self.tmp_path / "run",
-            epoch=epoch,
-            handler_wrappers={"control-a": inexact_context(epoch.pinned_slot - 1)},
-            run_negative_controls=True,
-        )
-
-        self.assertIs(
-            run.assessment.gate("exact_pinned_slot_support").status, GateStatus.FAIL
-        )
-        self.assertIs(run.conclusion.result, RunResult.NO_CONCLUSION)
-        self.assertIn("exact_pinned_slot_support", run.conclusion.blocked_by)
-
     async def test_the_scope_echo_reaches_both_evidence_and_summary(self) -> None:
         directory = self.tmp_path / "run"
         run = await run_audit(directory=directory)
@@ -1179,11 +1159,8 @@ class ScopeAndOrderingTests(EpochAuditTestCase):
 
         self.assertEqual(stored["scope"]["epoch"], run.spec.epoch)
         self.assertEqual(stored["thresholds"]["indeterminate_threshold"], "0.01")
-        self.assertIn("Exact-context policy: `require_exact_pinned_slot`", summary)
         self.assertIn("Denominator policy: `determinate_positions_only`", summary)
         self.assertIn("Materiality threshold: `0.0001`", summary)
-        self.assertIn("Duplicate-pubkey policy: `reject`", summary)
-        self.assertIn("Zero-balance inclusion policy: `include`", summary)
         self.assertIn(
             "Hash-link validation population: `all_produced_blocks`", summary
         )

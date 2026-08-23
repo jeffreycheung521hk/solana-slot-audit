@@ -65,12 +65,6 @@ GATE_REGISTRY: tuple[GateSpec, ...] = (
         "an instrument that cannot detect a planted hole cannot report a real one",
     ),
     GateSpec(
-        "negative_control_token_truncation",
-        "A truncated enumeration under-reports supply by exactly the dropped balance",
-        True,
-        "the reconciliation must be sensitive to the defect it exists to find",
-    ),
-    GateSpec(
         "negative_control_previous_blockhash",
         "A corrupted previousBlockhash surfaces as PREVIOUS_BLOCKHASH_MISMATCH",
         True,
@@ -107,10 +101,11 @@ GATE_REGISTRY: tuple[GateSpec, ...] = (
         "a run that could not determine most of the epoch has not audited it",
     ),
     GateSpec(
-        "exact_pinned_slot_support",
-        "Both providers served the exact pinned slot",
+        "request_budget_respected",
+        "No provider's configured request budget was exhausted",
         True,
-        "account state measured at an unknown slot is not a measurement",
+        "a run that stopped asking has not measured what it planned to; the gap "
+        "belongs to the run, not to the provider",
     ),
     GateSpec(
         "distinct_endpoints",
@@ -135,12 +130,6 @@ GATE_REGISTRY: tuple[GateSpec, ...] = (
         "Validated hash links are consistent with the anchor",
         False,
         "a broken link is a finding about the providers, not a malfunction here",
-    ),
-    GateSpec(
-        "token_supply_reconciliation",
-        "Enumerated token accounts reconcile with the mint supply",
-        False,
-        "a discrepancy is the result, and must not suppress its own reporting",
     ),
     GateSpec(
         "materiality_assessment",

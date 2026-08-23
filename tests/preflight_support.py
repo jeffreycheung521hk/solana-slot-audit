@@ -6,7 +6,6 @@ every property it claims has to be established against endpoints that behave
 badly on purpose: one that ignores ``minContextSlot``, one that serves a block it
 just omitted from its own enumeration, one that has pruned the audited epoch, one
 that answers with a code the table has never heard of, one that answers the
-epoch-reach question with a bare integer, one that answers a pinned historical
 slot from whatever bank it happens to be on -- which is what every ordinary
 mainnet endpoint does -- and one that writes a URL into its version string.
 
@@ -32,7 +31,6 @@ from slot_audit.negative_controls import (
 from slot_audit.preflight import (
     DEFAULT_PREFLIGHT_ATTEMPTS,
     DEFAULT_PROBE_WINDOW_SLOTS,
-    SYSTEM_PROGRAM,
     PreflightReport,
     run_preflight,
 )
@@ -89,24 +87,11 @@ class EndpointBehaviour:
     #: ``False`` makes the endpoint enumerate every position, so the probe that
     #: needs a skipped one cannot be built.
     has_skips: bool = True
-    #: ``None`` means the endpoint ignores minContextSlot and answers anyway.
-    min_context_code: int | None = -32016
     #: The code returned for a position the endpoint omitted from getBlocks.
     skipped_slot_code: int | None = -32007
     #: "served", "skipped", "pruned", an int error code to raise instead, or a
     #: :class:`ServesRaw` holding a successful result that is not a block.
     epoch_reach: Any = "served"
-    #: ``True`` models an archival endpoint that can serve state *at* a
-    #: historical slot, so ``context.slot`` comes back equal to the requested
-    #: ``minContextSlot``. ``False`` models an ordinary mainnet RPC, which
-    #: answers from whatever bank it is on and reports that slot instead --
-    #: measured against two real endpoints on 2026-08-23, both of which returned
-    #: their current slot for a pinned slot five years in the past.
-    serves_pinned_context: bool = True
-    #: Override the pinned-slot probe's answer entirely. A
-    #: :class:`ServesRaw` here makes the endpoint reply with any successful
-    #: value, which is how the shape discipline is attacked.
-    pinned_answer: Any = None
     first_available_block: int = 380_000_000
     #: Text the endpoint puts in its error messages. Provider-controlled prose.
     error_prose: str = ""
@@ -142,39 +127,6 @@ class SimulatedEndpoint:
             return behaviour.version
         if method == "getSlot":
             return behaviour.finalized_slot
-        if method == "getAccountInfo":
-            options = params[1] if len(params) > 1 else {}
-            requested = int(options.get("minContextSlot", 0))
-            # A test may make finalized_slot deliberately malformed. The
-            # pinned-slot probe does not depend on it and is sent anyway, so
-            # this comparison has to survive a value that is not a number
-            # instead of raising inside the fixture.
-            try:
-                horizon = int(behaviour.finalized_slot)
-            except (TypeError, ValueError):
-                horizon = None
-            if (
-                behaviour.min_context_code is not None
-                and horizon is not None
-                and requested > horizon
-            ):
-                raise ScriptedRpcError(
-                    behaviour.min_context_code,
-                    self._prose("Minimum context slot has not been reached"),
-                )
-            if isinstance(behaviour.pinned_answer, ServesRaw):
-                # Only the pinned-slot probe asks about a pubkey that is not the
-                # system program, so this override cannot disturb the -32016
-                # probe beside it.
-                if str(params[0]) != SYSTEM_PROGRAM:
-                    return behaviour.pinned_answer.value
-            # Not coerced: a test may make finalized_slot deliberately malformed,
-            # and this handler must echo that rather than raise inside the
-            # fixture, which would hide the behaviour under test.
-            served = (
-                requested if behaviour.serves_pinned_context else behaviour.finalized_slot
-            )
-            return {"context": {"slot": served}, "value": None}
         if method == "getBlocks":
             first, last = int(params[0]), int(params[1])
             return [

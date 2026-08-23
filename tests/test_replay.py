@@ -312,7 +312,10 @@ class MessyButHonestRunTests(ReplayTestCase):
         run, _target = await self._run_with(
             {},
             directory="starved",
-            limits=EpochLimitsConfig(max_requests_per_provider=6, max_retries=3),
+            # Four, not six: removing the token pass took two calls per
+            # provider out of every run, and a budget of six stopped being a
+            # starving one -- the test went green while exhausting nothing.
+            limits=EpochLimitsConfig(max_requests_per_provider=4, max_retries=3),
         )
         self.assertTrue(any(item.budget_exhausted for item in run.request_stats))
         self.assertEqual(run.conclusion.result.value, "NO_CONCLUSION")

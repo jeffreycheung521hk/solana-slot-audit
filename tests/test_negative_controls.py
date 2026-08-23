@@ -24,7 +24,6 @@ from slot_audit.negative_controls import (
     build_simulated_epoch,
     control_corrupted_previous_blockhash,
     control_removed_known_block,
-    control_truncated_token_enumeration,
     run_all_negative_controls,
 )
 from slot_audit.report import render_summary, write_reports
@@ -146,57 +145,6 @@ class RemovedKnownBlockControlTests(ControlTestCase):
         self.assertTrue(result["findings"][0]["evidence_complete"])
 
 
-class TruncatedTokenEnumerationControlTests(ControlTestCase):
-    async def test_a_dropped_account_under_reports_by_exactly_its_balance(self) -> None:
-        epoch = build_simulated_epoch()
-        pubkey, amount, _state = epoch.token_accounts[2]
-        defects = LedgerDefects(dropped_token_accounts=frozenset({pubkey}))
-
-        run = await run_audit(
-            directory=self.tmp_path / "run",
-            epoch=epoch,
-            defects={"control-a": defects, "control-b": defects},
-        )
-
-        self.assertGreater(amount, 0)
-        for name, result in run.token_results.items():
-            with self.subTest(provider=name):
-                self.assertEqual(result.signed_difference, -amount)
-                self.assertEqual(result.mint_supply, epoch.mint_supply)
-                self.assertEqual(result.enumerated_total, epoch.mint_supply - amount)
-                self.assertFalse(result.reconciled)
-
-    async def test_the_exact_signed_difference_reaches_the_report(self) -> None:
-        epoch = build_simulated_epoch()
-        pubkey, amount, _state = epoch.token_accounts[4]
-        defects = LedgerDefects(dropped_token_accounts=frozenset({pubkey}))
-        directory = self.tmp_path / "run"
-
-        run = await run_audit(
-            directory=directory,
-            epoch=epoch,
-            defects={"control-a": defects, "control-b": defects},
-        )
-        summary_path, result_path = write_reports(run, results_dir=directory)
-        summary = summary_path.read_text(encoding="utf-8")
-        result = json.loads(result_path.read_text(encoding="utf-8"))
-
-        self.assertIn(str(-amount), summary)
-        for name in run.token_results:
-            self.assertEqual(
-                result["token"][name]["signed_difference_base_units"], -amount
-            )
-        gate = run.assessment.gate("token_supply_reconciliation")
-        self.assertIs(gate.status, GateStatus.FAIL)
-
-    async def test_an_untruncated_enumeration_reconciles_to_zero(self) -> None:
-        run = await run_audit(directory=self.tmp_path / "run")
-
-        for result in run.token_results.values():
-            self.assertEqual(result.signed_difference, 0)
-            self.assertTrue(result.reconciled)
-
-
 class CorruptedPreviousBlockhashControlTests(ControlTestCase):
     async def test_a_corrupted_previous_blockhash_is_reported_not_passed(self) -> None:
         epoch = build_simulated_epoch()
@@ -275,7 +223,6 @@ class ShippedControlSuiteTests(ControlTestCase):
             [item.control_id for item in results],
             [
                 "removed_known_block",
-                "truncated_token_enumeration",
                 "corrupted_previous_blockhash",
             ],
         )
@@ -289,7 +236,6 @@ class ShippedControlSuiteTests(ControlTestCase):
 
         for name in (
             "removed_known_block",
-            "truncated_token_enumeration",
             "corrupted_previous_blockhash",
         ):
             with self.subTest(control=name):
@@ -301,9 +247,6 @@ class ShippedControlSuiteTests(ControlTestCase):
         self,
     ) -> None:
         hole = await control_removed_known_block(directory=self.tmp_path / "hole")
-        token = await control_truncated_token_enumeration(
-            directory=self.tmp_path / "token"
-        )
         chain = await control_corrupted_previous_blockhash(
             directory=self.tmp_path / "chain"
         )
@@ -311,14 +254,6 @@ class ShippedControlSuiteTests(ControlTestCase):
         self.assertEqual(hole.observed["verdict"], "PROVIDER_HOLE")
         self.assertFalse(hole.observed["became_protocol_skipped"])
         self.assertIn("range_response", hole.observed["evidence_keys"])
-        self.assertEqual(
-            token.observed["expected_signed_difference"],
-            -token.observed["removed_amount_base_units"],
-        )
-        self.assertEqual(
-            set(token.observed["observed_signed_differences"].values()),
-            {token.observed["expected_signed_difference"]},
-        )
         self.assertEqual(chain.observed["outcome"], "PREVIOUS_BLOCKHASH_MISMATCH")
         self.assertFalse(chain.observed["silently_passed"])
 
@@ -329,7 +264,6 @@ class ShippedControlSuiteTests(ControlTestCase):
 
         for gate_id in (
             "negative_control_provider_hole",
-            "negative_control_token_truncation",
             "negative_control_previous_blockhash",
         ):
             with self.subTest(gate=gate_id):
@@ -437,36 +371,6 @@ class ControlSensitivityTests(ControlTestCase):
         )
         self.assertEqual(result.observed["verdict"], Verdict.PROTOCOL_SKIPPED.value)
         self.assertIs(result.observed["became_protocol_skipped"], True)
-
-    async def test_the_token_control_goes_blind_if_the_shortfall_is_absorbed(
-        self,
-    ) -> None:
-        original = audit.reconcile_mint
-        calls: list[int] = []
-
-        def absorb(**kwargs: object) -> object:
-            calls.append(1)
-            reconciliation = original(**kwargs)  # type: ignore[arg-type]
-            if reconciliation.mint_supply is None:
-                return reconciliation
-            return replace(reconciliation, enumerated_total=reconciliation.mint_supply)
-
-        with mock.patch.object(audit, "reconcile_mint", absorb):
-            result = await control_truncated_token_enumeration(
-                directory=self.tmp_path / "token"
-            )
-
-        self.assertTrue(calls, "the mutation never reached reconcile_mint")
-        self.assertFalse(
-            result.detected,
-            "the control still reported detection after the enumerated total was "
-            f"forced to equal the declared supply: {result.detail}",
-        )
-        self.assertEqual(
-            set(result.observed["observed_signed_differences"].values()),  # type: ignore[union-attr]
-            {0},
-        )
-        self.assertLess(result.observed["expected_signed_difference"], 0)  # type: ignore[operator]
 
     async def test_the_continuity_control_goes_blind_if_mismatches_report_ok(
         self,

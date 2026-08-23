@@ -33,7 +33,9 @@ rows of the upgrade table in [Appendix A](#appendix-a--chronology), which is how
 the count is checked rather than trusted. Nine claims did not survive them —
 `U1`–`U9` in [section 1](#1-claims-that-did-not-hold) — and each was fixed on
 its branch before merge, except `U1`, which was found in `W1` and discharged in
-`W4`. `W5` was decided rather than built, for the reasons Appendix A gives. The
+`W4`. A tenth, `U10`, came later and out of a removal rather than an addition:
+taking the token pass out exposed a refusal that had been arriving accidentally.
+`W5` was decided rather than built, for the reasons Appendix A gives. The
 paragraph above is left as it was written, describing rounds one to four, rather
 than restated with numbers that would have to be re-derived.
 
@@ -985,6 +987,54 @@ commit.
 
 ---
 
+### U10 — A control covered two claims; only one was written down
+
+**Claim.** `exact_pinned_slot_support` asserts one thing: that both providers
+served account state at the exact pinned slot. *Source: its `GateSpec` rationale,
+"account state measured at an unknown slot is not a measurement."*
+
+**Attacked.** `executed`. The token pass was removed under a separate decision,
+and `tests/test_replay.py::MessyButHonestRunTests::test_a_run_that_exhausted_its_budget_reproduces`
+turned red. The obvious reading was that the fixture's budget needed adjusting,
+since removing the pass took two calls per provider out of every run. It was not
+that. A sweep of budgets 3 through 11 against the fixture epoch showed the real
+shape: `budget=3,4,5 -> exhausted=True, result=NO_FINDINGS, blocked_by=[]`.
+
+**Failure.** A run that exhausted its request budget — that stopped asking
+before it had asked what it planned to — concluded `NO_FINDINGS`, with no gate
+objecting. The exhaustion was recorded in `RequestStats.budget_exhausted` and
+rendered in the report, and `grep budget_exhausted src/` confirmed that on the
+audit side nothing read it: it reached a payload and a table and no gate. The
+budget was spent during hash-link validation, which produces indeterminate
+*matters* rather than indeterminate *positions*, so `indeterminate_threshold`
+never saw it either.
+
+Before the removal, that case was caught — by `exact_pinned_slot_support`, whose
+first clause was `bool(token_results) and len(token_results) == len(collections)`.
+A starved run could not produce token results, so the gate failed and the run
+refused to conclude. **That refusal was accidental and undocumented, not
+designed.** The gate's rationale claims one thing; its predicate covered two. No
+test, no docstring and no log entry recorded the second.
+
+**Fixed.** `request_budget_respected`, a mandatory gate on the audit side,
+symmetric with the `preflight_call_budget_respected` gate the preflight already
+had. `tests/test_gate_coverage.py` carries its failure scenario, as it requires
+of every mandatory gate; the replay test above went green with its assertions
+untouched, on the behaviour changing rather than the expectation moving.
+
+**Residual.** The general form is the finding, and it is larger than this
+instance: **one control covering two claims while only one is written down means
+that deleting the documented claim silently deletes the undocumented coverage.**
+Nothing in a green suite reports it, because the tests that covered the second
+claim were passing for the first one's reasons. A bounded sweep for other
+signals of this genus is recorded under [`Open before publication`](#open-before-publication);
+it cleared four candidates by tracing them to a gate transitively and left one
+open.
+
+**Verdict.** `Fixed`.
+
+---
+
 ## 2. Claims that were attacked and held
 
 A log of only the falsified claims reads as though the tool was entirely broken.
@@ -1079,22 +1129,26 @@ own sealed output. That is acceptance criterion 3 of this section being kept
 rather than quietly relaxed: two endpoints are not the protocol. The test above
 still passes and is expected to keep passing.
 
-### L8 — The exact-context policy needs a provider with as-of-slot support
+### L8 — The instrument does not measure account state
 
-**Measured 2026-08-23, and it is a wall rather than a preference.** Both
-configured endpoints answered a pinned slot five years in the past from their
-current bank; `exact_context_policy` is a `Literal` with one permitted value, so
-it cannot be relaxed by configuration, and the README says why. The preflight
-now refuses in seven calls rather than leaving it to be discovered after a
-collection — see [`U6`](#u6--a-green-preflight-in-front-of-an-audit-that-could-not-conclude).
-Closing this needs a provider offering true historical state, which is a
-non-standard API this instrument does not speak.
+**Scope, established by checking, not assumed.** The token-account
+reconciliation was removed on 2026-08-23. It required one capability —
+enumerate every token account of a mint, across all owners, as of an exact past
+slot — and four vendors plus one non-RPC path were checked against primary
+documentation before it was removed. `README.md`'s
+`What this does not measure` section carries the table, every source URL, and
+the two questions that came back **ND**.
 
+The precise shape of the gap, which matters because the imprecise version is
+false: **it is on the time axis, not the enumeration axis.** Helius enumerates a
+mint's token accounts across all owners today and cannot pin a past slot;
+Alchemy serves any single account at any slot since July 2025 and has no
+mint-wide enumeration. Neither offers both in one query.
 
-Standard mainnet RPC answers `getProgramAccounts` against its current bank, so
-`exact_context_policy: require_exact_pinned_slot` fails against ordinary
-endpoints and the run correctly concludes nothing. Deliberate: account state
-measured at an unknown slot is not a measurement (`README.md`).
+This closes what `L8` used to say — that the run needed a provider with
+as-of-slot support — by removing the claim that needed it rather than by
+acquiring one. What replaces it is narrower and true: this instrument measures
+block presence and hash-link continuity, and says so where a reader meets it.
 
 ---
 
@@ -1424,6 +1478,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | `1fd11fc` | 08-23 | `U6` | 418 |
 | W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | `83079ff` | 08-23 | `U7` | 434 |
 | W4 resume wired in | `w4c3-wire-resume` | `5eaf1fb` | `bac26ed` | 08-23 | `U8`, `U9` | 446 |
+| — scope removal | — | — | — | 08-23 | `U10`; token pass removed, `L8` rewritten | 417 |
 
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
@@ -1637,3 +1692,51 @@ tip, is an ancestor of `main`. Deleting a merged ref removes a name, not a
 commit: `git show 5eaf1fb` and every other hash quoted here still resolves,
 which is the property that mattered and the reason the check ran before the
 deletion rather than after it.
+
+### Open before publication
+
+Three things this repository still owes. They are here rather than in
+correspondence because a checklist that lives in a conversation is precisely
+what the sourcing rule exists to prevent, and because each is checkable by a
+reader of this repository. Scheduling is deliberately not here; only the
+conditions are.
+
+**`U9` is not closed, and the reviewer cannot close it.** Its verdict reads
+`Fixed`, pending the author's re-verification, because the fix at `5eaf1fb` was
+written by the reviewer rather than reviewed by one. Closing it means the author
+re-executing the attacks against that commit. The attack script lived in a
+scratchpad that did not survive the session, which is why the `U9` entry states
+the specification the script is rebuilt from rather than pointing at a file.
+Until that happens the verdict stands as written, and this repository is
+published with the item open — a smaller cost than closing it by asking the
+person who wrote the fix.
+
+**The byline links to an account, which stands in for a body of work.**
+`README.md` names the copyright holder and links to a GitHub profile, because a
+common name on a `LICENSE` line leads nowhere and a copyright line is not the
+place for a URL. When the method these rounds produced is published somewhere
+citable, that link replaces this one.
+
+**One signal is produced and read by no gate.** A bounded sweep for the `U10`
+genus — values a run produces that no gate consumes — traced every field of the
+run's dataclasses against the body of `build_assessment`. Four candidates that
+looked ungated turned out to reach a gate transitively and were cleared by
+following the path: `PositionOutcome.covered` and `RangeResponse.succeeded` both
+become `Verdict.INDETERMINATE` in `classify_position`, which the
+`indeterminate_threshold` gate counts, and `ClassificationTally.conflicts` is
+consumed by `build_findings`, so a conflict surfaces as a finding. What remains:
+**a provider whose `getVersion` call failed is recorded in
+`ProviderCollection.errors` and leaves `version_text` unset, and no gate reads
+either** — the run does not know that provider's node version and does not say
+so as a gate. Range errors in the same list are gated transitively; this one is
+not. It is listed rather than fixed, because adding a second gate was outside
+what was decided. `RequestStats.retries` and `logical_calls` are also ungated and
+are noted as lower severity: retrying is normal operation rather than
+incompleteness. The sweep was time-boxed, so it is a floor on what exists rather
+than a ceiling.
+
+**`solaudittrial` stays retired.** Recorded above with the rename, repeated here
+because it is a standing constraint rather than a finished action. The failure
+it prevents — a repository created under the old name, silently breaking every
+link written before the rename — would arrive long after anybody remembers why
+the rule exists.

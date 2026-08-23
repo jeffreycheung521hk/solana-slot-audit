@@ -63,15 +63,6 @@ from .groundtruth import (
 )
 from .progress import NULL_PROGRESS, ProgressSink, build_event
 from .solana_codes import DENIAL_CODES, denies_block, describe, is_retention_limit
-from .token import (
-    DuplicatePubkeyPolicy,
-    TokenError,
-    TokenReconciliation,
-    TokenScope,
-    ZeroBalancePolicy,
-    parse_account_states,
-    reconcile_mint,
-)
 from .transport import AuditRpcClient, RecordedCall
 from .verdict import ExistenceInference, GroundTruthState, ProviderSlotState, Verdict
 
@@ -792,7 +783,6 @@ class AuditRun:
     tally: ClassificationTally
     findings: tuple[BlockFinding, ...]
     indeterminate: tuple[IndeterminateMatter, ...]
-    token_results: Mapping[str, TokenReconciliation]
     continuity: tuple[ContinuityResult, ...]
     provider_agreements: tuple[ProviderAgreement, ...]
     combined_agreement: CombinedInferenceAgreement
@@ -824,9 +814,6 @@ class AuditRun:
             },
             "findings": [item.to_payload() for item in self.findings],
             "indeterminate_matters": [item.to_payload() for item in self.indeterminate],
-            "token": {
-                name: result.to_payload() for name, result in sorted(self.token_results.items())
-            },
             "continuity": [item.to_payload() for item in self.continuity],
             "negative_controls": [item.to_payload() for item in self.negative_controls],
             "request_stats": [item.to_payload() for item in self.request_stats],
@@ -853,105 +840,6 @@ class AuditRun:
                 ),
             },
         }
-
-
-def _token_scope(resolved: ResolvedEpochAuditConfig) -> TokenScope:
-    token = resolved.config.token
-    return TokenScope(
-        program_id=token.program_id,
-        account_size=token.account_size,
-        mint_offset=token.mint_offset,
-        amount_offset=token.amount_offset,
-        state_offset=token.state_offset,
-        supply_offset=token.supply_offset,
-        included_account_states=parse_account_states(token.included_account_states),
-        zero_balance_policy=ZeroBalancePolicy(token.zero_balance_policy),
-        duplicate_pubkey_policy=DuplicatePubkeyPolicy(token.duplicate_pubkey_policy),
-    )
-
-
-def _context_slot(result: object) -> int | None:
-    if isinstance(result, Mapping):
-        context = result.get("context")
-        if isinstance(context, Mapping):
-            slot = context.get("slot")
-            if isinstance(slot, int) and not isinstance(slot, bool):
-                return slot
-    return None
-
-
-async def _audit_token(
-    client: AuditRpcClient,
-    *,
-    resolved: ResolvedEpochAuditConfig,
-    scope: TokenScope,
-) -> TokenReconciliation:
-    token = resolved.config.token
-    pinned = resolved.config.scope.pinned_slot
-    accounts_call = await client.get_program_accounts(
-        scope.program_id,
-        mint=token.mint,
-        account_size=scope.account_size,
-        mint_offset=scope.mint_offset,
-        min_context_slot=pinned,
-    )
-    mint_call = await client.get_account_info(token.mint, min_context_slot=pinned)
-
-    reasons: list[str] = []
-    if accounts_call.failed:
-        reasons.append(f"getProgramAccounts failed: {accounts_call.error_message}")
-    if mint_call.failed:
-        reasons.append(f"getAccountInfo failed: {mint_call.error_message}")
-
-    context_slot = _context_slot(accounts_call.result)
-    value = (
-        accounts_call.result.get("value")
-        if isinstance(accounts_call.result, Mapping)
-        else accounts_call.result
-    )
-    mint_value = (
-        mint_call.result.get("value")
-        if isinstance(mint_call.result, Mapping)
-        else mint_call.result
-    )
-    mint_context = _context_slot(mint_call.result)
-    if mint_context is not None and mint_context != pinned:
-        reasons.append(
-            f"mint account context slot {mint_context} is not the pinned slot {pinned}"
-        )
-
-    try:
-        return reconcile_mint(
-            mint=token.mint,
-            pinned_slot=pinned,
-            scope=scope,
-            program_accounts=value if value is not None else [],
-            mint_account=mint_value,
-            context_slot=context_slot,
-            evidence=(
-                accounts_call.raw_ref,
-                accounts_call.request_ref,
-                mint_call.raw_ref,
-                mint_call.request_ref,
-            ),
-            indeterminate_reasons=reasons,
-        )
-    except TokenError as exc:
-        reasons.append(str(exc))
-        return TokenReconciliation(
-            mint=token.mint,
-            pinned_slot=pinned,
-            context_slot=context_slot,
-            scope=scope,
-            returned_accounts=0,
-            included_accounts=0,
-            excluded_accounts=0,
-            duplicate_pubkeys=(),
-            enumerated_total=0,
-            mint_supply=None,
-            evidence=(accounts_call.raw_ref, mint_call.raw_ref),
-            indeterminate_reasons=tuple(reasons),
-        )
 
 
 def _hash_link_population(
@@ -1138,8 +1026,6 @@ async def run_epoch_audit(
 
     clients = {provider.name: client_factory(provider) for provider in resolved.providers}
     collections: list[ProviderCollection] = []
-    token_results: dict[str, TokenReconciliation] = {}
-    token_scope = _token_scope(resolved)
     provider_headers: dict[str, dict[int, BlockHeader]] = {}
     indeterminate: list[IndeterminateMatter] = []
 
@@ -1315,11 +1201,6 @@ async def run_epoch_audit(
             evidence=evidence,
         )
         indeterminate.extend(more_indeterminate)
-
-        for provider in resolved.providers:
-            token_results[provider.name] = await _audit_token(
-                clients[provider.name], resolved=resolved, scope=token_scope
-            )
     finally:
         request_stats = tuple(
             RequestStats(
@@ -1366,9 +1247,6 @@ async def run_epoch_audit(
             "findings": [item.to_payload() for item in findings],
             "indeterminate_matters": [item.to_payload() for item in indeterminate],
             "continuity": [item.to_payload() for item in continuity],
-            "token": {
-                name: result.to_payload() for name, result in sorted(token_results.items())
-            },
         },
     )
 
@@ -1384,7 +1262,7 @@ async def run_epoch_audit(
         tally=tally,
         findings=findings,
         continuity=continuity,
-        token_results=token_results,
+        request_stats=request_stats,
         collections=collections,
         controls=controls,
         provider_agreements=provider_agreements,
@@ -1422,7 +1300,6 @@ async def run_epoch_audit(
         tally=tally,
         findings=findings,
         indeterminate=tuple(indeterminate),
-        token_results=token_results,
         continuity=continuity,
         provider_agreements=provider_agreements,
         combined_agreement=combined_agreement,
@@ -1732,7 +1609,7 @@ def build_assessment(
     tally: ClassificationTally,
     findings: Sequence[BlockFinding],
     continuity: Sequence[ContinuityResult],
-    token_results: Mapping[str, TokenReconciliation],
+    request_stats: Sequence[RequestStats],
     collections: Sequence[ProviderCollection],
     controls: Sequence[NegativeControlResult],
     provider_agreements: Sequence[ProviderAgreement],
@@ -1752,11 +1629,6 @@ def build_assessment(
             "negative_control_provider_hole",
             "removed_known_block",
             "Removing a known block yields PROVIDER_HOLE, not PROTOCOL_SKIPPED",
-        ),
-        (
-            "negative_control_token_truncation",
-            "truncated_token_enumeration",
-            "A truncated token enumeration under-reports supply by exactly the dropped balance",
         ),
         (
             "negative_control_previous_blockhash",
@@ -1938,32 +1810,32 @@ def build_assessment(
         )
     )
 
-    pinned = resolved.config.scope.pinned_slot
-    context_details: list[str] = []
-    exact_ok = bool(token_results) and len(token_results) == len(collections)
-    for name, result in sorted(token_results.items()):
-        context_details.append(f"{name} context slot {result.context_slot}")
-        if not result.exact_context:
-            exact_ok = False
+    starved = [
+        f"{item.provider} ({item.attempts}/{item.budget_limit})"
+        for item in request_stats
+        if item.budget_exhausted
+    ]
     gates.append(
         build_gate(
-            "exact_pinned_slot_support",
-            f"Both providers served the exact pinned slot {pinned}",
-            passed=exact_ok,
+            "request_budget_respected",
+            "No provider's configured request budget was exhausted",
+            passed=not starved,
             detail=(
-                "; ".join(context_details) or "no provider returned a response context slot"
+                f"{len(starved)} provider(s) exhausted the configured budget"
+                if starved
+                else "every provider completed its collection inside the budget"
             ),
             metrics={
-                "pinned_slot": str(pinned),
-                "exact_context_policy": resolved.config.scope.exact_context_policy,
-                **{
-                    f"{name}.context_slot": str(result.context_slot)
-                    for name, result in sorted(token_results.items())
-                },
+                "exhausted": ", ".join(starved) or "none",
+                "attempts": ", ".join(
+                    f"{item.provider}={item.attempts}" for item in request_stats
+                )
+                or "none",
+                "budget_limit": ", ".join(
+                    f"{item.provider}={item.budget_limit}" for item in request_stats
+                )
+                or "none",
             },
-            evidence=tuple(
-                ref for result in token_results.values() for ref in result.evidence[:1]
-            ),
         )
     )
 
@@ -2089,20 +1961,6 @@ def build_assessment(
             f"scheduled positions ({format_percent(finding_rate)}) exceeds the "
             f"materiality threshold {materiality}"
         )
-    token_rates: dict[str, str] = {}
-    for name, result in sorted(token_results.items()):
-        difference = result.signed_difference
-        if difference is None or not result.mint_supply:
-            token_rates[f"{name}.token_discrepancy_rate"] = "n/a"
-            continue
-        rate = exact_rate(abs(difference), result.mint_supply)
-        token_rates[f"{name}.token_discrepancy_rate"] = format_rate(rate)
-        if not within_threshold(rate, materiality):
-            material_reasons.append(
-                f"{name} token discrepancy of {difference} base units "
-                f"({format_percent(rate)} of supply) exceeds the materiality "
-                f"threshold {materiality}"
-            )
     gates.append(
         build_gate(
             "materiality_assessment",
@@ -2119,7 +1977,6 @@ def build_assessment(
                 "finding_count": str(len(findings)),
                 "finding_rate": format_rate(finding_rate),
                 "material": str(bool(material_reasons)),
-                **token_rates,
             },
         )
     )
@@ -2156,27 +2013,6 @@ def build_assessment(
                     )
                     for result in continuity
                 },
-            },
-        )
-    )
-
-    token_ok = bool(token_results) and all(
-        result.reconciled for result in token_results.values()
-    )
-    gates.append(
-        build_gate(
-            "token_supply_reconciliation",
-            "Enumerated token accounts reconcile with the mint supply",
-            passed=token_ok,
-            detail="; ".join(
-                f"{name}: signed difference {result.signed_difference} base units"
-                for name, result in sorted(token_results.items())
-            )
-            or "no token reconciliation was produced",
-            mandatory=False,
-            metrics={
-                f"{name}.signed_difference_base_units": str(result.signed_difference)
-                for name, result in sorted(token_results.items())
             },
         )
     )

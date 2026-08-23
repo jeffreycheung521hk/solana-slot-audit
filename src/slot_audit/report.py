@@ -67,7 +67,6 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
     population = scope.get("population", {})
     scope_block = scope.get("scope", {})
     thresholds = scope.get("thresholds", {})
-    token = scope.get("token", {})
     continuity = scope.get("continuity", {})
     ground_truth = scope.get("ground_truth", {})
     collection = scope.get("collection", {})
@@ -80,8 +79,6 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
         f"({scope_block.get('scheduled_slot_positions')} scheduled positions)"
     )
     add(f"- Commitment: `{scope_block.get('commitment')}`")
-    add(f"- Pinned slot: {scope_block.get('pinned_slot')}")
-    add(f"- Exact-context policy: `{scope_block.get('exact_context_policy')}`")
     add(f"- Indeterminate threshold: `{thresholds.get('indeterminate_threshold')}`")
     add(f"- Denominator policy: `{thresholds.get('denominator_policy')}`")
     add(
@@ -89,16 +86,6 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
         "(applied by the `materiality_assessment` gate)"
     )
     add(f"- Minimum provider agreement: `{thresholds.get('minimum_provider_agreement')}`")
-    add(f"- Token mint: `{token.get('mint')}`")
-    add(f"- Token program id: `{token.get('program_id')}`")
-    add(f"- Token account size: {token.get('account_size')} bytes")
-    add(
-        f"- Offsets: mint={token.get('mint_offset')}, amount={token.get('amount_offset')}, "
-        f"state={token.get('state_offset')}, supply={token.get('supply_offset')}"
-    )
-    add(f"- Included account states: {', '.join(token.get('included_account_states', []))}")
-    add(f"- Zero-balance inclusion policy: `{token.get('zero_balance_policy')}`")
-    add(f"- Duplicate-pubkey policy: `{token.get('duplicate_pubkey_policy')}`")
     add(
         "- Hash-link validation population: "
         f"`{continuity.get('hash_link_validation_population')}`"
@@ -295,21 +282,6 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
             )
         add("")
 
-    add("## Token reconciliation")
-    add("")
-    add(
-        "| Provider | Context slot | Accounts included | Enumerated total | Mint supply | "
-        "Signed difference |"
-    )
-    add("| --- | --- | --- | --- | --- | --- |")
-    for name, result in sorted(run.token_results.items()):
-        add(
-            f"| `{name}` | {result.context_slot} | {result.included_accounts} | "
-            f"{result.enumerated_total} | {result.mint_supply} | "
-            f"{result.signed_difference} |"
-        )
-    add("")
-
     add("## Request cost and limits")
     add("")
     add("| Provider | Logical calls | Attempts | Retries | Budget | Budget exhausted |")
@@ -352,9 +324,9 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
             add(f"- … and {len(run.indeterminate) - 200} further indeterminate matters")
     add("")
     add(
-        "This audit measures block presence, hash-link continuity for the declared "
-        "population, and one mint's token-account reconciliation at one pinned slot. "
-        "It does not establish transaction-level completeness, fork or reorg semantics, "
+        "This audit measures block presence and hash-link continuity for the "
+        "declared population. It does not measure account state at any slot, and it "
+        "does not establish transaction-level completeness, fork or reorg semantics, "
         "economic harm, or the behaviour of any provider outside the two audited "
         "endpoints."
     )

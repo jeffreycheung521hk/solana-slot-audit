@@ -20,7 +20,6 @@ from slot_audit.negative_controls import (
     SimulatedProviderLedger,
     build_control_config,
     build_simulated_epoch,
-    control_token_scope,
     resolve_control_config,
 )
 from slot_audit.transport import AuditRpcClient, ScriptedTransport
@@ -88,11 +87,10 @@ async def run_audit(
     )
     if resolved_sink is not None:
         resolved_sink.append(resolved)
-    scope = control_token_scope()
     wrappers = dict(handler_wrappers or {})
     ledgers = {
         provider.name: SimulatedProviderLedger(
-            epoch, scope=scope, defects=(defects or {}).get(provider.name, LedgerDefects())
+            epoch, defects=(defects or {}).get(provider.name, LedgerDefects())
         )
         for provider in resolved.providers
     }
@@ -262,24 +260,6 @@ def get_block_answers(slot: int, answer: Any) -> HandlerWrapper:
     return wrapper
 
 
-def inexact_context(slot: int) -> HandlerWrapper:
-    """Answer token queries at a different context slot than the pinned one."""
-
-    def wrapper(handler: Handler) -> Handler:
-        def wrapped(url: str, method: str, params: list[Any]) -> Any:
-            result = handler(url, method, params)
-            if method in {"getProgramAccounts", "getAccountInfo"} and isinstance(
-                result, dict
-            ):
-                result = dict(result)
-                result["context"] = {**result.get("context", {}), "slot": slot}
-            return result
-
-        return wrapped
-
-    return wrapper
-
-
 __all__ = [
     "Handler",
     "HandlerWrapper",
@@ -289,7 +269,6 @@ __all__ = [
     "SimulatedInterruption",
     "get_block_answers",
     "interrupt_after",
-    "inexact_context",
     "realistic_noise",
     "run_audit",
     "with_thresholds",
