@@ -70,36 +70,33 @@ class ResumeRunTestCase(unittest.IsolatedAsyncioTestCase):
 
         directory = self.tmp_path / name
         epoch = build_simulated_epoch()
-        events = []
         for attempt in range(rounds):
             store = (
                 EvidenceStore(directory / "evidence")
                 if attempt == 0
                 else None
             )
-            event = None
+            events = ()
             if store is None:
-                store, event = resume_for_run(directory / "evidence", now=lambda: FIXED)
-                events.append(event)
+                store, events = resume_for_run(directory / "evidence", now=lambda: FIXED)
             with self.assertRaises(SimulatedInterruption):
                 await run_audit(
                     directory=directory,
                     epoch=epoch,
                     shard_slots=4,
                     evidence=store,
-                    resume_event=event,
+                    resume_events=events,
                     interrupt=interrupt_after(after * (attempt + 1)),
                 )
-        store, event = resume_for_run(directory / "evidence", now=lambda: FIXED)
-        events.append(event)
+        store, chain = resume_for_run(directory / "evidence", now=lambda: FIXED)
         run = await run_audit(
             directory=directory,
             epoch=epoch,
             shard_slots=4,
             evidence=store,
-            resume_event=event,
+            resume_events=chain,
         )
-        return run, events
+        return run, chain
 
 
 class TheResumedRunConcludesTheSameThingTests(ResumeRunTestCase):
@@ -157,6 +154,30 @@ class TheResumedRunConcludesTheSameThingTests(ResumeRunTestCase):
         self.assertEqual(conclusion_of(twice), conclusion_of(whole))
         self.assertEqual(conclusion_of(twice), conclusion_of(once))
 
+        # The property that matters lives in the sealed record, not in this
+        # test's local list: a run interrupted twice must *say* so, with both
+        # reopenings' own discard counts, oldest first. The first version of
+        # this test held the chain in a variable while the sealed record
+        # admitted to one resume -- the reviewer's double-crash attack caught
+        # it, because provenance seals only at finalize and the first event
+        # died with the second crash. See U9.
+        sealed_twice = json.loads(
+            (twice.evidence_root / "provenance.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(sealed_twice["resume_count"], 2)
+        self.assertEqual(
+            [item["at"] for item in sealed_twice["resume_events"]],
+            [event.at for event in second_events],
+        )
+        self.assertEqual(
+            sealed_twice["resume_events"],
+            [event.to_payload() for event in second_events],
+        )
+        sealed_once = json.loads(
+            (once.evidence_root / "provenance.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(sealed_once["resume_count"], 1)
+
 
 class TheResumeIsInTheEvidenceTests(ResumeRunTestCase):
     async def test_the_sealed_run_says_it_was_resumed_and_how_often(self) -> None:
@@ -182,6 +203,30 @@ class TheResumeIsInTheEvidenceTests(ResumeRunTestCase):
         )
         self.assertEqual(sealed["resume_count"], 0)
         self.assertEqual(sealed["resume_events"], [])
+
+    async def test_the_journal_and_the_sealed_chain_are_the_same_record(self) -> None:
+        """Each reopening journals its event into the store as it happens.
+
+        The journal is what lets the chain survive the crash *between* resumes;
+        provenance is the run's own sealed summary of it. They must agree --
+        two records of the same history that disagree would be worse than
+        either alone -- and both are inside the manifest's closed world.
+        """
+
+        resumed, events = await self.interrupted_then_resumed(
+            "journalled", after=4, rounds=2
+        )
+
+        journal_dir = resumed.evidence_root / "artifacts" / "resume-events"
+        journalled = [
+            json.loads(path.read_text(encoding="utf-8"))
+            for path in sorted(journal_dir.glob("*.json"))
+        ]
+        sealed = json.loads(
+            (resumed.evidence_root / "provenance.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(journalled, sealed["resume_events"])
+        self.assertEqual(len(journalled), 2)
 
     async def test_the_resumed_evidence_tree_verifies_whole(self) -> None:
         resumed, _events = await self.interrupted_then_resumed("verify", after=6)
@@ -213,8 +258,9 @@ class TheInterruptionLandsSomewhereUglyTests(ResumeRunTestCase):
     async def test_interrupting_inside_a_shard_discards_the_work_it_held(self) -> None:
         directory, _epoch = await self._crash_at("midshard", 7)
 
-        _store, event = resume_for_run(directory / "evidence", now=lambda: FIXED)
+        _store, events = resume_for_run(directory / "evidence", now=lambda: FIXED)
 
+        event = events[-1]
         self.assertTrue(event.discarded_shards, "nothing was in flight to discard")
         self.assertGreater(
             event.discarded_files, 0, "the discarded segment held no evidence"
@@ -233,15 +279,16 @@ class TheInterruptionLandsSomewhereUglyTests(ResumeRunTestCase):
 
         directory, epoch = await self._crash_at("boundary", 6)
 
-        store, event = resume_for_run(directory / "evidence", now=lambda: FIXED)
+        store, events = resume_for_run(directory / "evidence", now=lambda: FIXED)
 
+        event = events[-1]
         self.assertTrue(event.discarded_shards, "the empty segment was not named")
         self.assertEqual(event.discarded_files, 0)
         self.assertEqual(len(event.verified_shards), 2)
         # And it resumes from there to the same conclusion.
         run = await run_audit(
             directory=directory, epoch=epoch, shard_slots=4,
-            evidence=store, resume_event=event,
+            evidence=store, resume_events=events,
         )
         whole = await self.uninterrupted("boundary-whole")
         self.assertEqual(conclusion_of(run), conclusion_of(whole))
@@ -261,10 +308,10 @@ class TheInterruptionLandsSomewhereUglyTests(ResumeRunTestCase):
                 interrupt=interrupt_after(0),
             )
 
-        store, event = resume_for_run(directory / "evidence", now=lambda: FIXED)
+        store, events = resume_for_run(directory / "evidence", now=lambda: FIXED)
         run = await run_audit(
             directory=directory, epoch=epoch, shard_slots=4,
-            evidence=store, resume_event=event,
+            evidence=store, resume_events=events,
         )
         whole = await self.uninterrupted("first-whole")
 
@@ -311,10 +358,10 @@ class TheInterruptionLandsSomewhereUglyTests(ResumeRunTestCase):
                 handler_wrappers=broken, evidence=store,
                 interrupt=interrupt_after(7),
             )
-        store, event = resume_for_run(directory / "evidence", now=lambda: FIXED)
+        store, events = resume_for_run(directory / "evidence", now=lambda: FIXED)
         resumed = await run_audit(
             directory=directory, epoch=epoch, shard_slots=4,
-            handler_wrappers=broken, evidence=store, resume_event=event,
+            handler_wrappers=broken, evidence=store, resume_events=events,
         )
 
         recovered = [
@@ -343,12 +390,12 @@ class TheInterruptionLandsSomewhereUglyTests(ResumeRunTestCase):
         payload["collection"]["getblocks_chunk_size"] = 1
         scope.write_text(json.dumps(payload), encoding="utf-8")
 
-        store, event = resume_for_run(directory / "evidence", now=lambda: FIXED)
+        store, events = resume_for_run(directory / "evidence", now=lambda: FIXED)
 
         with self.assertRaises(Exception) as caught:
             await run_audit(
                 directory=directory, epoch=epoch, shard_slots=4,
-                evidence=store, resume_event=event,
+                evidence=store, resume_events=events,
             )
         self.assertIn("not a continuation", str(caught.exception))
 

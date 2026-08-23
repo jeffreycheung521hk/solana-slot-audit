@@ -1382,9 +1382,33 @@ def resume_evidence_store(root: str | Path) -> tuple[EvidenceStore, ResumeInspec
     return store, inspection
 
 
+#: Where each reopening writes its event, the moment it happens. Provenance is
+#: sealed only at finalize, so a second crash would otherwise take the first
+#: resume's record with it -- which is exactly what happened; see U9.
+_RESUME_JOURNAL_DIR = "resume-events"
+
+
+def _adopted_resume_events(store: EvidenceStore) -> tuple[ResumeEvent, ...]:
+    """The events earlier reopenings journalled into this store, oldest first.
+
+    Read back from the adopted root-level artifacts. Like everything at the
+    root, nothing attests them until the run finalizes -- the journal shares
+    the store's disclosed limit, it does not escape it.
+    """
+
+    journal = store.root / _ARTIFACT_DIR / _RESUME_JOURNAL_DIR
+    if not journal.is_dir():
+        return ()
+    events = []
+    for path in sorted(journal.glob("*.json")):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        events.append((path.name, ResumeEvent.from_payload(payload)))
+    return tuple(event for _name, event in events)
+
+
 def resume_for_run(
     root: str | Path, *, now: Callable[[], str] = utc_now
-) -> tuple[EvidenceStore, ResumeEvent]:
+) -> tuple[EvidenceStore, tuple[ResumeEvent, ...]]:
     """Reopen an interrupted store and settle it, ready for a run to continue.
 
     Reopening reports; this decides. A shard that was opened and never sealed is
@@ -1393,13 +1417,21 @@ def resume_for_run(
     that sealed is kept, having been re-verified against its own manifest on the
     way in.
 
-    The event is the caller's to put into provenance. It is returned rather than
-    applied because the store does not own the run's provenance, and a resume
-    that silently rewrote it would be doing the untraceable thing this whole
-    path exists to avoid.
+    Returns the **whole chain** of resume events, oldest first, this one last.
+    Provenance is sealed only at finalize, so an event that lived nowhere else
+    would die with the process on a second crash -- and the sealed record of a
+    twice-interrupted run would then admit to one resume, understating its own
+    history and losing the first reopening's discard counts. So each event is
+    journalled into the store as a root-level artifact *here, at the moment it
+    happens*, and earlier reopenings' journalled events are read back and
+    carried forward. The chain is the caller's to put into provenance, oldest
+    first: it is returned rather than applied because the store does not own the
+    run's provenance, and a resume that silently rewrote it would be doing the
+    untraceable thing this whole path exists to avoid.
     """
 
     store, inspection = resume_evidence_store(root)
+    prior = _adopted_resume_events(store)
     discarded: list[str] = []
     files = 0
     for shard_id in inspection.unsealed_shard_ids:
@@ -1408,7 +1440,10 @@ def resume_for_run(
     event = inspection.to_event(
         at=now(), discarded_shards=discarded, discarded_files=files
     )
-    return store, event
+    store.record_json_artifact(
+        f"{_RESUME_JOURNAL_DIR}/{len(prior) + 1:04d}.json", event.to_payload()
+    )
+    return store, (*prior, event)
 
 
 def _sequence_of(relative_path: str) -> int:

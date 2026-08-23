@@ -26,8 +26,8 @@ separately because their subject is different: they reviewed *upgrades* to a
 verified instrument rather than the instrument itself. `W1` sharded the evidence
 format, `W2` added the live preflight, `W3` added progress reporting, one round
 repaired the test suite's dependence on a developer's `.env`, and `W4`'s first
-commit made an interrupted evidence store reopenable. Eight claims did not survive
-them — `U1`–`U8` in [section 1](#1-claims-that-did-not-hold) — and each was
+commit made an interrupted evidence store reopenable. Nine claims did not survive
+them — `U1`–`U9` in [section 1](#1-claims-that-did-not-hold) — and each was
 fixed on its branch before merge, except `U1`, which was found in `W1` and
 discharged in `W4`. `W4` itself is not finished: only its first commit is
 merged. The paragraph above is left as it was written, describing rounds one to
@@ -926,6 +926,59 @@ directory is therefore not available and would be the wrong thing to assert.
 
 **Verdict.** `Fixed`.
 
+### U9 — A twice-interrupted run's sealed record admitted to one resume
+
+**Claim.** A run interrupted twice carries two resume events and a run performed
+in one go carries none — stated as the design of `ToolProvenance.resumed` when
+the store-level semantics shipped, and repeated in `U7`.
+
+**Attacked.** `executed` — the reviewer crashed a run, resumed it, crashed the
+resumed run, resumed again, finished, and read the sealed `provenance.json`. It
+said `resume_count: 1`.
+
+**Failure.** The first reopening's event lived only in process memory: provenance
+is sealed at finalize and nowhere before, so the second crash took the first
+resume's record — including its discarded-shard and discarded-file counts — with
+it. The chain type supported two events; the wiring could never deliver more
+than the last one, because `run_epoch_audit` took a single event and rebuilt
+provenance from scratch on every attempt. The double-interruption test asserted
+conclusion equality and the length of a *test-side list* of events, never the
+sealed count — the truth lived in a local variable while the sealed record
+disagreed, the same shape as the two blind spots `U4`'s round recorded: a
+comparison that cannot see what both runs carry, and an assertion aimed at
+something other than the artifact.
+
+**Fixed.** Each reopening journals its event into the store as a root-level
+artifact — `artifacts/resume-events/0001.json` onward — *at the moment it
+happens*, so the record survives the crash between resumes the same way sealed
+shards do. `resume_for_run` reads the journalled events of earlier reopenings
+back, and returns the whole chain, oldest first; `run_epoch_audit` takes the
+chain and applies every event to provenance in order. The journal shares the
+root level's disclosed limit — nothing attests it until finalize — and both
+records are inside the manifest's closed world, with a test asserting they are
+byte-for-byte the same history. The double-interruption test now asserts the
+sealed count and the sealed events, not the local list.
+
+This fix was authored by the **reviewer**, at the user's direction, after its
+own attack found the defect — a role inversion recorded here rather than
+smoothed over. The commit is therefore unreviewed by the standard this
+repository holds until the author has re-executed the reviewer's attack and its
+own against it: the sealed `resume_count` after a double crash must read `2`,
+with both events' own discard counts, oldest first, and the conclusions must
+still equal the uninterrupted run's.
+
+**Residual.** A journal entry is a root-level artifact, so between crashes it is
+as unattested as everything else at the root: a hand that edits
+`resume-events/0001.json` before the next reopening forges history undetectably,
+exactly as it could forge any adopted root entry. Signing is what would raise
+that, and signing remains deferred until after a live run. The journal also
+counts toward the next reopening's `trusted_root_entries`, which is correct and
+slightly circular — the record of trusting is itself trusted — and stated here
+rather than hidden.
+
+**Verdict.** `Fixed`, pending the author's re-verification of the reviewer's
+commit.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -1366,7 +1419,7 @@ table. Test counts are the whole suite at the merge commit.
 | — live preflight run | — | — | — | 08-23 | `U6` measured against both endpoints | — |
 | pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | `1fd11fc` | 08-23 | `U6` | 418 |
 | W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | `83079ff` | 08-23 | `U7` | 434 |
-| W4 resume wired in | `w4c3-wire-resume` | — | — | 08-23 | `U8` | 445 |
+| W4 resume wired in | `w4c3-wire-resume` | — | — | 08-23 | `U8`, `U9` | 446 |
 
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row

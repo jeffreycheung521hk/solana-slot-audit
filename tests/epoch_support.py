@@ -70,7 +70,7 @@ async def run_audit(
     resolved_sink: list | None = None,
     progress: object | None = None,
     now: object | None = None,
-    resume_event: object | None = None,
+    resume_events: object | None = None,
     evidence: object | None = None,
     interrupt: object | None = None,
 ) -> AuditRun:
@@ -137,7 +137,7 @@ async def run_audit(
         **({} if shard_slots is None else {"shard_slots": shard_slots}),
         **({} if progress is None else {"progress": progress}),
         **({} if now is None else {"now": now}),
-        **({} if resume_event is None else {"resume_event": resume_event}),
+        **({} if resume_events is None else {"resume_events": resume_events}),
     )
 
 

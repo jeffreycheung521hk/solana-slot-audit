@@ -1053,16 +1053,19 @@ async def run_epoch_audit(
     shard_slots: int = DEFAULT_EVIDENCE_SHARD_SLOTS,
     now: Callable[[], str] = utc_now,
     progress: ProgressSink = NULL_PROGRESS,
-    resume_event: ResumeEvent | None = None,
+    resume_events: Sequence[ResumeEvent] = (),
 ) -> AuditRun:
     """Run one complete single-epoch audit and self-assess it.
 
-    ``resume_event`` continues an interrupted run. Pass the event
+    ``resume_events`` continues an interrupted run. Pass the chain
     :func:`slot_audit.evidence.resume_for_run` returned alongside the store it
     reopened, and the audit will decode the segments that already sealed instead
-    of re-asking for them, while re-performing everything else. The event goes
-    into provenance, so a resumed run is distinguishable from an uninterrupted
-    one in its own sealed record.
+    of re-asking for them, while re-performing everything else. The whole chain
+    goes into provenance, oldest first, so a resumed run is distinguishable from
+    an uninterrupted one in its own sealed record -- and a twice-interrupted run
+    carries two events rather than admitting only to the second. The chain
+    survives the crashes between runs because each reopening journals its event
+    into the store the moment it happens; see :func:`resume_for_run` and U9.
 
     **What is re-performed and what is adopted, because the line matters.**
     Deterministic artifacts -- the scope echo, the frozen inference, the derived
@@ -1099,7 +1102,7 @@ async def run_epoch_audit(
     provenance = build_provenance(
         resolved_config_sha256=resolved.config_sha256(), started_at=started_at
     )
-    if resume_event is not None:
+    for resume_event in resume_events:
         provenance = provenance.resumed(resume_event)
     evidence.set_provenance(provenance)
     evidence.record_json_artifact("scope.json", scope_payload)
