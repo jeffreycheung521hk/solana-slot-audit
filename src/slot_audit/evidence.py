@@ -41,6 +41,7 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import sys
 import tempfile
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -446,6 +447,54 @@ class ManifestVerification:
 
 
 @dataclass(frozen=True, slots=True)
+class ResumeEvent:
+    """One reopening of an interrupted store, and every decision it made.
+
+    Nothing on this instrument happens without a trace. A run that continued
+    over work it did not perform, or that deleted a partial shard to get past
+    it, has to say so where the claim is sealed -- not in a terminal an operator
+    has since closed.
+
+    ``trusted_root_entries`` is the honest name for the disposition chosen for
+    root-level material. No manifest covers it until a run finalizes, so nothing
+    corroborates it and re-performing it would produce something with exactly
+    the same standing. It is adopted, and the count is recorded so that a reader
+    knows how much of the finished run rests on bytes the run itself did not
+    write. What would actually raise this is signing, and signing is out of
+    scope until after a live run.
+    """
+
+    at: str
+    verified_shards: tuple[str, ...]
+    trusted_root_entries: int
+    discarded_shards: tuple[str, ...]
+    discarded_files: int
+    next_sequence: int
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "at": self.at,
+            "verified_shard_count": len(self.verified_shards),
+            "verified_shards": list(self.verified_shards),
+            "trusted_root_entries": self.trusted_root_entries,
+            "discarded_shards": list(self.discarded_shards),
+            "discarded_files": self.discarded_files,
+            "next_sequence": self.next_sequence,
+        }
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, object]) -> ResumeEvent:
+        return cls(
+            at=str(payload.get("at") or ""),
+            verified_shards=tuple(str(x) for x in payload.get("verified_shards") or []),
+            trusted_root_entries=int(payload.get("trusted_root_entries") or 0),
+            discarded_shards=tuple(str(x) for x in payload.get("discarded_shards") or []),
+            discarded_files=int(payload.get("discarded_files") or 0),
+            next_sequence=int(payload.get("next_sequence") or 0),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ToolProvenance:
     """Everything needed to identify the instrument that produced a run."""
 
@@ -456,6 +505,10 @@ class ToolProvenance:
     resolved_config_sha256: str
     run_started_at: str
     run_completed_at: str | None = None
+    #: Every reopening this run made, oldest first. Empty for a run that was
+    #: performed in one go, which is what makes a resumed run visibly different
+    #: from an uninterrupted one in its own sealed record.
+    resume_events: tuple[ResumeEvent, ...] = ()
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -466,18 +519,18 @@ class ToolProvenance:
             "resolved_config_sha256": self.resolved_config_sha256,
             "run_started_at": self.run_started_at,
             "run_completed_at": self.run_completed_at,
+            "resume_count": len(self.resume_events),
+            "resume_events": [event.to_payload() for event in self.resume_events],
         }
 
     def completed(self, timestamp: str) -> ToolProvenance:
-        return ToolProvenance(
-            package_version=self.package_version,
-            source_tree_sha256=self.source_tree_sha256,
-            python_version=self.python_version,
-            platform=self.platform,
-            resolved_config_sha256=self.resolved_config_sha256,
-            run_started_at=self.run_started_at,
-            run_completed_at=timestamp,
-        )
+        return replace(self, run_completed_at=timestamp)
+
+    def resumed(self, event: ResumeEvent) -> ToolProvenance:
+        """Append a reopening. Appended, never replaced: a run interrupted
+        twice has two of them, and collapsing them would hide the second."""
+
+        return replace(self, resume_events=(*self.resume_events, event))
 
     @property
     def is_complete(self) -> bool:
@@ -571,6 +624,11 @@ class EvidenceStore:
         self._shard_slot_range: dict[str, tuple[int, int] | None] = {}
         self._shard_opened_at: dict[str, str] = {}
         self._sealed_shards: dict[str, ShardRef] = {}
+        #: Only a store rebuilt from disk tolerates a re-performed write of
+        #: identical bytes. A fresh run recording the same path twice is a bug
+        #: and stays loudly refused, which is the guarantee this flag exists to
+        #: keep rather than to weaken.
+        self._resumed = False
 
     @property
     def call_count(self) -> int:
@@ -728,6 +786,50 @@ class EvidenceStore:
         yield self
         self.seal_shard()
 
+    def discard_unsealed_shard(self, shard_id: str) -> int:
+        """Delete a shard that was opened and never sealed, and say how much.
+
+        The only disposition available before this existed was deleting the
+        directory by hand and reopening, which left no trace anywhere -- the
+        finished run would carry no sign that a partial segment had been thrown
+        away. There are no untraceable operations on this instrument, so the
+        deletion is performed here and the caller records it in the resume event
+        that reaches provenance.
+
+        Refuses a sealed shard and refuses the open one. Returns the number of
+        files removed, which is what the record needs in order to say how much
+        collected work was discarded rather than merely that some was.
+        """
+
+        if shard_id in self._sealed_shards:
+            raise EvidenceError(
+                f"shard {shard_id!r} is sealed and verified; a sealed shard is "
+                "never discarded"
+            )
+        if shard_id == self._open_shard:
+            raise EvidenceError(
+                f"shard {shard_id!r} is open in this process; seal it or let it "
+                "fail, but do not discard it underneath itself"
+            )
+        if shard_id not in self._shard_order:
+            raise EvidenceError(f"shard {shard_id!r} is not known to this store")
+
+        directory = self.root / SHARDS_DIR / shard_id
+        removed = 0
+        if directory.is_dir():
+            for path in sorted(directory.rglob("*")):
+                if path.is_file():
+                    path.unlink()
+                    removed += 1
+            shutil.rmtree(directory, ignore_errors=True)
+        self._shard_order.remove(shard_id)
+        self._shard_local.pop(shard_id, None)
+        self._shard_slot_range.pop(shard_id, None)
+        self._shard_opened_at.pop(shard_id, None)
+        for path in [key for key in self._entries if key.startswith(f"{SHARDS_DIR}/{shard_id}/")]:
+            del self._entries[path]
+        return removed
+
     def set_provenance(self, provenance: ToolProvenance) -> None:
         self._provenance = provenance
 
@@ -748,6 +850,42 @@ class EvidenceStore:
             raise EvidenceError(f"evidence path {relative_path!r} is already recorded")
         return relative_path, shard
 
+    def already_holds(self, local_path: str, data: bytes) -> bool:
+        """Whether this exact path already holds exactly these bytes.
+
+        Resuming re-performs the cheap root-level work -- the scope echo, the
+        frozen inference, the derived ground truth -- rather than taking the
+        adopted copy on faith. Where the re-performance is deterministic this
+        turns "trusted" into "trusted, and checked by re-doing it", which costs
+        nothing and is strictly more than the disclosure alone.
+
+        This applies **only to a store reopened by**
+        :func:`resume_evidence_store`. A fresh run that records the same path
+        twice is a bug, and stays loudly refused: weakening that for every store
+        in order to serve resume would trade a real safety property for a
+        convenience, and the convenience is only needed in one place.
+
+        Identical bytes make the write a no-op. **Different** bytes at a path
+        the store already holds are not smoothed over: the caller is told, and
+        :meth:`record_artifact` refuses, because a re-performance that disagrees
+        with what is on disk is the most interesting thing this store could
+        possibly find.
+        """
+
+        if not self._resumed:
+            return False
+        existing = self._entries.get(local_path)
+        if existing is None:
+            return False
+        if existing.sha256 == sha256_hex(data) and existing.byte_length == len(data):
+            return True
+        raise EvidenceError(
+            f"re-performing {local_path!r} produced different bytes than the "
+            f"copy this store adopted on resume ({len(data)} bytes against "
+            f"{existing.byte_length}); the run is not a continuation of the one "
+            "that wrote them"
+        )
+
     def _register(
         self, relative_path: str, local_path: str, shard: str | None, ref: EvidenceRef
     ) -> EvidenceRef:
@@ -767,7 +905,14 @@ class EvidenceStore:
 
         if not isinstance(data, (bytes, bytearray)):
             raise EvidenceError("artifact data must be bytes")
-        return self._store(f"{_ARTIFACT_DIR}/{name}", bytes(data))
+        local_path = f"{_ARTIFACT_DIR}/{name}"
+        if self._resumed and self._open_shard is None and self.already_holds(
+            local_path, bytes(data)
+        ):
+            # Re-performed on resume and identical. Nothing to write, and the
+            # existing ref is the one the manifest will carry.
+            return self._entries[local_path]
+        return self._store(local_path, bytes(data))
 
     def record_json_artifact(self, name: str, value: object) -> EvidenceRef:
         return self.record_artifact(name, canonical_json(value) + b"\n")
@@ -996,12 +1141,35 @@ class ResumeInspection:
             "resumable": self.resumable,
         }
 
+    def to_event(
+        self,
+        *,
+        at: str,
+        discarded_shards: Sequence[str] = (),
+        discarded_files: int = 0,
+    ) -> ResumeEvent:
+        """Turn this inspection into the record that reaches provenance.
+
+        The inspection is what was found; the event is what was found *and what
+        was decided about it*. They are separate types because the second is
+        sealed into a run's own evidence and the first is not.
+        """
+
+        return ResumeEvent(
+            at=at,
+            verified_shards=tuple(ref.shard_id for ref in self.verified_shards),
+            trusted_root_entries=len(self.uncorroborated_root_entries),
+            discarded_shards=tuple(discarded_shards),
+            discarded_files=discarded_files,
+            next_sequence=self.next_sequence,
+        )
+
     def describe(self) -> str:
         lines = [
             f"{len(self.verified_shards)} sealed shard(s) re-verified against their "
             "own manifests",
-            f"{len(self.uncorroborated_root_entries)} root-level entrie(s) adopted "
-            "with nothing attesting them",
+            f"{len(self.uncorroborated_root_entries)} root-level entry/entries "
+            "adopted with nothing attesting them",
         ]
         if self.unsealed_shard_ids:
             lines.append(
@@ -1055,11 +1223,24 @@ def resume_evidence_store(root: str | Path) -> tuple[EvidenceStore, ResumeInspec
         )
 
     store = EvidenceStore(base, allow_existing=True)
+    store._resumed = True
 
     sealed: list[tuple[str, ShardRef]] = []
     unsealed: list[str] = []
     shards_root = base / SHARDS_DIR
     if shards_root.is_dir():
+        stray = sorted(
+            child.name for child in shards_root.iterdir() if not child.is_dir()
+        )
+        if stray:
+            # Previously invisible here and caught only after finalize, by the
+            # closed-world check. Fail-closed held, but a reopen that reports
+            # what it found should not have a blind spot in the one directory
+            # it exists to read.
+            raise EvidenceError(
+                f"{SHARDS_DIR}/ holds {stray}, which are not shard directories; "
+                "a resume will not adopt files it cannot attribute to a shard"
+            )
         for shard_dir in sorted(child for child in shards_root.iterdir() if child.is_dir()):
             shard_id = shard_dir.name
             _validate_shard_id(shard_id)
@@ -1444,6 +1625,7 @@ def describe_refs(refs: Iterable[EvidenceRef]) -> list[str]:
 __all__ = [
     "MANIFEST_NAME",
     "MANIFEST_VERSION",
+    "ResumeEvent",
     "ResumeInspection",
     "PROVENANCE_NAME",
     "ROOT_MANIFEST_KIND",

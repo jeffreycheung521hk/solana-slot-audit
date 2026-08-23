@@ -30,7 +30,9 @@ from slot_audit.evidence import (
     SHARDS_DIR,
     EvidenceError,
     EvidenceStore,
+    ResumeEvent,
     build_provenance,
+    canonical_json,
     resume_evidence_store,
 )
 
@@ -250,6 +252,171 @@ class ResumeRefusalsTests(ResumeTestCase):
     def test_a_directory_that_does_not_exist_is_refused(self) -> None:
         with self.assertRaises(EvidenceError):
             resume_evidence_store(self.tmp_path / "absent")
+
+
+class DiscardingIsAnInstrumentOperationTests(ResumeTestCase):
+    """No untraceable operations. Deleting collected work is a decision."""
+
+    def test_an_unsealed_shard_is_discarded_by_the_instrument_and_counted(self) -> None:
+        root = self.interrupted_store("discard")
+        store, inspection = resume_evidence_store(root)
+        self.assertEqual(inspection.unsealed_shard_ids, ("segment-c",))
+
+        removed = store.discard_unsealed_shard("segment-c")
+
+        self.assertGreater(removed, 0, "the partial shard held nothing to discard")
+        self.assertFalse((root / SHARDS_DIR / "segment-c").exists())
+        self.assertEqual(store.unsealed_shard_ids, ())
+        # And now the run can be sealed, which it could not be a moment ago.
+        store.finalize(provenance=provenance())
+        self.assertTrue((root / MANIFEST_NAME).is_file())
+
+    def test_a_sealed_shard_is_never_discarded(self) -> None:
+        root = self.interrupted_store("keepsealed", crash=False)
+        store, _inspection = resume_evidence_store(root)
+
+        with self.assertRaisesRegex(EvidenceError, "sealed"):
+            store.discard_unsealed_shard("segment-a")
+
+        self.assertTrue((root / SHARDS_DIR / "segment-a").is_dir())
+
+    def test_a_shard_open_in_this_process_is_never_discarded(self) -> None:
+        store = EvidenceStore(self.tmp_path / "open" / "evidence")
+        store.set_provenance(provenance())
+        store.open_shard("segment-a")
+
+        with self.assertRaisesRegex(EvidenceError, "open in this process"):
+            store.discard_unsealed_shard("segment-a")
+
+    def test_a_shard_this_store_never_saw_is_refused(self) -> None:
+        root = self.interrupted_store("unknown", crash=False)
+        store, _inspection = resume_evidence_store(root)
+
+        with self.assertRaisesRegex(EvidenceError, "not known"):
+            store.discard_unsealed_shard("segment-z")
+
+    def test_the_discard_reaches_provenance_with_what_it_removed(self) -> None:
+        """A6: the disposition is in the sealed record, not in a shell history."""
+
+        root = self.interrupted_store("recorded")
+        store, inspection = resume_evidence_store(root)
+        removed = store.discard_unsealed_shard("segment-c")
+
+        event = inspection.to_event(
+            at=STARTED, discarded_shards=("segment-c",), discarded_files=removed
+        )
+        resumed = provenance().resumed(event)
+        store.finalize(provenance=resumed)
+
+        sealed = json.loads((root / "provenance.json").read_text(encoding="utf-8"))
+        self.assertEqual(sealed["resume_count"], 1)
+        recorded = sealed["resume_events"][0]
+        self.assertEqual(recorded["discarded_shards"], ["segment-c"])
+        self.assertEqual(recorded["discarded_files"], removed)
+        self.assertEqual(recorded["verified_shards"], ["segment-a", "segment-b"])
+        self.assertEqual(recorded["at"], STARTED)
+        # A8: how much of this run rests on bytes it did not write.
+        self.assertEqual(
+            recorded["trusted_root_entries"],
+            len(inspection.uncorroborated_root_entries),
+        )
+        self.assertGreater(recorded["trusted_root_entries"], 0)
+
+    def test_two_interruptions_leave_two_events(self) -> None:
+        """Collapsing them would hide the second one."""
+
+        event = ResumeEvent(
+            at=STARTED,
+            verified_shards=("segment-a",),
+            trusted_root_entries=3,
+            discarded_shards=(),
+            discarded_files=0,
+            next_sequence=9,
+        )
+        twice = provenance().resumed(event).resumed(event)
+
+        self.assertEqual(len(twice.resume_events), 2)
+        self.assertEqual(twice.to_payload()["resume_count"], 2)
+        # And completing a run does not drop them.
+        self.assertEqual(len(twice.completed(STARTED).resume_events), 2)
+
+    def test_a_run_performed_in_one_go_carries_no_resume_event(self) -> None:
+        """The record distinguishes a resumed run from an uninterrupted one."""
+
+        store = EvidenceStore(self.tmp_path / "onego" / "evidence")
+        store.set_provenance(provenance())
+        store.record_json_artifact("scope.json", {"epoch": 100})
+        store.finalize(provenance=provenance())
+
+        sealed = json.loads(
+            (self.tmp_path / "onego" / "evidence" / "provenance.json").read_text()
+        )
+        self.assertEqual(sealed["resume_count"], 0)
+        self.assertEqual(sealed["resume_events"], [])
+
+
+class ReperformingTheCheapWorkTests(ResumeTestCase):
+    """A8: adopted on trust, and checked wherever checking is free."""
+
+    def test_re_performing_an_adopted_artifact_identically_is_a_no_op(self) -> None:
+        root = self.interrupted_store("reperform", crash=False)
+        store, _inspection = resume_evidence_store(root)
+        before = dict(store.entries)
+
+        again = store.record_json_artifact("scope.json", {"epoch": 100})
+
+        self.assertEqual(again.sha256, before["artifacts/scope.json"].sha256)
+        self.assertEqual(dict(store.entries), before)
+
+    def test_re_performing_it_differently_refuses_the_run(self) -> None:
+        """The most interesting thing this store could find, so it is not
+        smoothed over: the continuation disagrees with what it continued from."""
+
+        root = self.interrupted_store("disagree", crash=False)
+        store, _inspection = resume_evidence_store(root)
+
+        with self.assertRaises(EvidenceError) as caught:
+            store.record_json_artifact("scope.json", {"epoch": 999})
+
+        message = str(caught.exception)
+        self.assertIn("different bytes", message)
+        self.assertIn("not a continuation", message)
+
+    def test_a_fresh_store_still_refuses_the_same_path_twice(self) -> None:
+        """The narrowing that keeps this from being a weakening.
+
+        Resume needs to re-perform; a fresh run does not, and a fresh run
+        writing the same path twice is a bug. Serving resume by relaxing every
+        store would have traded a real guarantee for a convenience needed in one
+        place.
+        """
+
+        store = EvidenceStore(self.tmp_path / "fresh" / "evidence")
+        store.set_provenance(provenance())
+        store.record_json_artifact("scope.json", {"epoch": 100})
+
+        with self.assertRaisesRegex(EvidenceError, "already recorded"):
+            store.record_json_artifact("scope.json", {"epoch": 100})
+
+        self.assertFalse(store.already_holds("artifacts/scope.json", b"anything"))
+
+
+class StrayFilesUnderTheShardTreeTests(ResumeTestCase):
+    def test_a_file_directly_under_shards_refuses_the_resume(self) -> None:
+        """Previously invisible to the inspection and caught only after finalize.
+
+        Fail-closed held either way, but a reopen whose job is to report what it
+        found should not have a blind spot in the one directory it reads.
+        """
+
+        root = self.interrupted_store("stray", crash=False)
+        (root / SHARDS_DIR / "loose.json").write_bytes(canonical_json({"a": 1}))
+
+        with self.assertRaises(EvidenceError) as caught:
+            resume_evidence_store(root)
+
+        self.assertIn("loose.json", str(caught.exception))
+        self.assertIn("not shard directories", str(caught.exception))
 
 
 class SequenceContinuityTests(ResumeTestCase):
