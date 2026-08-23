@@ -1,4 +1,8 @@
+# Every variant, not just the exact name. A `.env.bak`, `.env.parked` or
+# `.env.local` carries the same credential and was not covered before.
 .env
+.env.*
+!.env.example
 .pytest_cache/
 .ruff_cache/
 __pycache__/
