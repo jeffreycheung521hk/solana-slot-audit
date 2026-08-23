@@ -21,16 +21,17 @@ defects, listed individually in its table. The ten that held are the ten rows
 of the table in [section 2](#2-claims-that-were-attacked-and-held). The eight
 limits are `L1`–`L8` in [section 3](#3-limits-that-remain).
 
-**Three further rounds ran on 2026-08-22**, and are counted separately because
-their subject is different: they reviewed *upgrades* to a verified instrument
-rather than the instrument itself. `W1` sharded the evidence format, `W2` added
-the live preflight, `W3` added progress reporting. Four claims did not survive
-them — `U1`–`U4` in [section 1](#1-claims-that-did-not-hold) — and each was
-fixed on its branch before merge. A fourth, `W4` (checkpoint and resume), is in
-progress on `w4-checkpoint-resume` and is deliberately not recorded here: it has
-not been reviewed. The paragraph above is left as it was written, describing
-rounds one to four, rather than restated with numbers that would have to be
-re-derived.
+**Five further rounds ran on 2026-08-22 and 2026-08-23**, and are counted
+separately because their subject is different: they reviewed *upgrades* to a
+verified instrument rather than the instrument itself. `W1` sharded the evidence
+format, `W2` added the live preflight, `W3` added progress reporting, one round
+repaired the test suite's dependence on a developer's `.env`, and `W4`'s first
+commit made an interrupted evidence store reopenable. Five claims did not
+survive them — `U1`–`U5` in [section 1](#1-claims-that-did-not-hold) — and each
+was fixed on its branch before merge, except `U1`, which was found in `W1` and
+discharged in `W4`. `W4` itself is not finished: only its first commit is
+merged. The paragraph above is left as it was written, describing rounds one to
+four, rather than restated with numbers that would have to be re-derived.
 
 **A live preflight ran for the first time on 2026-08-22.** It is the first
 observation this repository has made that did not come from a fixture, and it
@@ -724,6 +725,45 @@ what changed.
 
 **Verdict.** `Fixed`.
 
+### U5 — The suite read a file CI cannot see, and started a real collection
+
+**Claim.** `AuditCommandRefusalTests::test_a_missing_environment_variable_names_it_without_values`
+verifies that the audit command refuses when a required endpoint variable is
+absent.
+
+**Attacked.** `executed` — the suite was run on a machine where the operator had
+followed `.env.example` and created a real `.env`.
+
+**Failure.** `read_environment` merges a `.env` beside the configuration file
+*before* the process environment, by design and correctly for an operator. The
+test pops `PROVIDER_B_URL` from the process environment; with a `.env` present
+the variable is supplied from the file instead, the refusal never fires, and
+`main` proceeds. The audit command then began a real epoch-100 collection —
+432,000 `getBlocks` slots against whatever endpoints that file names, on the
+developer's own quota. Measured at nine minutes against a normal forty seconds.
+The test had stopped testing a refusal and started performing an audit, and its
+result depended on a gitignored file no continuous integration can see.
+
+**Fixed.** `7900854`, merged in `ef61d7c`. These tests no longer resolve
+environment from the repository root: the shipped configuration is copied into a
+temporary directory with no `.env` beside it, and `DotenvIsolationTests` asserts
+that the config under test is outside the repository root, that the copy is the
+shipped file byte for byte, and — executed rather than assumed — that a `.env`
+beside a config really does supply a variable the process environment lacks.
+`.gitignore` now covers `.env.*` with `!.env.example` kept.
+
+**Residual.** One sub-finding, `F-DI-1`, found in review before the branch was
+committed: the isolation guard ended with
+`assertEqual(read_environment(CONFIG, environment={}), {})`, and unittest
+renders the mapping into the failure message — at exactly the moment a real
+credential has been picked up. Reproduced directly: the full API key appeared,
+not a truncated form. The guard against credential exposure had become the
+exposure. It now compares the sorted key *set* and names only which variables
+were supplied. Verified adversarially against the real file's value, host and
+query parameter.
+
+**Verdict.** `Fixed`.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -1109,6 +1149,8 @@ autobiography, not a review record.
 | E10 | The mutation harness attacking `W4` grepped pytest output for `^FAILED` and no error pattern. The mutation that removes `audit.py`'s progress import stops the package importing at all, so pytest reported a collection error and the harness read it as a surviving mutation | The distinction is visible in the full output: the run ends `ERROR ... NameError: name 'NULL_PROGRESS' is not defined`, not in a `FAILED` line | Reported as five-of-five only after re-running and reading the whole output. Attack tooling is subject to the same suspicion as the code it attacks — see the reviewer's `E12`, which is the same class |
 | E11 | A `W2` fix report claimed 44 attack tests in `41f2c1b`. The file held 43; the 44th arrived in `fd55816` | `git show 41f2c1b:tests/test_preflight.py \| grep -c "def test"` → 43 | Found by the reviewer's ledger. Counts in reports are now measured immediately before the report is written rather than carried from memory; the practice caught two of the author's own miscounts in the following round before the reviewer saw them |
 
+| E14 | A commit on this branch contained `.env.parked` — a rename of the operator's real `.env`, holding a live API key. `.gitignore` matched the exact name `.env` and nothing else; the file was staged by a `git add -A`, and the commit was made without the diff being read file by file. Never pushed | Removed by amend, then `reflog expire --expire-unreachable=now` and `gc --prune=now`. Verified three ways: the old commit no longer resolves, the blob no longer resolves, and a scan of every object in the repository for the key returns nothing. No reachable commit has ever held a real credential: `git grep -IlE "api-key=[0-9a-f]{8}-[0-9a-f]{4}" $(git rev-list --all)` returns zero files | Two rules. `git add -A` is not a safe default in a repository that holds credentials — stage explicitly. And the safety of an ignore rule was *assumed* from the existence of a `.gitignore` entry rather than checked against the filename being staged; `git check-ignore -v <path>` answers that in one command and was not run. The remedy shipped as part of [`U5`](#u5--the-suite-read-a-file-ci-cannot-see-and-started-a-real-collection). This instrument spends considerable effort proving no credential reaches an evidence tree; its operator applied a lower standard to the repository itself |
+
 ### Reviewer
 
 | # | Error | Correction |
@@ -1147,7 +1189,8 @@ table. Test counts are the whole suite at the merge commit.
 | W2 live preflight | `w2-live-preflight` | `fd55816` | `b1738b1` | 18:44 | `U2`, `U3` | 368 |
 | W3 progress logging | `w3-progress-logging` | `603a410` | `fc0f61d` | 23:17 | `U4` | 393 |
 | — live preflight run | — | — | — | 14:52 UTC | first non-fixture observation | — |
-| W4 checkpoint/resume | `w4-checkpoint-resume` | in progress | — | — | discharges `U1` | 407 |
+| dotenv hermeticity | `fix-dotenv-hermeticity` | `7900854` | `ef61d7c` | 2026-08-23 | `U5` | 396 |
+| W4 checkpoint/resume | `w4-checkpoint-resume` | `b6ea132` | `80bbc2d` | 2026-08-23 | discharges `U1` | 410 |
 
 The live run's own timestamp is `run_started_at` in
 `live-runs/preflight-2026-08-22/evidence/artifacts/preflight.json`; the merge
@@ -1155,8 +1198,9 @@ times beside it are local, which is why the run appears out of order in a column
 that is not comparing like with like. Each merge commit carries the round's
 review in its message: `git log -1 <merge> --format=%B`.
 
-W4 is listed for position only. It has not been reviewed, and no `U` label is
-assigned to anything it found.
+W4's first commit is merged; the work item is not finished. Wiring resume into
+`run_epoch_audit` remains, and the review has already narrowed its open design
+question by execution — see that merge's message.
 
 ## Appendix B — Reproducing the checks cited here
 
