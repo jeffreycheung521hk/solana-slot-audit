@@ -1359,20 +1359,26 @@ table. Test counts are the whole suite at the merge commit.
 | --- | --- | --- | --- | --- | --- | --- |
 | W1 evidence shards | `w1-evidence-shards` | `d0a62ff` | `37fd2fd` | 09:11 | `U1` (survived, unfixed) | 308 |
 | W2 live preflight | `w2-live-preflight` | `fd55816` | `b1738b1` | 18:44 | `U2`, `U3` | 368 |
-| W3 progress logging | `w3-progress-logging` | `603a410` | `fc0f61d` | 23:17 | `U4` | 393 |
-| — live preflight run | — | — | — | 2026-08-22 14:52 UTC | first non-fixture observation | — |
-| — live preflight run | — | — | — | 2026-08-23 | `U6` measured against both endpoints | — |
-| dotenv hermeticity | `fix-dotenv-hermeticity` | `7900854` | `ef61d7c` | 2026-08-23 | `U5` | 396 |
-| pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | `1fd11fc` | 2026-08-23 | `U6` | 418 |
-| W4 checkpoint/resume | `w4-checkpoint-resume` | `b6ea132` | `80bbc2d` | 2026-08-23 | discharges `U1` | 410 |
-| W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | `83079ff` | 2026-08-23 | `U7` | 434 |
-| W4 resume wired in | `w4c3-wire-resume` | — | — | 2026-08-23 | `U8` | 445 |
+| W3 progress logging | `w3-progress-logging` | `603a410` | `fc0f61d` | 08-22 23:17 | `U4` | 393 |
+| — live preflight run | — | — | — | 08-22 14:52 UTC | first non-fixture observation | — |
+| dotenv hermeticity | `fix-dotenv-hermeticity` | `7900854` | `ef61d7c` | 08-23 | `U5` | 396 |
+| W4 checkpoint/resume | `w4-checkpoint-resume` | `b6ea132` | `80bbc2d` | 08-23 | discharges `U1` | 410 |
+| — live preflight run | — | — | — | 08-23 | `U6` measured against both endpoints | — |
+| pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | `1fd11fc` | 08-23 | `U6` | 418 |
+| W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | `83079ff` | 08-23 | `U7` | 434 |
+| W4 resume wired in | `w4c3-wire-resume` | — | — | 08-23 | `U8` | 445 |
 
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
 file landed said 429 where the commit had 433 — which is why it is checked now
 rather than proof-read.
+
+The rows are in the order the work happened, which is not the order the branches
+were created: the dotenv round and `W4`'s first commit were merged before the
+second live run, and the pinned-slot probe came out of what that run measured.
+The two `—` in the last row are filled when it is reviewed and merged, the way
+every row above it was.
 
 The live run's own timestamp is `run_started_at` in
 `live-runs/preflight-2026-08-22/evidence/artifacts/preflight.json`; the merge
