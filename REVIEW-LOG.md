@@ -1708,12 +1708,26 @@ it** is written down so it is not simply forgotten: if the output of a live run
 is ever cited as data by someone who needs its terms to be unambiguous, the
 split earns its upkeep. Not before.
 
-**Branch refs pruned.** The ten review branches were deleted from this clone
-after checking that every commit hash cited in this document, and every branch
-tip, is an ancestor of `main`. Deleting a merged ref removes a name, not a
-commit: `git show 5eaf1fb` and every other hash quoted here still resolves,
-which is the property that mattered and the reason the check ran before the
-deletion rather than after it.
+**Branch refs pruned.** The ten review branches were deleted from this clone and
+the three that also existed on `origin` -- `fix-dotenv-hermeticity`,
+`remove-pass-a`, `w4-checkpoint-resume` -- were deleted there too, after checking
+that every commit hash cited in this document, and every branch tip, is an
+ancestor of `main`. Deleting a merged ref removes a name, not a commit:
+`git show 5eaf1fb` and every other hash quoted here still resolves, which is the
+property that mattered and the reason the check ran before the deletion rather
+than after it.
+
+**A rule about which actions need a hand on them, corrected.** The deletion of
+the `origin` refs was first withheld on the grounds that it wrote to `origin`,
+and then performed once the grounds were re-examined: the three refs were
+ancestors of `main`, so the action was reversible from the repository's own
+history, while the push happening alongside it -- already authorised -- was a far
+larger and less reversible write. **The principle belongs on irreversibility, not
+on whether an action touches `origin`.** Renaming the repository stays a manual
+step under that same principle, because the retired name can be claimed by
+someone else and that cannot be undone. The correction is recorded because the
+first version of the rule was the kind that feels careful while sorting actions
+by the wrong property.
 
 ### Open before publication
 
