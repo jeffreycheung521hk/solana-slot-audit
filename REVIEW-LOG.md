@@ -1311,8 +1311,14 @@ table. Test counts are the whole suite at the merge commit.
 | — live preflight run | — | — | — | 2026-08-23 | `U6` measured against both endpoints | — |
 | dotenv hermeticity | `fix-dotenv-hermeticity` | `7900854` | `ef61d7c` | 2026-08-23 | `U5` | 396 |
 | pinned-slot probe | `w4b-pinned-slot-probe` | `c8f4548` | `1fd11fc` | 2026-08-23 | `U6` | 418 |
-| W4 resume semantics | `w4c2-resume-the-audit` | — | — | 2026-08-23 | `U7` | 429 |
 | W4 checkpoint/resume | `w4-checkpoint-resume` | `b6ea132` | `80bbc2d` | 2026-08-23 | discharges `U1` | 410 |
+| W4 resume semantics | `w4c2-resume-the-audit` | `d33eea1` | — | 2026-08-23 | `U7` | 434 |
+
+The **Tests after** column of the last row is not a claim a reader has to take
+on trust: `tests/test_review_log.py` counts the suite and fails if the row
+disagrees. The column had already drifted once — a row written before a test
+file landed said 429 where the commit had 433 — which is why it is checked now
+rather than proof-read.
 
 The live run's own timestamp is `run_started_at` in
 `live-runs/preflight-2026-08-22/evidence/artifacts/preflight.json`; the merge
@@ -1320,18 +1326,31 @@ times beside it are local, which is why the run appears out of order in a column
 that is not comparing like with like. Each merge commit carries the round's
 review in its message: `git log -1 <merge> --format=%B`.
 
-**The plan, stated because it was about to shrink silently.** This engagement's
-plan is `W1`–`W5`: evidence shards, live preflight, progress reporting,
-checkpoint and resume, bounded concurrency. `W1`–`W3` are merged. `W4` is in
-progress. **`W5`, bounded concurrency, has not been started, has not been
-cancelled, and has not been absorbed into anything.** A summary of outstanding
-work written on 2026-08-23 said only `W4` remained, which was wrong; the
-omission is recorded here rather than corrected quietly, because a plan that
-shrinks without a sentence saying so is the failure this log exists to prevent.
-Whether `W5` is still worth building is a live question — `L8` means no
-configuration this repository ships can conclude, and concurrency only shortens
-a run nobody can usefully perform — and it is a decision to be made in writing
-rather than by attrition.
+**The plan, and what happened to the last of it.** This engagement's plan is
+`W1`–`W5`: evidence shards, live preflight, progress reporting, checkpoint and
+resume, bounded concurrency. `W1`–`W4` are built.
+
+**`W5`, bounded concurrency, is deferred — a decision, not a lapse.** The
+reasoning: `L8` means no configuration this repository ships can reach a
+conclusion, and `W5` only shortens a run that nobody can usefully perform. It
+would be optimising the throughput of an instrument that correctly refuses to
+answer. It is not cancelled and nothing has absorbed it; the design constraint
+recorded for it stands — the rate limiter remains the only throttle, and
+replay's three properties would have to be re-verified under concurrency
+fixtures before it could ship.
+
+**The condition for reopening it is written down so it cannot be forgotten:**
+when [`L2`](#l2--the-epoch-100-constants-are-unverified) is closed and
+`ground_truth_constants_provenance` can pass — that is, when the epoch-100
+constants trace to the archive rather than to this repository — a full run
+becomes something worth performing, and at that point twenty-two hours per
+provider is worth shortening. Not before.
+
+This paragraph exists because the plan nearly shrank without one. A summary of
+outstanding work written on 2026-08-23 said only `W4` remained, which was
+wrong. A plan that loses an item by attrition, with no sentence recording that
+it lost it, is precisely the failure this log exists to prevent, and the
+omission is recorded here rather than corrected quietly.
 
 W4's first commit is merged; the work item is not finished. Wiring resume into
 `run_epoch_audit` remains, and the review has already narrowed its open design

@@ -114,6 +114,37 @@ class ReviewLogStructureTests(unittest.TestCase):
         self.assertTrue(links, "the log has no internal links left to check")
         self.assertEqual(sorted(link for link in links if link not in headings), [])
 
+    def test_the_last_chronology_row_states_the_real_test_count(self) -> None:
+        """The column had drifted once, so it is counted rather than proof-read.
+
+        A row written before a test file landed said 429 where the commit
+        actually had 433 — exactly the four tests in this file. A number in a
+        table that nobody recomputes is a claim, and this log's rule is that
+        claims are checkable.
+        """
+
+        rows = [
+            line
+            for line in self.lines
+            if line.startswith("| ") and line.rstrip().endswith(" |")
+            and re.search(r"\|\s*(\d+)\s*\|$", line.rstrip())
+        ]
+        self.assertTrue(rows, "no chronology row carries a test count")
+        stated = int(re.search(r"\|\s*(\d+)\s*\|$", rows[-1].rstrip()).group(1))
+
+        counted = 0
+        for path in sorted((LOG.parent / "tests").glob("test_*.py")):
+            counted += len(
+                re.findall(r"^\s*(?:async )?def (test_\w+)", path.read_text(encoding="utf-8"), re.M)
+            )
+
+        self.assertEqual(
+            stated,
+            counted,
+            f"the last chronology row says {stated} tests; the suite defines "
+            f"{counted}. Update the row, or explain the difference in it.",
+        )
+
     def test_every_finding_carries_the_fields_the_log_promises(self) -> None:
         """"How to read an entry" lists six. An entry missing one is not one."""
 
