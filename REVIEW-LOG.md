@@ -1783,6 +1783,46 @@ here rather than remembered, because the failure it prevents -- improving an
 instrument that has never been used, indefinitely -- looks exactly like diligence
 from the inside.
 
+**The disclosure policy was registered before any result existed.** `README.md`
+carries it: findings name the provider, a provider is notified privately with
+re-performable evidence, and publication follows fourteen days later whether or
+not they reply. It was committed before the archive was downloaded, before its
+digest was checked and before any provider had been measured, and it lists what
+was not known at the time so the registration can be checked rather than
+trusted. Deciding how to disclose *after* seeing a result produces an answer
+shaped by the result; that is the failure the ex-ante record exists to prevent.
+
+**The freeze has exactly one class of exception, defined here so a later reader
+can apply it rather than re-argue it.** The freeze admits, and admits only,
+work without which the instrument cannot be used **completely, once**.
+Improvement does not qualify; completing usability does. The first invocation
+was `--resume`: the resume machinery was built, reviewed over three rounds and
+tested, and no command-line path reached it, so a twenty-two-hour run that lost
+its connection had to start over. That is not a better instrument, it is an
+instrument that can be finished. A change that makes a working run *better* is
+frozen; a change without which no run can *complete* is not.
+
+**Three findings, one proposition — kept here because it is the spine of the
+method rather than an observation about this repository.** The engagement
+produced three findings that look unrelated and are not:
+
+- **(a) Not asking is not evidence of absence** — about providers. Four vendors
+  were checked before the token pass was removed, and the honest statement names
+  which four, on what date, from which documents.
+- **(b) A control covering two claims while only one is written down** — about
+  gates. Deleting the documented claim silently deleted the undocumented
+  coverage; see [`U10`](#u10--a-control-covered-two-claims-only-one-was-written-down).
+- **(c) A library tested through and no caller reaching it** — about the test
+  suite itself. `resume_for_run` was exercised from every direction except the
+  one an operator uses, and a green suite could not see the missing wire.
+
+They are three levels of one sentence: **evidence shows only what is there;
+what is absent does not appear in your evidence unless you go and ask about it
+specifically.** A provider's missing capability, a gate's missing rationale, and
+a caller that was never written are the same shape at three altitudes — and in
+all three cases the instrument reported success right up until somebody asked
+the absence-shaped question.
+
 **`solaudittrial` stays retired.** Recorded above with the rename, repeated here
 because it is a standing constraint rather than a finished action. The failure
 it prevents — a repository created under the old name, silently breaking every

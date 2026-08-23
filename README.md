@@ -476,6 +476,55 @@ This repository was published under the MIT License from its first commit
 keeps them for the commits they took; the change speaks for what is published
 after it.
 
+## Disclosure policy, registered before any result existed
+
+**Registered 2026-08-23.** This section was written and committed before the
+first live full-epoch run was performed — before the archive had been downloaded,
+before its digest had been checked, and before any measurement of any provider
+existed. Its purpose is to fix the answers to two questions while they can still
+be answered on their merits, because after a result is in hand every answer to
+them is contaminated by the result.
+
+**Will a report name the providers it measured?** **Yes.** Findings will name the
+provider they are about. A measurement that cannot say who it measured is not
+re-performable, and anonymising a conformance result would make it impossible for
+the named party to check or rebut.
+
+**What happens between finding something and publishing it?** A provider will be
+notified privately first, with the evidence needed to re-perform the finding — the
+sealed evidence tree, the commit, and the command. **Publication follows fourteen
+days later regardless of whether they reply.** Not conditional on their agreement,
+not extended if they engage, not shortened if they do not. Fourteen days is enough
+time to check a re-performable claim and answer it; making the deadline movable
+would make it negotiable.
+
+**What was not known when this was decided**, stated so the registration can be
+checked rather than trusted:
+
+- No full-epoch run had been executed, against any provider, ever. The status
+  block at the top of this file said `LIVE FULL-EPOCH RUN: NOT EXECUTED` and it
+  still does.
+- The 62.9 GB archive had not been downloaded, and its digest had not been
+  compared against the pinned `car_sha256`. That check could still fail, in which
+  case the ground-truth premise changes and there is no run to disclose.
+- No provider had been measured, so no finding, no discrepancy and no null result
+  existed to be disclosed or withheld.
+- `ground_truth_constants_provenance` was failing, so the instrument as shipped
+  could not have concluded anything about anyone.
+
+**One operating decision belongs here rather than in a runbook.** The run is
+configured at 10 requests per second and will not be raised, though the endpoints
+permit more and the run takes about twenty-two hours as a result. Twenty-two hours
+is machine time. Raising the rate buys back hours in exchange for rate-limit
+rejections and retry noise in the evidence — and somebody who is about to publish
+an evaluation of two providers should not be running at the edge of those
+providers' rate limits while doing it. The measurement should cost the measured
+party as little as the method allows.
+
+**A null result is a result.** If every provider tested comes back clean, that is
+the finding, it will be published in the same form and with the same evidence as
+any other, and it is not a failed run.
+
 ## What this does not measure, and how that was established
 
 This instrument measures block presence and hash-link continuity. It does not
