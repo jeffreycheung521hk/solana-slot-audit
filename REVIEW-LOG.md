@@ -1033,6 +1033,106 @@ open.
 
 **Verdict.** `Fixed`.
 
+### U11 — The archive was required to contain a block from the epoch before it
+
+**Claim.** Coverage is asserted by filtering the predecessor boundary row out of
+the archive, and an archive without one is unverified. *Source: the module
+docstring of `src/slot_audit/groundtruth.py`, trust-chain step 4, "the predecessor
+boundary row is filtered **explicitly** and counted", and the step
+`predecessor_header_available` that enforced it.*
+
+**Attacked.** `executed` — an archive built the way a published single-epoch one
+is, containing its own epoch and nothing before it, was put through
+`derive_ground_truth`.
+
+**Failure.** Epoch 100 is slots 43,200,000-43,631,999. The parent of its first
+block is 43,199,999, which belongs to epoch 99 and is in epoch 99's archive. The
+step therefore fails for the published epoch-100 archive whatever the extractor
+does, and the anchor is reported unverified — which says the epoch's own 402,076
+produced blocks cannot be trusted because of one row belonging to a different
+epoch. The two questions had one gate:
+`git show 4044de7:src/slot_audit/groundtruth.py | grep -c predecessor_header_available` → `2`.
+Nothing in the suite could see it, because the only fixture archive was built by
+`build_simulated_epoch`, which wrote the boundary block into the archive
+unconditionally — so every test agreed with an assumption no published archive
+can satisfy. That is [`P1`](#p1--tidy-fixtures-hide-the-defects-that-matter)
+again: the fixture was not tidy by accident, it was tidy in the same direction as
+the defect.
+
+**Fixed.** `8a529d6`. `ground_truth_full_epoch_coverage` now answers only what the
+archive can answer. A new mandatory gate `boundary_parent_verified` asks the other
+question, and `BoundaryEvidence` is what may answer it: a slot and blockhash
+carrying the artifact they were read from, that artifact's digest, and the pinned
+extractor that read it, any of which missing refuses construction. **It may not
+come from a provider under audit** — both configured endpoints answer slot
+43,199,999 with `47PrqQ4MJrT4G2GB7uHk5CdZadTKspB5HgDszzxHPJc2` on request, and
+taking it would make the anchor depend on its own subject, so
+`BOUNDARY_ORIGIN_AUDITED_PROVIDER` is a recognised value that is refused rather
+than a value left off a list. In the trust chain only
+`boundary_evidence_consistent` remains, and it fails on contradiction alone:
+absence leaves the anchor verified and the run blocked at the gate. The boundary
+is deliberately **not** written back into the first header — that would make the
+anchor's own chain compare a value against the value it was filled from — so
+`validate_hash_links` grows `PREVIOUS_BLOCKHASH_UNAVAILABLE` for a header that
+states nothing, and the boundary enters as a reference header against which a
+*provider's* previousBlockhash is checked. Verify:
+`tests/test_boundary_evidence.py` (thirty tests), of which
+`BoundaryThroughTheWholeRunTests` drives all four acceptance conditions through
+`run_epoch_audit` itself, and `tests/test_gate_coverage.py` carries the
+orchestration-level FAIL scenario the new mandatory gate requires. Nine guards
+were removed one at a time against a verified-green baseline; nine died.
+
+**Residual.** No boundary evidence exists for epoch 100, so the run still cannot
+conclude — [`L11`](#l11--no-boundary-evidence-exists-for-epoch-100). An archive
+that *does* contain a block at its boundary slot becomes its own boundary
+evidence, which is self-certification; it is bounded only by the pinned archive
+digest, and a fixture is the only place it is expected. The gate asks whether the
+boundary is *available*, not whether any link was in fact examined with it; a run
+with no provider headers at the first slot would pass it having checked nothing.
+
+**Verdict.** `Fixed`.
+
+### U12 — A hole at the epoch's first block ended the run instead of being recorded
+
+**Claim.** A finding with a null `previous_blockhash` is refused and the caller
+records an indeterminate matter instead. *Source: `BlockFinding.__post_init__` in
+`src/slot_audit/audit.py`, "a conclusive finding must not have a null
+previous_blockhash; record an indeterminate matter instead".*
+
+**Attacked.** `executed` — one provider was made to omit the epoch's first
+produced block, against an archive with no boundary row and no boundary evidence.
+
+**Failure.** Nothing recorded that matter. The message names a path that was never
+built, because until the node shape was measured the field could not be null:
+`previousBlockhash` was read from the block node, and every block node had one.
+It can be null now — the epoch's first block has its parent outside the archive —
+and the run ended with `AuditError`, taking the whole audit down at the point
+where it was supposed to record an inconclusive position. The instruction and its
+absence, in the same commit:
+`git show 4044de7:src/slot_audit/audit.py | grep -c "indeterminate matter instead"` → `1`
+(the message is split across two source lines, so it is grepped by its tail),
+`git show 4044de7:src/slot_audit/audit.py | grep -c "outside this archive"` → `0`.
+Removing the diversion reproduces it in one line; the commands are in
+[Appendix B](#appendix-b--reproducing-the-checks-cited-here).
+
+**Fixed.** `8a529d6`. The position is recorded as an `IndeterminateMatter` naming
+the boundary as the reason, and the run continues to a `NO_CONCLUSION` it can
+explain. Where boundary evidence *is* supplied the finding carries the hash and
+says where it came from: `source` becomes
+`old_faithful_car_derived_ground_truth+boundary_evidence:<origin>`, because
+attributing a bundle's hash to the CAR would put a correct value behind a wrong
+provenance, and the finding would claim to be re-performable from an archive that
+does not contain it. Verify:
+`tests/test_boundary_evidence.py::BoundaryThroughTheWholeRunTests::test_without_the_boundary_that_position_is_indeterminate_not_a_crash`
+and `::test_a_finding_on_the_first_block_carries_the_boundary_and_says_so`.
+
+**Residual.** The composed `source` is free text and nothing parses it, so a
+reader must notice the suffix rather than be told by a gate. The diversion is
+reached only for a provider hole; no other finding type can currently land on a
+header without a previousBlockhash, and nothing asserts that this remains true.
+
+**Verdict.** `Fixed`.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -1193,6 +1293,26 @@ shipped command continues from them. Pinned by
 `tests/test_epoch_cli.py::AuditResumeCommandTests::test_resuming_through_the_command_is_blocked_and_this_is_documented`,
 which asserts the blockage and therefore turns red on the day resuming starts
 working, which is the day this entry should be deleted.
+
+### L11 — No boundary evidence exists for epoch 100
+
+`boundary_bundle_path: null` in `config.epoch-100.yaml`. The mandatory gate
+`boundary_parent_verified` therefore fails and an epoch-100 run concludes nothing,
+however good the archive and the extractor are. The block at slot 43,199,999
+belongs to epoch 99; its hash has to come from epoch 99's archive, or from a
+sealed bundle that names that archive and its digest.
+
+**It may not be obtained by asking a provider.** Both configured endpoints answer
+with it, and both are the subject of the audit. That is the whole reason this is a
+limit rather than a five-minute errand, and `BoundaryEvidence` refuses the origin
+by name so the errand cannot be run by accident.
+
+Pinned by
+`tests/test_boundary_evidence.py::TheClaimDecidesWhetherTheBoundaryMayBeMissingTests`,
+which asserts the shipped claim (a complete population, hash links over
+`all_produced_blocks`) and the gate's mandatory status together, so narrowing one
+and leaving the other cannot happen quietly in two commits. Delete this entry on
+the day a bundle exists whose provenance traces to epoch 99's archive.
 
 ---
 
@@ -1592,6 +1712,36 @@ PYTHONPATH=src python3 -m unittest tests.test_gate_coverage -v
 PYTHONPATH=src python3 -m unittest tests.test_groundtruth.RejectedAnchorTests -v
 PYTHONPATH=src python3 -m unittest tests.test_epoch_audit.ConstantProvenanceGateTests -v
 PYTHONPATH=src python3 -m unittest tests.test_negative_controls.ControlSensitivityTests -v
+PYTHONPATH=src python3 -m unittest tests.test_boundary_evidence -v
+```
+
+`U11` and `U12`, against the commits that carried them:
+
+```bash
+# U11 the two questions sharing one gate, and the gate that now asks the second
+git show 4044de7:src/slot_audit/groundtruth.py | grep -c predecessor_header_available  # 2
+git show 8a529d6:src/slot_audit/groundtruth.py | grep -c predecessor_header_available  # 0
+git show 8a529d6:src/slot_audit/assessment.py  | grep -n boundary_parent_verified
+
+# U11 the fixture that agreed with the assumption: the boundary block was written
+# into every simulated archive unconditionally
+git show 4044de7:src/slot_audit/negative_controls.py | grep -n "for header in (predecessor,"
+
+# U12 the instruction in the message, and nothing that followed it.
+# The message is split across two source lines; grep its tail.
+git show 4044de7:src/slot_audit/audit.py | grep -c "indeterminate matter instead"   # 1
+git show 4044de7:src/slot_audit/audit.py | grep -c "outside this archive"            # 0
+```
+
+`U12` reproduced in one line — remove the diversion and the run ends with
+`AuditError` instead of recording the position:
+
+```bash
+cp src/slot_audit/audit.py /tmp/audit.bak
+sed -i.tmp 's/            if parent_hash is None:/            if False:/' src/slot_audit/audit.py
+PYTHONPATH=src python3 -m unittest \
+  tests.test_boundary_evidence.BoundaryThroughTheWholeRunTests.test_without_the_boundary_that_position_is_indeterminate_not_a_crash
+cp /tmp/audit.bak src/slot_audit/audit.py
 ```
 
 Historical claims quoted in section 1, each against the commit that carried it:
