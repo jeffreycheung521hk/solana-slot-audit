@@ -33,10 +33,11 @@ allowed to produce a conclusive classification.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
+from .base58 import base58_encode
 from .car import (
     DAG_CBOR_CODEC,
     CarBlock,
@@ -48,11 +49,26 @@ from .car import (
 )
 from .evidence import EvidenceRef, EvidenceStore, sha256_file
 
-#: Old Faithful node kind for a confirmed block.
+#: Old Faithful node kinds, from ``iplddecoders`` in rpcpool/yellowstone-faithful:
+#: Transaction 0, Entry 1, Block 2, Subset 3, Epoch 4, Rewards 5, DataFrame 6.
 BLOCK_NODE_KIND = 2
+ENTRY_NODE_KIND = 1
+EPOCH_NODE_KIND = 4
+
+#: A ``Block`` is ``[kind, slot, shredding, entries, meta, rewards]`` and an
+#: ``Entry`` is ``[kind, numHashes, hash, transactions]`` -- positional tuples,
+#: because every type in ``ledger.ipldsch`` ends ``representation tuple``.
+BLOCK_NODE_FIELDS = 6
+ENTRY_NODE_FIELDS = 4
+
+#: ``meta`` is ``SlotMeta = [parent_slot, blocktime, block_height]``, the last
+#: nullable; epoch 100 predates block heights and carries null there.
+SLOT_META_FIELDS = 3
 
 #: Schema identifier for the node shape :class:`CarBlockHeaderExtractor` reads.
-BLOCK_NODE_SCHEMA = "slot-audit/oldfaithful-block-header-v1"
+#: Changed when the declared shape was replaced by the measured one: the previous
+#: value named a named-key map that matches nothing in the published archive.
+BLOCK_NODE_SCHEMA = "slot-audit/oldfaithful-tuple-block-v1"
 
 
 class GroundTruthError(ValueError):
@@ -200,11 +216,19 @@ def pinned_spec(epoch: int) -> EpochGroundTruthSpec:
 
 @dataclass(frozen=True, slots=True)
 class GroundTruthHeader:
-    """One produced block's identity, as derived from the archive."""
+    """One produced block's identity, as derived from the archive.
+
+    ``previous_blockhash`` is ``None`` -- and only ``None`` -- when the parent
+    block is not in the archive being read, which for a single-epoch archive is
+    true of its very first block and of nothing else. The archive stores no
+    ``previousBlockhash`` field; the value is the preceding block's own
+    ``blockhash``, so where there is no preceding block there is no value, and a
+    type that could not say so would force this reader to invent one.
+    """
 
     slot: int
     blockhash: str
-    previous_blockhash: str
+    previous_blockhash: str | None
     parent_slot: int
 
     def __post_init__(self) -> None:
@@ -214,7 +238,7 @@ class GroundTruthHeader:
             raise GroundTruthError("parent_slot must precede slot")
         if not is_base58_hash(self.blockhash):
             raise GroundTruthError(f"blockhash for slot {self.slot} is not a 32-byte base58 value")
-        if not is_base58_hash(self.previous_blockhash):
+        if self.previous_blockhash is not None and not is_base58_hash(self.previous_blockhash):
             raise GroundTruthError(
                 f"previousBlockhash for slot {self.slot} is not a 32-byte base58 value"
             )
@@ -230,7 +254,15 @@ class GroundTruthHeader:
 
 @dataclass(frozen=True, slots=True)
 class ExtractorIdentity:
-    """Identity of the pinned tool that turned archive bytes into records."""
+    """Identity of the pinned tool that turned archive bytes into records.
+
+    ``derived_fields`` names the header fields this extractor *computes* rather
+    than reads. It exists because the distinction changes what a downstream check
+    can claim: a field compared against the value it was computed from cannot
+    disagree with it, and a chain validated on such a field is true by
+    construction. Recording it in the evidence keeps that from being forgotten by
+    whoever reads the trust chain later.
+    """
 
     name: str
     version: str
@@ -239,6 +271,7 @@ class ExtractorIdentity:
     node_schema: str
     binary_sha256: str | None = None
     validated_against_published_car: bool = False
+    derived_fields: tuple[str, ...] = ()
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -249,6 +282,7 @@ class ExtractorIdentity:
             "node_schema": self.node_schema,
             "binary_sha256": self.binary_sha256,
             "validated_against_published_car": self.validated_against_published_car,
+            "derived_fields": list(self.derived_fields),
         }
 
 
@@ -261,18 +295,116 @@ class GroundTruthExtractor(Protocol):
     def extract(self, blocks: Iterable[CarBlock]) -> Iterator[GroundTruthHeader]: ...
 
 
-class CarBlockHeaderExtractor:
-    """Read block headers directly from DAG-CBOR nodes in a verified CAR.
+def _node_kind(node: object) -> int | None:
+    """The kind of a tuple-represented node, or ``None`` if it is not one.
 
-    The node shape is declared, not guessed: a map carrying ``kind`` equal to
-    :data:`BLOCK_NODE_KIND` together with ``slot``, ``blockhash``,
-    ``previousBlockhash`` and ``parentSlot``.  Nodes of any other kind are
-    skipped; a node that claims to be a block but cannot supply a complete,
-    well-formed header is an error rather than a silent omission, because a
-    silently dropped block would masquerade as a protocol skip.
+    Every Old Faithful node is an array whose first element is a small integer
+    kind -- the upstream decoder reads exactly that position. ``bool`` is excluded
+    explicitly because it is an ``int`` in Python, and a ``True`` sitting there
+    would otherwise be read as an ``Entry``.
     """
 
-    def __init__(self, *, source_commit: str, version: str = "car-block-header/1") -> None:
+    if not isinstance(node, list) or not node:
+        return None
+    kind = node[0]
+    if isinstance(kind, bool) or not isinstance(kind, int):
+        return None
+    return kind
+
+
+def _as_slot(value: object, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise GroundTruthError(f"{what} is not an integer")
+    if value < 0:
+        raise GroundTruthError(f"{what} is negative")
+    return value
+
+
+def _entry_hash(block: CarBlock, node: list[Any]) -> bytes:
+    """The 32-byte PoH hash an ``Entry`` node carries.
+
+    A node that says it is an ``Entry`` and is not shaped like one means the
+    pinned schema no longer describes the archive, which is a reason to stop
+    rather than to guess at which element the hash might be in.
+    """
+
+    where = block.cid.encode()
+    if len(node) != ENTRY_NODE_FIELDS:
+        raise GroundTruthError(
+            f"entry node {where} has {len(node)} elements, not the "
+            f"{ENTRY_NODE_FIELDS} of the pinned schema"
+        )
+    digest = node[2]
+    if not isinstance(digest, (bytes, bytearray)) or len(digest) != 32:
+        raise GroundTruthError(f"entry node {where} does not carry a 32-byte hash")
+    return bytes(digest)
+
+
+@dataclass(slots=True)
+class ExtractionCensus:
+    """What one extraction pass saw, so that nothing it ignored is invisible.
+
+    An extractor that walks two hundred million nodes and returns some headers
+    has, by construction, passed over almost everything it read. The difference
+    between *ignoring a transaction* and *failing to recognise a block* is the
+    whole difference between a working instrument and one that reports every
+    produced block as a protocol skip, and it cannot be told apart from the
+    outside without these counts.
+    """
+
+    nodes: int = 0
+    non_dag_cbor: int = 0
+    by_kind: dict[int, int] = field(default_factory=dict)
+    unkinded: int = 0
+    entries_buffered_peak: int = 0
+
+    def saw(self, kind: int) -> None:
+        self.by_kind[kind] = self.by_kind.get(kind, 0) + 1
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "nodes": self.nodes,
+            "non_dag_cbor": self.non_dag_cbor,
+            "by_kind": {str(kind): count for kind, count in sorted(self.by_kind.items())},
+            "unkinded": self.unkinded,
+            "entries_buffered_peak": self.entries_buffered_peak,
+        }
+
+
+class CarBlockHeaderExtractor:
+    """Read block headers from the tuple-shaped nodes Old Faithful writes.
+
+    **The shape is measured, not declared.** Every type in the upstream schema
+    (``ledger.ipldsch`` in rpcpool/yellowstone-faithful) ends ``representation
+    tuple``, so a node is a positional array whose first element is its kind::
+
+        Block = [2, slot, shredding, entries[Link], meta, rewards]
+        Entry = [1, numHashes, hash, transactions[Link]]
+        meta  = [parent_slot, blocktime, block_height]
+
+    **The header is not in the block.** ``Block`` carries no ``blockhash`` and no
+    ``previousBlockhash``. A Solana block's hash is the PoH hash of its last
+    entry, so this reader follows ``entries[-1]`` to that ``Entry`` and base58s
+    its 32-byte ``hash``; ``previousBlockhash`` is the preceding block's own
+    derived value. That is what the upstream server does to answer ``getBlock``,
+    and on 2026-08-24 it reproduced three archival-RPC-confirmed blockhashes from
+    the published epoch-100 archive exactly.
+
+    **One forward pass, bounded memory.** A block's ``Entry`` nodes precede it and
+    follow the block before it, so entry hashes are buffered until the block that
+    needs them arrives and dropped immediately after: the peak is one slot's
+    entries, a few hundred, not an index over the whole archive. If that ordering
+    ever fails to hold, the last entry is simply absent from the buffer and this
+    reader says so rather than guessing -- see :meth:`_blockhash_of`.
+
+    **Nothing is skipped quietly.** Transactions, rewards and data frames are
+    passed over because they are not headers, but every node is counted by kind in
+    :attr:`census`, and any node that claims to be a block and then cannot produce
+    a complete header raises. A silently dropped block would present as a protocol
+    skip, which is the exact false finding this instrument exists to prevent.
+    """
+
+    def __init__(self, *, source_commit: str, version: str = "oldfaithful-tuple/1") -> None:
         if not source_commit:
             raise GroundTruthError("extractor source_commit must be pinned")
         self._identity = ExtractorIdentity(
@@ -283,15 +415,27 @@ class CarBlockHeaderExtractor:
             node_schema=BLOCK_NODE_SCHEMA,
             binary_sha256=None,
             validated_against_published_car=False,
+            # blockhash is read (an Entry's stored 32 bytes); previousBlockhash is
+            # computed from the preceding block's blockhash, because the archive
+            # does not store it. Any check that compares the two therefore cannot
+            # fail, and must not be counted as evidence.
+            derived_fields=("previousBlockhash",),
         )
+        self.census = ExtractionCensus()
 
     @property
     def identity(self) -> ExtractorIdentity:
         return self._identity
 
     def extract(self, blocks: Iterable[CarBlock]) -> Iterator[GroundTruthHeader]:
+        census = self.census = ExtractionCensus()
+        entry_hashes: dict[Cid, bytes] = {}
+        previous: GroundTruthHeader | None = None
+
         for block in blocks:
-            if block.cid.codec != 0x71:
+            census.nodes += 1
+            if block.cid.codec != DAG_CBOR_CODEC:
+                census.non_dag_cbor += 1
                 continue
             try:
                 node = block.decode()
@@ -299,27 +443,87 @@ class CarBlockHeaderExtractor:
                 raise GroundTruthError(
                     f"CAR block {block.cid.encode()} is not decodable DAG-CBOR: {exc}"
                 ) from None
-            if not isinstance(node, dict) or node.get("kind") != BLOCK_NODE_KIND:
+
+            kind = _node_kind(node)
+            if kind is None:
+                census.unkinded += 1
                 continue
-            missing = [
-                key
-                for key in ("slot", "blockhash", "previousBlockhash", "parentSlot")
-                if key not in node
-            ]
-            if missing:
-                raise GroundTruthError(
-                    f"block node {block.cid.encode()} is missing {', '.join(missing)}"
+            census.saw(kind)
+
+            if kind == ENTRY_NODE_KIND:
+                entry_hashes[block.cid] = _entry_hash(block, node)
+                census.entries_buffered_peak = max(
+                    census.entries_buffered_peak, len(entry_hashes)
                 )
-            slot = node["slot"]
-            parent_slot = node["parentSlot"]
-            if not isinstance(slot, int) or not isinstance(parent_slot, int):
-                raise GroundTruthError(f"block node {block.cid.encode()} has non-integer slots")
-            yield GroundTruthHeader(
-                slot=slot,
-                blockhash=node["blockhash"],
-                previous_blockhash=node["previousBlockhash"],
-                parent_slot=parent_slot,
+            elif kind == BLOCK_NODE_KIND:
+                header = self._header_of(block, node, entry_hashes, previous)
+                # The entries this block needed are the only ones any later block
+                # can need, so the buffer goes back to empty here. This is what
+                # keeps a 62.9 GB archive readable in a few hundred kilobytes.
+                entry_hashes.clear()
+                previous = header
+                yield header
+
+    # -- one block ---------------------------------------------------------
+
+    def _header_of(
+        self,
+        block: CarBlock,
+        node: list[Any],
+        entry_hashes: Mapping[Cid, bytes],
+        previous: GroundTruthHeader | None,
+    ) -> GroundTruthHeader:
+        where = block.cid.encode()
+        if len(node) != BLOCK_NODE_FIELDS:
+            raise GroundTruthError(
+                f"block node {where} has {len(node)} elements, not the "
+                f"{BLOCK_NODE_FIELDS} of the pinned schema"
             )
+        slot = _as_slot(node[1], f"block node {where} slot")
+        entries = node[3]
+        if not isinstance(entries, list) or not entries:
+            raise GroundTruthError(f"block node {where} at slot {slot} lists no entries")
+        if not all(isinstance(entry, Cid) for entry in entries):
+            raise GroundTruthError(f"block node {where} at slot {slot} has a non-CID entry link")
+
+        meta = node[4]
+        if not isinstance(meta, list) or len(meta) != SLOT_META_FIELDS:
+            raise GroundTruthError(
+                f"block node {where} at slot {slot} has a malformed meta tuple"
+            )
+        parent_slot = _as_slot(meta[0], f"block node {where} parent_slot")
+
+        # The archive stores parent_slot, and it stores the blocks in order. Those
+        # are two independent facts, so requiring them to agree is a real check --
+        # unlike the previousBlockhash chain, which this reader computes and could
+        # not contradict. Skipped slots do not disturb it: parent_slot names the
+        # last *produced* block, which is the previous block node.
+        if previous is not None and parent_slot != previous.slot:
+            raise GroundTruthError(
+                f"block at slot {slot} declares parent_slot {parent_slot}, but the "
+                f"preceding block in the archive is slot {previous.slot}"
+            )
+
+        return GroundTruthHeader(
+            slot=slot,
+            blockhash=self._blockhash_of(entries[-1], slot, where, entry_hashes),
+            previous_blockhash=None if previous is None else previous.blockhash,
+            parent_slot=parent_slot,
+        )
+
+    @staticmethod
+    def _blockhash_of(
+        last_entry: Cid, slot: int, where: str, entry_hashes: Mapping[Cid, bytes]
+    ) -> str:
+        digest = entry_hashes.get(last_entry)
+        if digest is None:
+            raise GroundTruthError(
+                f"block node {where} at slot {slot} refers to a last entry "
+                f"{last_entry.encode()} that did not appear before it in the archive; "
+                "this reader buffers one block's entries at a time and cannot resolve "
+                "a link that arrives out of order"
+            )
+        return base58_encode(digest)
 
 
 @dataclass(slots=True)
@@ -759,7 +963,7 @@ class CarCensus:
             for kind, count in sorted(self.node_kind_counts.items()):
                 lines.append(f"  {kind}: {count}")
         if self.key_signature_counts:
-            lines.append("dag-cbor map key signatures:")
+            lines.append("dag-cbor node signatures:")
             for signature, count in sorted(
                 self.key_signature_counts.items(), key=lambda item: (-item[1], item[0])
             )[:20]:
@@ -782,19 +986,27 @@ class CarCensus:
 
 
 def _matches_block_header_schema(node: object) -> bool:
-    if not isinstance(node, dict) or node.get("kind") != BLOCK_NODE_KIND:
+    """Whether a node is the ``Block`` tuple this build derives headers from.
+
+    Note what it deliberately does not look for: a blockhash. The archive carries
+    none, so a probe that required one would report the schema absent from an
+    archive that has it -- which is precisely what this predicate did until it was
+    measured against the published file.
+    """
+
+    if _node_kind(node) != BLOCK_NODE_KIND or len(node) != BLOCK_NODE_FIELDS:
         return False
-    required = ("slot", "blockhash", "previousBlockhash", "parentSlot")
-    if any(key not in node for key in required):
+    slot, entries, meta = node[1], node[3], node[4]
+    if isinstance(slot, bool) or not isinstance(slot, int):
         return False
-    return (
-        isinstance(node["slot"], int)
-        and not isinstance(node["slot"], bool)
-        and isinstance(node["parentSlot"], int)
-        and not isinstance(node["parentSlot"], bool)
-        and is_base58_hash(node["blockhash"])
-        and is_base58_hash(node["previousBlockhash"])
-    )
+    if not isinstance(entries, list) or not entries:
+        return False
+    if not all(isinstance(entry, Cid) for entry in entries):
+        return False
+    if not isinstance(meta, list) or len(meta) != SLOT_META_FIELDS:
+        return False
+    parent_slot = meta[0]
+    return not isinstance(parent_slot, bool) and isinstance(parent_slot, int)
 
 
 def probe_car(
@@ -849,14 +1061,22 @@ def probe_car(
                             signature_counts.get("<undecodable>", 0) + 1
                         )
                         node = None
-                    if isinstance(node, dict):
+                    tuple_kind = _node_kind(node)
+                    if tuple_kind is not None:
+                        # The real archive's shape: a positional array whose first
+                        # element is the kind. Reported by arity, because that is
+                        # what distinguishes the node types from one another.
+                        signature = f"tuple[{len(node)}]"
+                        signature_counts[signature] = signature_counts.get(signature, 0) + 1
+                        kind_counts[str(tuple_kind)] = kind_counts.get(str(tuple_kind), 0) + 1
+                        if _matches_block_header_schema(node):
+                            recognized += 1
+                    elif isinstance(node, dict):
                         signature = ",".join(sorted(node))
                         signature_counts[signature] = signature_counts.get(signature, 0) + 1
                         kind = node.get("kind")
                         label = str(kind) if isinstance(kind, int) else "<none>"
                         kind_counts[label] = kind_counts.get(label, 0) + 1
-                        if _matches_block_header_schema(node):
-                            recognized += 1
                     elif node is not None:
                         name = f"<{type(node).__name__}>"
                         signature_counts[name] = signature_counts.get(name, 0) + 1

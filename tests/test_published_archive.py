@@ -1,0 +1,186 @@
+"""The only tests here whose bytes this repository did not author.
+
+Every other CAR in this suite is built by ``cbor_encode`` from this repository's
+own idea of the node shape. That is how 421 tests stayed green while the
+extractor recognised nothing in the published archive: the idea was wrong, so the
+fixtures were wrong in the same direction, and agreement between them proved
+only that the mistake was consistent. It is REVIEW-LOG pattern ``P1`` --
+tidy fixtures hide the defects that matter -- in its most expensive form.
+
+``tests/data/epoch-100-head.car`` is a prefix of the real thing. Its 1,336 nodes
+were copied byte for byte out of the published 62.9 GB epoch-100 archive on
+2026-08-24 and wrapped in a fresh CAR v1 header; nothing inside was re-encoded.
+Because nodes are content addressed, every copied CID still verifies against its
+own bytes, so the archive is structurally genuine and not merely plausible.
+
+It carries the first three blocks of epoch 100 with all 757 of their entries and
+576 of their transactions, the ``rewards`` sentinel exactly as the archive spells
+it, and a ``block_height`` of null -- which is what an epoch from October 2020
+has, and which no fixture written from the schema alone would have thought to
+include.
+
+The oracle is independent of this code in both directions. The three blockhashes
+below were obtained from two archival RPC providers **before** the reader that
+derives them existed, so they cannot have been fitted to it; and the archive
+does not store them, so they cannot have been copied out of it either. They are
+the one place in this suite where agreement means something.
+"""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+from slot_audit.car import iter_car_blocks, read_car_header
+from slot_audit.evidence import sha256_file
+from slot_audit.groundtruth import (
+    BLOCK_NODE_KIND,
+    ENTRY_NODE_KIND,
+    CarBlockHeaderExtractor,
+    probe_car,
+)
+
+FIXTURE = Path(__file__).parent / "data" / "epoch-100-head.car"
+
+#: Carved 2026-08-24 from the archive whose own digest is
+#: 9f6d631833a8dfe0a4253ceede8e4af18a63603f0131a71ca5e947ba77eaec5a.
+FIXTURE_SHA256 = "87f90892ecab77928547b5526d10418cd68208a0116717823247045d5e483132"
+
+#: Confirmed against Helius and api.mainnet-beta.solana.com, three slots by two
+#: providers, all exact, before this extractor was written.
+RPC_CONFIRMED = {
+    43_200_000: "HVHEgGRbukDHtRysZFfbfy4ssdWKW1gDY6gsngCycrvf",
+    43_200_001: "J7UD9kKfgnFg6a2JngPhVvaZVrfc9mvBBgjY6uUB9dv6",
+    43_200_002: "HpcmotLus17wJha4XgTcuBWJt1yvLe6oSt9Bt1NWqQ3H",
+}
+
+#: The same two providers reported this for slot 43,200,000, and the epoch-100
+#: archive cannot supply it: the parent is slot 43,199,999, in epoch 99.
+EPOCH_99_BOUNDARY_BLOCKHASH = "47PrqQ4MJrT4G2GB7uHk5CdZadTKspB5HgDszzxHPJc2"
+
+SOURCE_COMMIT = "a69a0d2e189006608e3b73b7659a957b00b3567e"
+
+
+def _derive() -> list:
+    extractor = CarBlockHeaderExtractor(source_commit=SOURCE_COMMIT)
+    with FIXTURE.open("rb") as stream:
+        read_car_header(stream)
+        headers = list(extractor.extract(iter_car_blocks(stream, verify=True)))
+    return [headers, extractor]
+
+
+class PublishedBytesTests(unittest.TestCase):
+    def test_the_fixture_is_the_bytes_that_were_carved(self) -> None:
+        """If this fails, the fixture is not what the rest of this file claims."""
+
+        self.assertEqual(sha256_file(FIXTURE), FIXTURE_SHA256)
+
+    def test_every_node_is_addressed_by_its_own_bytes(self) -> None:
+        """Content addressing survived the carve, so the nodes are genuine."""
+
+        with FIXTURE.open("rb") as stream:
+            read_car_header(stream)
+            # iter_car_blocks(verify=True) raises on the first mismatch.
+            nodes = sum(1 for _ in iter_car_blocks(stream, verify=True))
+
+        self.assertEqual(nodes, 1_336)
+
+
+class DerivationAgainstPublishedBytesTests(unittest.TestCase):
+    def test_the_extractor_reproduces_the_rpc_confirmed_blockhashes(self) -> None:
+        """The claim this whole branch exists to support."""
+
+        headers, _ = _derive()
+
+        self.assertEqual(
+            {header.slot: header.blockhash for header in headers}, RPC_CONFIRMED
+        )
+
+    def test_the_derived_chain_links(self) -> None:
+        headers, _ = _derive()
+
+        self.assertEqual([header.slot for header in headers], sorted(RPC_CONFIRMED))
+        for child, parent in zip(headers[1:], headers[:-1], strict=True):
+            self.assertEqual(child.parent_slot, parent.slot)
+            self.assertEqual(child.previous_blockhash, parent.blockhash)
+
+    def test_the_first_block_has_no_previous_blockhash_in_this_archive(self) -> None:
+        """Absent, not invented.
+
+        Slot 43,200,000's parent is 43,199,999, which belongs to epoch 99 and is
+        not in this archive. Two providers report its hash as
+        ``47PrqQ4M...``, but taking that from RPC would make the anchor depend on
+        the thing the anchor exists to check.
+        """
+
+        headers, _ = _derive()
+
+        self.assertEqual(headers[0].slot, 43_200_000)
+        self.assertEqual(headers[0].parent_slot, 43_199_999)
+        self.assertIsNone(headers[0].previous_blockhash)
+        self.assertNotIn(EPOCH_99_BOUNDARY_BLOCKHASH, str(headers))
+
+    def test_the_census_accounts_for_every_node_it_passed_over(self) -> None:
+        headers, extractor = _derive()
+        census = extractor.census
+
+        self.assertEqual(census.nodes, 1_336)
+        self.assertEqual(census.by_kind[BLOCK_NODE_KIND], len(headers))
+        self.assertEqual(census.by_kind[ENTRY_NODE_KIND], 757)
+        self.assertEqual(census.by_kind[0], 576)  # transactions
+        self.assertEqual(census.unkinded, 0)
+        self.assertEqual(census.non_dag_cbor, 0)
+        self.assertEqual(
+            sum(census.by_kind.values()) + census.unkinded + census.non_dag_cbor,
+            census.nodes,
+        )
+
+    def test_the_entry_buffer_stays_the_size_of_one_block(self) -> None:
+        """What makes a 62.9 GB archive readable in one pass without an index."""
+
+        _, extractor = _derive()
+
+        # The first block carries 265 entries; nothing accumulates across blocks.
+        self.assertEqual(extractor.census.entries_buffered_peak, 265)
+
+    def test_the_extractor_records_which_field_it_computed(self) -> None:
+        """previousBlockhash is derived, so a check against it cannot fail."""
+
+        _, extractor = _derive()
+
+        self.assertEqual(extractor.identity.derived_fields, ("previousBlockhash",))
+        self.assertIn(
+            "previousBlockhash", extractor.identity.to_payload()["derived_fields"]
+        )
+        self.assertFalse(extractor.identity.validated_against_published_car)
+
+
+class ProbeAgainstPublishedBytesTests(unittest.TestCase):
+    def test_the_probe_recognises_the_published_shape(self) -> None:
+        """The command the README tells an operator to run before a real run."""
+
+        census = probe_car(FIXTURE)
+
+        self.assertTrue(census.schema_present)
+        self.assertEqual(census.recognized_block_nodes, len(RPC_CONFIRMED))
+        self.assertEqual(census.node_kind_counts[str(BLOCK_NODE_KIND)], 3)
+        self.assertIn("tuple[6]", census.key_signature_counts)
+        self.assertIn("is present in the scanned prefix", census.describe())
+
+    def test_a_prefix_shorter_than_one_block_reports_the_shape_absent(self) -> None:
+        """True, and a trap worth naming.
+
+        Entries precede the block that owns them, and the first block of this
+        archive is node 474. An operator who probes a short prefix is told the
+        shape is missing when it is merely further in.
+        """
+
+        census = probe_car(FIXTURE, max_blocks=100)
+
+        self.assertFalse(census.schema_present)
+        self.assertTrue(census.stopped_early)
+        self.assertIn("was NOT seen", census.describe())
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

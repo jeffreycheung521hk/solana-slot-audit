@@ -38,7 +38,11 @@ class BlockHeader:
 
     slot: int
     blockhash: str
-    previous_blockhash: str
+    # None only where the value genuinely does not exist: a ground-truth header
+    # whose parent block is outside the archive it was derived from. A provider's
+    # header always carries one, and `is_complete` is what keeps the difference
+    # from reaching a conclusive finding.
+    previous_blockhash: str | None
     parent_slot: int
     source: str
     evidence: tuple[EvidenceRef, ...] = ()

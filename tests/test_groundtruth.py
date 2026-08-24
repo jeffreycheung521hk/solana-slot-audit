@@ -3,17 +3,29 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from slot_audit.base58 import base58_encode
-from slot_audit.car import CarBlock, Cid, cbor_encode, encode_car
+from slot_audit.car import (
+    RAW_CODEC,
+    CarBlock,
+    Cid,
+    base58_decode,
+    cbor_encode,
+    encode_car,
+    iter_car_blocks,
+    read_car_header,
+)
 from slot_audit.evidence import EvidenceStore, sha256_hex
 from slot_audit.groundtruth import (
     BLOCK_NODE_KIND,
+    ENTRY_NODE_KIND,
     EPOCH_100_GROUND_TRUTH,
+    EPOCH_NODE_KIND,
     PINNED_EPOCH_GROUND_TRUTH,
     CarBlockHeaderExtractor,
     EpochGroundTruthSpec,
@@ -25,8 +37,12 @@ from slot_audit.groundtruth import (
 from slot_audit.negative_controls import build_simulated_epoch
 
 
+def _digest(label: str) -> bytes:
+    return hashlib.sha256(label.encode()).digest()
+
+
 def _hash(label: str) -> str:
-    return base58_encode(hashlib.sha256(label.encode()).digest())
+    return base58_encode(_digest(label))
 
 
 def build_archive(headers: list[GroundTruthHeader], *, epoch: int) -> tuple[bytes, Cid]:
@@ -34,22 +50,35 @@ def build_archive(headers: list[GroundTruthHeader], *, epoch: int) -> tuple[byte
 
     blocks: list[CarBlock] = []
     child_cids: list[Cid] = []
-    for header in headers:
-        data = cbor_encode(
-            {
-                "kind": BLOCK_NODE_KIND,
-                "slot": header.slot,
-                "blockhash": header.blockhash,
-                "previousBlockhash": header.previous_blockhash,
-                "parentSlot": header.parent_slot,
-            }
-        )
+
+    def emit(node: object) -> Cid:
+        data = cbor_encode(node)
         cid = Cid.for_data(data)
         blocks.append(CarBlock(cid=cid, data=data))
-        child_cids.append(cid)
-    root_data = cbor_encode({"kind": 4, "epoch": epoch, "subsets": child_cids})
-    root_cid = Cid.for_data(root_data)
-    blocks.insert(0, CarBlock(cid=root_cid, data=root_data))
+        return cid
+
+    for header in headers:
+        # A block's hash lives where the archive puts it -- in the last of its
+        # entries -- so the header's blockhash is decoded back to the 32 bytes an
+        # Entry carries. A fixture that stored it on the block would let a reader
+        # pass here and find nothing in the published file.
+        entry_cids = [
+            emit([ENTRY_NODE_KIND, 12_500, _digest(f"lead/{header.slot}"), []]),
+            emit([ENTRY_NODE_KIND, 12_500, base58_decode(header.blockhash), []]),
+        ]
+        child_cids.append(
+            emit(
+                [
+                    BLOCK_NODE_KIND,
+                    header.slot,
+                    [[0, -1]],
+                    entry_cids,
+                    [header.parent_slot, 1_603_254_141, None],
+                    Cid(1, RAW_CODEC, 0x00, b""),
+                ]
+            )
+        )
+    root_cid = emit([EPOCH_NODE_KIND, epoch, child_cids])
     return encode_car([root_cid], blocks), root_cid
 
 
@@ -439,7 +468,11 @@ class RejectedAnchorTests(DerivationTestCase):
             slot=self.epoch.spec.last_slot + 5,
             blockhash=_hash("stray"),
             previous_blockhash=_hash("stray-parent"),
-            parent_slot=self.epoch.spec.last_slot,
+            # The archive must be internally consistent for the range gate to be
+            # what fails: a stray block whose parent is not the block before it
+            # would be refused by the extractor first, and this test would then
+            # be measuring the wrong refusal.
+            parent_slot=max(self.epoch.headers),
         )
         headers = [self.epoch.predecessor, *self.epoch.headers.values(), stray]
         archive, root = build_archive(headers, epoch=self.epoch.spec.epoch)
@@ -500,7 +533,7 @@ class SchemaProbeTests(DerivationTestCase):
     """The probe answers a question about the file; it asserts nothing."""
 
     def test_the_probe_finds_the_shape_this_build_derives_from(self) -> None:
-        from slot_audit.groundtruth import BLOCK_NODE_SCHEMA, probe_car
+        from slot_audit.groundtruth import BLOCK_NODE_FIELDS, BLOCK_NODE_SCHEMA, probe_car
 
         census = probe_car(self.car_path)
 
@@ -511,10 +544,8 @@ class SchemaProbeTests(DerivationTestCase):
         )
         self.assertEqual(census.declared_roots, (self.epoch.spec.car_root_cid,))
         self.assertTrue(census.root_seen)
-        self.assertIn(
-            "blockhash,kind,parentSlot,previousBlockhash,slot",
-            census.key_signature_counts,
-        )
+        self.assertIn(f"tuple[{BLOCK_NODE_FIELDS}]", census.key_signature_counts)
+        self.assertIn(str(BLOCK_NODE_KIND), census.node_kind_counts)
         self.assertIn("the shape this build derives from is present", census.describe())
 
     def test_an_archive_without_the_shape_is_reported_as_such(self) -> None:
@@ -587,6 +618,214 @@ class SchemaProbeTests(DerivationTestCase):
 
         with self.assertRaisesRegex(GroundTruthError, "not a readable CAR"):
             probe_car(path)
+
+
+class ExtractorRefusalTests(unittest.TestCase):
+    """Every way a block can fail to describe itself, and the refusal it earns.
+
+    None of these may be a skip. A block that quietly disappears from ground truth
+    is indistinguishable, downstream, from a slot the protocol never produced --
+    which is the single false finding this instrument exists to prevent. So each
+    malformation below is required to stop the derivation, and each of these tests
+    exists because removing the guard it covers left the suite green.
+    """
+
+    COMMIT = "c0000000000000000000000000000000000000c1"
+    SENTINEL = Cid(1, RAW_CODEC, 0x00, b"")
+
+    def entry(self, label: str) -> list:
+        return [ENTRY_NODE_KIND, 12_500, _digest(label), []]
+
+    def block(self, slot: int, entry_cids: list[Cid], *, parent: int | None = None) -> list:
+        return [
+            BLOCK_NODE_KIND,
+            slot,
+            [[0, -1]],
+            entry_cids,
+            [slot - 1 if parent is None else parent, 1_603_254_141, None],
+            self.SENTINEL,
+        ]
+
+    def cid_of(self, node: object) -> Cid:
+        return Cid.for_data(cbor_encode(node))
+
+    def extract(self, nodes: list[object]) -> list[GroundTruthHeader]:
+        blocks = [
+            CarBlock(cid=Cid.for_data(cbor_encode(node)), data=cbor_encode(node))
+            for node in nodes
+        ]
+        stream = io.BytesIO(encode_car([blocks[-1].cid], blocks))
+        read_car_header(stream)
+        extractor = CarBlockHeaderExtractor(source_commit=self.COMMIT)
+        return list(extractor.extract(iter_car_blocks(stream, verify=True)))
+
+    # -- the happy path these malformations are measured against ------------
+
+    def test_a_well_formed_pair_yields_one_header(self) -> None:
+        entry = self.entry("a")
+        headers = self.extract([entry, self.block(10, [self.cid_of(entry)])])
+
+        self.assertEqual(len(headers), 1)
+        self.assertEqual(headers[0].slot, 10)
+        self.assertEqual(headers[0].blockhash, base58_encode(_digest("a")))
+        self.assertIsNone(headers[0].previous_blockhash)
+
+    # -- the block node ------------------------------------------------------
+
+    def test_a_block_tuple_of_the_wrong_arity_is_refused(self) -> None:
+        entry = self.entry("a")
+        short = self.block(10, [self.cid_of(entry)])[:-1]
+
+        with self.assertRaisesRegex(GroundTruthError, "elements, not the 6"):
+            self.extract([entry, short])
+
+    def test_a_block_listing_no_entries_is_refused(self) -> None:
+        entry = self.entry("a")
+
+        with self.assertRaisesRegex(GroundTruthError, "lists no entries"):
+            self.extract([entry, self.block(10, [])])
+
+    def test_a_block_whose_entry_link_is_not_a_cid_is_refused(self) -> None:
+        entry = self.entry("a")
+        node = self.block(10, [self.cid_of(entry)])
+        node[3] = ["not-a-cid"]
+
+        with self.assertRaisesRegex(GroundTruthError, "non-CID entry link"):
+            self.extract([entry, node])
+
+    def test_a_block_with_a_malformed_meta_tuple_is_refused(self) -> None:
+        entry = self.entry("a")
+        node = self.block(10, [self.cid_of(entry)])
+        node[4] = [9]  # parent_slot only; no blocktime, no block height
+
+        with self.assertRaisesRegex(GroundTruthError, "malformed meta tuple"):
+            self.extract([entry, node])
+
+    def test_a_block_with_a_non_integer_slot_is_refused(self) -> None:
+        entry = self.entry("a")
+        node = self.block(10, [self.cid_of(entry)])
+        node[1] = True  # a bool is an int in Python; it is not a slot
+
+        with self.assertRaisesRegex(GroundTruthError, "slot is not an integer"):
+            self.extract([entry, node])
+
+    # -- the chain -----------------------------------------------------------
+
+    def test_a_parent_slot_that_is_not_the_preceding_block_is_refused(self) -> None:
+        """The one chain check that is not true by construction.
+
+        previousBlockhash is computed from the preceding block, so comparing them
+        proves nothing. parent_slot is stored in the archive and the ordering is
+        independent of it, so requiring those to agree is a real check -- and it
+        is the only one this reader has.
+        """
+
+        first, second = self.entry("a"), self.entry("b")
+        nodes = [
+            first,
+            self.block(10, [self.cid_of(first)]),
+            second,
+            self.block(20, [self.cid_of(second)], parent=17),
+        ]
+
+        with self.assertRaisesRegex(GroundTruthError, "preceding block in the archive is slot 10"):
+            self.extract(nodes)
+
+    def test_skipped_slots_do_not_disturb_the_parent_check(self) -> None:
+        """parent_slot names the last *produced* block, not the last position."""
+
+        first, second = self.entry("a"), self.entry("b")
+        headers = self.extract(
+            [
+                first,
+                self.block(10, [self.cid_of(first)]),
+                second,
+                self.block(20, [self.cid_of(second)], parent=10),
+            ]
+        )
+
+        self.assertEqual([header.slot for header in headers], [10, 20])
+        self.assertEqual(headers[1].previous_blockhash, headers[0].blockhash)
+
+    # -- the entry buffer ----------------------------------------------------
+
+    def test_a_last_entry_that_did_not_precede_the_block_is_refused(self) -> None:
+        """The buffering assumption, made falsifiable.
+
+        This is the failure that would appear if the archive were ever written in
+        a different order. It must be an error and not a guess, because guessing
+        would put a wrong blockhash into the anchor.
+        """
+
+        orphan = self.entry("elsewhere")
+        entry = self.entry("a")
+        node = self.block(10, [self.cid_of(entry), self.cid_of(orphan)])
+
+        with self.assertRaisesRegex(GroundTruthError, "did not appear before it"):
+            self.extract([entry, node])
+
+    def test_the_buffer_is_dropped_between_blocks(self) -> None:
+        """An entry belonging to an earlier block must not resolve a later one."""
+
+        first, second = self.entry("a"), self.entry("b")
+        nodes = [
+            first,
+            self.block(10, [self.cid_of(first)]),
+            second,
+            # References the FIRST block's entry, which has been dropped.
+            self.block(20, [self.cid_of(first)], parent=10),
+        ]
+
+        with self.assertRaisesRegex(GroundTruthError, "did not appear before it"):
+            self.extract(nodes)
+
+    # -- the entry node ------------------------------------------------------
+
+    def test_an_entry_tuple_of_the_wrong_arity_is_refused(self) -> None:
+        entry = self.entry("a")[:-1]
+
+        with self.assertRaisesRegex(GroundTruthError, "elements, not the 4"):
+            self.extract([entry, self.block(10, [self.cid_of(entry)])])
+
+    def test_an_entry_whose_hash_is_not_32_bytes_is_refused(self) -> None:
+        entry = self.entry("a")
+        entry[2] = b"\x01" * 31
+
+        with self.assertRaisesRegex(GroundTruthError, "32-byte hash"):
+            self.extract([entry, self.block(10, [self.cid_of(entry)])])
+
+    # -- what is not a node at all -------------------------------------------
+
+    def test_a_bool_in_the_kind_position_is_not_a_kind(self) -> None:
+        """``True`` is an ``int`` in Python and ``True == 1``, which is an Entry.
+
+        The impostor is the block's own last entry, so the consequence is not
+        academic: a reader that accepted it would put its bytes into the anchor as
+        a real blockhash. The first version of this test placed the impostor where
+        nothing referenced it, and the mutant that removes the guard survived.
+        """
+
+        impostor = [True, 12_500, _digest("impostor"), []]
+
+        with self.assertRaisesRegex(GroundTruthError, "did not appear before it"):
+            self.extract([impostor, self.block(10, [self.cid_of(impostor)])])
+
+    def test_nodes_that_are_not_tuples_are_counted_not_ignored(self) -> None:
+        entry = self.entry("a")
+        extractor = CarBlockHeaderExtractor(source_commit=self.COMMIT)
+        nodes = [{"kind": 2, "slot": 10}, entry, self.block(10, [self.cid_of(entry)])]
+        blocks = [
+            CarBlock(cid=Cid.for_data(cbor_encode(node)), data=cbor_encode(node))
+            for node in nodes
+        ]
+        stream = io.BytesIO(encode_car([blocks[-1].cid], blocks))
+        read_car_header(stream)
+
+        headers = list(extractor.extract(iter_car_blocks(stream, verify=True)))
+
+        self.assertEqual(len(headers), 1)
+        self.assertEqual(extractor.census.unkinded, 1)
+        self.assertEqual(extractor.census.nodes, 3)
 
 
 if __name__ == "__main__":  # pragma: no cover

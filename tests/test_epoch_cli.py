@@ -151,7 +151,9 @@ class ProbeCarCommandTests(unittest.TestCase):
         code, output = _run(["probe-car", "--car", str(self.car_path)])
 
         self.assertEqual(code, EXIT_COMPLETE)
-        self.assertIn("slot-audit/oldfaithful-block-header-v1", output)
+        from slot_audit.groundtruth import BLOCK_NODE_SCHEMA
+
+        self.assertIn(BLOCK_NODE_SCHEMA, output)
         self.assertIn("is present in the scanned prefix", output)
 
     def test_a_non_matching_archive_exits_non_zero_and_says_why(self) -> None:
@@ -171,13 +173,19 @@ class ProbeCarCommandTests(unittest.TestCase):
     def test_the_json_form_is_machine_readable(self) -> None:
         import json as _json
 
+        from slot_audit.negative_controls import CONTROL_ENTRIES_PER_BLOCK
+
+        # A block's entries precede it, so a prefix has to be long enough to
+        # reach the first block node. It is exactly this that makes a short
+        # probe of the real archive report the schema absent when it is present.
+        prefix = CONTROL_ENTRIES_PER_BLOCK + 1
         code, output = _run(
-            ["probe-car", "--car", str(self.car_path), "--max-blocks", "3", "--json"]
+            ["probe-car", "--car", str(self.car_path), "--max-blocks", str(prefix), "--json"]
         )
 
         payload = _json.loads(output)
         self.assertEqual(code, EXIT_COMPLETE)
-        self.assertEqual(payload["blocks_scanned"], 3)
+        self.assertEqual(payload["blocks_scanned"], prefix)
         self.assertTrue(payload["stopped_early"])
         self.assertIn("schema_present", payload)
 

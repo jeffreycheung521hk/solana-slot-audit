@@ -301,10 +301,15 @@ def reconstruct_ground_truth(evidence_dir: str | Path) -> GroundTruth:
         if not line.strip():
             continue
         row = json.loads(line)
+        # `str()` on a null previousBlockhash yields the four characters "None",
+        # which is neither the value nor an error. The field is genuinely absent
+        # for a block whose parent is outside the archive, so it is carried as
+        # absent rather than coerced into a hash-shaped lie.
+        previous = row["previousBlockhash"]
         header = GroundTruthHeader(
             slot=int(row["slot"]),
             blockhash=str(row["blockhash"]),
-            previous_blockhash=str(row["previousBlockhash"]),
+            previous_blockhash=None if previous is None else str(previous),
             parent_slot=int(row["parentSlot"]),
         )
         if header.slot == spec.predecessor_boundary_slot:

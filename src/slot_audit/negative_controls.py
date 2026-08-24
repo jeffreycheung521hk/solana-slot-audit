@@ -36,7 +36,7 @@ from pydantic import SecretStr
 from .assessment import GateStatus
 from .audit import AuditRun, NegativeControlResult, run_epoch_audit
 from .base58 import base58_encode
-from .car import CarBlock, Cid, cbor_encode, encode_car
+from .car import RAW_CODEC, CarBlock, Cid, cbor_encode, encode_car
 from .config import (
     ContinuityConfig,
     EpochAuditConfig,
@@ -53,6 +53,8 @@ from .continuity import LinkOutcome
 from .evidence import EvidenceStore, endpoint_fingerprint, endpoint_host_fingerprint, utc_now
 from .groundtruth import (
     BLOCK_NODE_KIND,
+    ENTRY_NODE_KIND,
+    EPOCH_NODE_KIND,
     CarBlockHeaderExtractor,
     ConstantProvenance,
     EpochGroundTruthSpec,
@@ -75,8 +77,26 @@ _SKIPPED_SLOT_ERROR = (
 )
 
 
+def _deterministic_digest(label: str) -> bytes:
+    return hashlib.sha256(label.encode("utf-8")).digest()
+
+
 def _deterministic_hash(label: str) -> str:
-    return base58_encode(hashlib.sha256(label.encode("utf-8")).digest())
+    return base58_encode(_deterministic_digest(label))
+
+
+#: Entries per simulated block. More than one on purpose: "the last entry" has to
+#: be a choice the reader makes, not the only entry there was.
+CONTROL_ENTRIES_PER_BLOCK = 3
+
+#: Any fixed time; the fixture asserts nothing about it, but the real archive
+#: carries one and a tuple that omitted it would not be the real shape.
+CONTROL_BLOCKTIME = 1_603_254_141
+
+#: The "this block has no rewards" link, exactly as the published archive spells
+#: it: raw codec, identity multihash, empty digest. Kept here so that the fixture
+#: exercises the CID the reader must carry rather than a convenient stand-in.
+CONTROL_REWARDS_SENTINEL = Cid(1, RAW_CODEC, 0x00, b"")
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,10 +141,12 @@ def build_simulated_epoch(
         raise ValueError("could not build the requested produced-block count")
 
     predecessor_slot = first_slot - 1
+    # Nothing precedes the boundary block inside this archive, and the archive is
+    # the only thing a derivation may read, so its previousBlockhash is absent.
     predecessor = GroundTruthHeader(
         slot=predecessor_slot,
         blockhash=_deterministic_hash(f"block/{predecessor_slot}"),
-        previous_blockhash=_deterministic_hash(f"block/{predecessor_slot - 1}"),
+        previous_blockhash=None,
         parent_slot=predecessor_slot - 1,
     )
     headers: dict[int, GroundTruthHeader] = {}
@@ -139,24 +161,43 @@ def build_simulated_epoch(
         headers[slot] = header
         parent = header
 
+    # The archive is written the way the published one is: every node a positional
+    # tuple, a block's entries emitted immediately before the block that owns
+    # them, and the epoch node last. A fixture that arranged any of that
+    # differently would let a reader pass here and fail on the real file.
     blocks: list[CarBlock] = []
     child_cids: list[Cid] = []
-    for header in (predecessor, *(headers[slot] for slot in produced_slots)):
-        node = {
-            "kind": BLOCK_NODE_KIND,
-            "slot": header.slot,
-            "blockhash": header.blockhash,
-            "previousBlockhash": header.previous_blockhash,
-            "parentSlot": header.parent_slot,
-        }
+
+    def _emit(node: object) -> Cid:
         data = cbor_encode(node)
         cid = Cid.for_data(data)
         blocks.append(CarBlock(cid=cid, data=data))
-        child_cids.append(cid)
-    root_node = {"kind": 4, "epoch": epoch, "subsets": child_cids}
-    root_data = cbor_encode(root_node)
-    root_cid = Cid.for_data(root_data)
-    blocks.insert(0, CarBlock(cid=root_cid, data=root_data))
+        return cid
+
+    for header in (predecessor, *(headers[slot] for slot in produced_slots)):
+        entry_cids: list[Cid] = []
+        for index in range(CONTROL_ENTRIES_PER_BLOCK):
+            # The block's hash is its LAST entry's hash, so only that entry is
+            # labelled for the block; the others exist to make "the last one" a
+            # real selection rather than the only candidate.
+            last = index == CONTROL_ENTRIES_PER_BLOCK - 1
+            label = f"block/{header.slot}" if last else f"entry/{header.slot}/{index}"
+            entry_cids.append(
+                _emit([ENTRY_NODE_KIND, 12_500, _deterministic_digest(label), []])
+            )
+        child_cids.append(
+            _emit(
+                [
+                    BLOCK_NODE_KIND,
+                    header.slot,
+                    [[0, -1]],
+                    entry_cids,
+                    [header.parent_slot, CONTROL_BLOCKTIME, None],
+                    CONTROL_REWARDS_SENTINEL,
+                ]
+            )
+        )
+    root_cid = _emit([EPOCH_NODE_KIND, epoch, child_cids])
     car_bytes = encode_car([root_cid], blocks)
 
     spec = EpochGroundTruthSpec(
