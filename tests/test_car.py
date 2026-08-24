@@ -7,6 +7,7 @@ import io
 import unittest
 
 from slot_audit.car import (
+    RAW_CODEC,
     CarBlock,
     CarError,
     CborError,
@@ -166,6 +167,82 @@ class Base58Tests(unittest.TestCase):
     def test_invalid_alphabet_is_rejected(self) -> None:
         with self.assertRaises(CarError):
             base58_decode("0")
+
+
+class UnverifiableCidTests(unittest.TestCase):
+    """The line between a CID this reader checks and one it only carries.
+
+    Measured against the published epoch-100 archive on 2026-08-24: every
+    ``Block`` node carries ``rewards`` as an identity-multihash, zero-length-digest
+    CID when the block has no rewards, and refusing to parse it made 390 of the
+    first 200,000 nodes -- every ``Block`` node -- undecodable.
+    """
+
+    #: The sentinel observed verbatim in the real archive.
+    SENTINEL = Cid(1, RAW_CODEC, 0x00, b"")
+
+    def test_a_link_this_reader_cannot_verify_is_carried_not_refused(self) -> None:
+        self.assertFalse(self.SENTINEL.is_verifiable)
+        self.assertEqual(self.SENTINEL.codec, RAW_CODEC)
+        self.assertEqual(self.SENTINEL.digest, b"")
+
+    def test_a_sha256_cid_must_still_carry_a_32_byte_digest(self) -> None:
+        with self.assertRaisesRegex(CarError, "32 bytes"):
+            Cid(1, 0x71, 0x12, b"\x00" * 31)
+
+    def test_matches_refuses_to_answer_rather_than_answering_no(self) -> None:
+        # A False here would read as "these bytes are wrong" when the truth is
+        # "this reader cannot tell", which is the quiet wrong answer the module
+        # exists to refuse.
+        with self.assertRaisesRegex(CarError, "cannot be verified"):
+            self.SENTINEL.matches(b"anything")
+
+    def test_a_pinned_cid_must_be_verifiable(self) -> None:
+        with self.assertRaisesRegex(CarError, "pinned CID must be verifiable"):
+            Cid.decode(self.SENTINEL.encode())
+
+    def test_a_section_addressed_by_an_unverifiable_cid_is_refused(self) -> None:
+        payload = cbor_encode([2, 43_200_000])
+        good = CarBlock(cid=Cid.for_data(payload), data=payload)
+        bad = CarBlock(cid=self.SENTINEL, data=payload)
+        archive = encode_car([good.cid], [good, bad])
+
+        stream = io.BytesIO(archive)
+        read_car_header(stream)
+        with self.assertRaisesRegex(CarError, "cannot verify"):
+            list(iter_car_blocks(stream, verify=True))
+
+    def test_a_root_that_cannot_be_verified_is_refused(self) -> None:
+        payload = cbor_encode([2, 43_200_000])
+        block = CarBlock(cid=Cid.for_data(payload), data=payload)
+        archive = encode_car([self.SENTINEL], [block])
+
+        with self.assertRaisesRegex(CarError, "cannot verify"):
+            read_car_header(io.BytesIO(archive))
+
+    def test_a_block_node_carrying_the_rewards_sentinel_decodes(self) -> None:
+        # The shape is the upstream one: rpcpool/yellowstone-faithful
+        # ledger.ipldsch, every type "representation tuple".
+        entry_payload = cbor_encode([1, 12_500, b"\x07" * 32, []])
+        entry_cid = Cid.for_data(entry_payload)
+        node = [
+            2,                                        # kind
+            43_200_000,                               # slot
+            [[0, -1], [1, -1]],                       # shredding
+            [entry_cid],                              # entries
+            [43_199_999, 1_603_254_141, None],        # meta
+            self.SENTINEL,                            # rewards
+        ]
+        payload = cbor_encode(node)
+
+        decoded = cbor_decode(payload)
+
+        self.assertEqual(decoded[0], 2)
+        self.assertEqual(decoded[1], 43_200_000)
+        self.assertEqual(decoded[3], [entry_cid])
+        self.assertEqual(decoded[4], [43_199_999, 1_603_254_141, None])
+        self.assertEqual(decoded[5], self.SENTINEL)
+        self.assertFalse(decoded[5].is_verifiable)
 
 
 if __name__ == "__main__":  # pragma: no cover

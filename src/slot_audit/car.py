@@ -80,7 +80,30 @@ def is_base58_hash(value: object) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Cid:
-    """A CIDv1 with an explicit codec and sha2-256 multihash."""
+    """A CIDv1 this reader can either verify or merely carry.
+
+    Two different things wear this type, and treating them as one made the reader
+    unable to read the archive it was written for:
+
+    * a CID that **addresses a section of this CAR**, which must be sha2-256 so the
+      section's bytes can be checked against it -- content addressing is the
+      property every other guarantee here rests on; and
+    * a CID that only **appears as a link inside a payload**, which this reader
+      never checks against anything, because the block it names need not be in
+      this archive at all.
+
+    Old Faithful's ``Block`` node carries exactly such a link: ``rewards`` is an
+    identity-multihash, zero-length-digest CID for a block that has no rewards.
+    Refusing to *parse* that CID meant refusing to decode any ``Block`` node in
+    the published epoch-100 archive -- so the multihash policy has moved out of
+    this constructor and to the places that actually verify something.
+    :attr:`is_verifiable` says whether a CID can be checked at all, :meth:`matches`
+    refuses to answer for one that cannot, and the section, root and configuration
+    paths each demand one that can.
+
+    Parsing stays strict in every other respect: only CIDv1, and a sha2-256
+    multihash must carry a 32-byte digest or it is not one.
+    """
 
     version: int
     codec: int
@@ -90,10 +113,14 @@ class Cid:
     def __post_init__(self) -> None:
         if self.version != 1:
             raise CarError("only CIDv1 is supported")
-        if self.multihash_code != SHA2_256:
-            raise CarError("only sha2-256 multihashes are supported")
-        if len(self.digest) != 32:
+        if self.multihash_code == SHA2_256 and len(self.digest) != 32:
             raise CarError("sha2-256 digest must be 32 bytes")
+
+    @property
+    def is_verifiable(self) -> bool:
+        """True only when this reader can check bytes against this CID."""
+
+        return self.multihash_code == SHA2_256
 
     @property
     def bytes(self) -> bytes:
@@ -127,6 +154,13 @@ class Cid:
         cid, offset = _read_cid(raw, 0)
         if offset != len(raw):
             raise CarError("CID has trailing bytes")
+        if not cid.is_verifiable:
+            # A CID written into configuration is there to be checked against an
+            # archive. One that cannot be checked would pin nothing.
+            raise CarError(
+                f"a pinned CID must be verifiable, but multihash "
+                f"0x{cid.multihash_code:02x} cannot be checked against bytes"
+            )
         return cid
 
     @classmethod
@@ -134,6 +168,19 @@ class Cid:
         return cls(1, codec, SHA2_256, hashlib.sha256(data).digest())
 
     def matches(self, data: bytes) -> bool:
+        """Whether ``data`` is the content this CID addresses.
+
+        Raises rather than answering for a CID this reader cannot verify. A
+        ``False`` there would read as "the bytes are wrong" when the truth is
+        "this reader cannot tell", and that is the kind of quiet wrong answer
+        the rest of this module exists to refuse.
+        """
+
+        if not self.is_verifiable:
+            raise CarError(
+                f"a CID with multihash 0x{self.multihash_code:02x} cannot be verified "
+                "by this reader; it may be carried as a link but never checked"
+            )
         return hashlib.sha256(data).digest() == self.digest
 
 
@@ -372,6 +419,13 @@ def read_car_header(stream: BinaryIO) -> CarHeader:
     for root in roots:
         if not isinstance(root, Cid):
             raise CarError("CAR roots must be CIDs")
+        if not root.is_verifiable:
+            # The root is looked for inside the archive and checked against its
+            # own bytes; a root that cannot be checked cannot anchor anything.
+            raise CarError(
+                f"CAR root {root.encode()} uses multihash "
+                f"0x{root.multihash_code:02x}, which this reader cannot verify"
+            )
     return CarHeader(version=1, roots=tuple(roots))
 
 
@@ -394,8 +448,17 @@ def iter_car_blocks(stream: BinaryIO, *, verify: bool = True) -> Iterator[CarBlo
             raise CarError("CAR block section is truncated")
         cid, offset = _read_cid(section, 0)
         data = section[offset:]
-        if verify and not cid.matches(data):
-            raise CarError(f"CAR block {cid.encode()} does not match its own bytes")
+        if verify:
+            if not cid.is_verifiable:
+                # Links inside a payload may carry any multihash; a CID that
+                # addresses a section of this archive may not, because that is
+                # the one this pass exists to check.
+                raise CarError(
+                    f"a CAR section is addressed by multihash "
+                    f"0x{cid.multihash_code:02x}, which this reader cannot verify"
+                )
+            if not cid.matches(data):
+                raise CarError(f"CAR block {cid.encode()} does not match its own bytes")
         yield CarBlock(cid=cid, data=data)
 
 

@@ -1524,6 +1524,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | W4 resume wired in | `w4c3-wire-resume` | `5eaf1fb` | `bac26ed` | 08-23 | `U8`, `U9` | 446 |
 | — scope removal | — | — | — | 08-23 | `U10`, `L9`; token pass removed, `L8` rewritten | 418 |
 | — freeze exception | — | — | — | 08-23 | `--resume` wired; blocked, pinned as `L10` | 421 |
+| CAR reader / unverifiable links | `car-reader-carries-cids-it-cannot-verify` | — | — | 08-24 | measured against the real epoch-100 archive: no `Block` node decoded at all; awaiting review | 428 |
 
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
