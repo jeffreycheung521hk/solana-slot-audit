@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import json
@@ -284,7 +285,7 @@ class SuccessfulDerivationTests(DerivationTestCase):
                 "predecessor_boundary_row",
                 "produced_block_count",
                 "skipped_slot_count",
-                "predecessor_header_available",
+                "boundary_evidence_consistent",
                 "derived_artifact_retained",
             },
         )
@@ -449,12 +450,10 @@ class RejectedAnchorTests(DerivationTestCase):
         archive, root = build_archive(headers, epoch=self.epoch.spec.epoch)
         path = self.tmp_path / "short.car"
         path.write_bytes(archive)
-        spec = EpochGroundTruthSpec(
-            **{
-                **self.epoch.spec.to_payload(),
-                "car_root_cid": root.encode(),
-                "car_sha256": sha256_hex(archive),
-            }
+        # `**spec.to_payload()` would rebuild provenance as a plain dict, which
+        # only stays invisible while the derivation fails before touching it.
+        spec = dataclasses.replace(
+            self.epoch.spec, car_root_cid=root.encode(), car_sha256=sha256_hex(archive)
         )
 
         truth = self.derive(spec=spec, path=path)
@@ -478,12 +477,10 @@ class RejectedAnchorTests(DerivationTestCase):
         archive, root = build_archive(headers, epoch=self.epoch.spec.epoch)
         path = self.tmp_path / "stray.car"
         path.write_bytes(archive)
-        spec = EpochGroundTruthSpec(
-            **{
-                **self.epoch.spec.to_payload(),
-                "car_root_cid": root.encode(),
-                "car_sha256": sha256_hex(archive),
-            }
+        # `**spec.to_payload()` would rebuild provenance as a plain dict, which
+        # only stays invisible while the derivation fails before touching it.
+        spec = dataclasses.replace(
+            self.epoch.spec, car_root_cid=root.encode(), car_sha256=sha256_hex(archive)
         )
 
         truth = self.derive(spec=spec, path=path)
@@ -491,25 +488,34 @@ class RejectedAnchorTests(DerivationTestCase):
         self.assertFalse(truth.verified)
         self.assertEqual({step.step for step in truth.failures}, {"in_range_only"})
 
-    def test_an_archive_without_the_predecessor_row_is_unverified(self) -> None:
+    def test_an_archive_without_the_boundary_row_still_covers_its_own_epoch(self) -> None:
+        """The behaviour this branch exists to change.
+
+        A published single-epoch archive cannot contain the block before its
+        epoch. Requiring it to left the anchor unverified -- which said that the
+        epoch's own produced blocks could not be trusted because of one row that
+        belongs to a different epoch. The boundary is a separate question, and
+        `boundary_parent_verified` is where it is now asked.
+        """
+
         headers = list(self.epoch.headers.values())
         archive, root = build_archive(headers, epoch=self.epoch.spec.epoch)
-        path = self.tmp_path / "no-predecessor.car"
+        path = self.tmp_path / "no-boundary.car"
         path.write_bytes(archive)
-        spec = EpochGroundTruthSpec(
-            **{
-                **self.epoch.spec.to_payload(),
-                "car_root_cid": root.encode(),
-                "car_sha256": sha256_hex(archive),
-            }
+        # `**spec.to_payload()` would rebuild provenance as a plain dict, which
+        # only stays invisible while the derivation fails before touching it.
+        spec = dataclasses.replace(
+            self.epoch.spec, car_root_cid=root.encode(), car_sha256=sha256_hex(archive)
         )
 
         truth = self.derive(spec=spec, path=path)
 
-        self.assertFalse(truth.verified)
-        self.assertEqual(
-            {step.step for step in truth.failures}, {"predecessor_header_available"}
-        )
+        self.assertTrue(truth.verified)
+        self.assertEqual(truth.failures, ())
+        self.assertEqual(truth.produced_count, spec.produced_blocks)
+        self.assertIsNone(truth.boundary)
+        self.assertIsNone(truth.predecessor_header)
+        self.assertEqual(truth.filtered_predecessor_rows, 0)
 
     def test_a_corrupted_archive_byte_fails_block_integrity(self) -> None:
         corrupted = bytearray(self.epoch.car_bytes)

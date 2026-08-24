@@ -54,10 +54,12 @@ from .evidence import (
     utc_now,
 )
 from .groundtruth import (
+    BoundaryEvidence,
     CarBlockHeaderExtractor,
     EpochGroundTruthSpec,
     GroundTruth,
     GroundTruthExtractor,
+    GroundTruthHeader,
     derive_ground_truth,
     pinned_spec,
 )
@@ -936,6 +938,7 @@ async def run_epoch_audit(
     extractor: GroundTruthExtractor | None = None,
     negative_controls: Sequence[NegativeControlResult] | None = None,
     ground_truth_loader: Callable[[EvidenceStore], GroundTruth] | None = None,
+    boundary: BoundaryEvidence | None = None,
     run_negative_controls: bool = True,
     chunk_size: int = DEFAULT_GETBLOCKS_CHUNK,
     shard_slots: int = DEFAULT_EVIDENCE_SHARD_SLOTS,
@@ -1076,6 +1079,7 @@ async def run_epoch_audit(
                 resolved.car_path,
                 spec=chosen_spec,
                 extractor=chosen_extractor,
+                boundary=boundary,
                 evidence=evidence,
             )
         if not ground_truth.verified:
@@ -1467,10 +1471,43 @@ async def build_findings(
                 f"ground-truth-header-{slot}.json", header.to_payload()
             )
             parent_header = ground_truth.header_for(header.parent_slot)
+            parent_hash, parent_source = _parent_hash_for(ground_truth, header)
             if parent_header is not None:
                 refs["parent_response"] = evidence.record_json_artifact(
                     f"ground-truth-parent-{slot}.json", parent_header.to_payload()
                 )
+            elif (
+                ground_truth.boundary is not None
+                and header.parent_slot == ground_truth.boundary.slot
+            ):
+                # The parent is outside the archive, so what is attached is the
+                # boundary evidence and its provenance rather than a derived row.
+                refs["parent_response"] = evidence.record_json_artifact(
+                    f"ground-truth-boundary-{slot}.json",
+                    ground_truth.boundary.to_payload(),
+                )
+            if parent_hash is None:
+                # BlockFinding refuses a null previousBlockhash and says to record
+                # an indeterminate matter instead; nothing did, because before the
+                # node shape was measured the field was never null. It can be now:
+                # the epoch's first block has its parent outside the archive, and
+                # with no boundary evidence there is no hash to state. Inventing
+                # one, or emitting a finding without it, are both worse than
+                # saying the position cannot be concluded.
+                indeterminate.append(
+                    IndeterminateMatter(
+                        slot=slot,
+                        subject=f"provider_hole:{provider}",
+                        reason=(
+                            f"slot {slot} is the first produced block of the epoch and its "
+                            f"parent {header.parent_slot} lies outside this archive; no "
+                            "boundary evidence was supplied, so the header has no "
+                            "previousBlockhash and no conclusive finding may be emitted"
+                        ),
+                        evidence=tuple(refs.values()),
+                    )
+                )
+                continue
             inference = (
                 "ground truth derived from the verified Old Faithful CAR shows a produced "
                 f"block at slot {slot}"
@@ -1487,9 +1524,9 @@ async def build_findings(
                     provider=provider,
                     verdict=Verdict.PROVIDER_HOLE,
                     blockhash=header.blockhash,
-                    previous_blockhash=header.previous_blockhash,
+                    previous_blockhash=parent_hash,
                     parent_slot=header.parent_slot,
-                    source="old_faithful_car_derived_ground_truth",
+                    source=parent_source,
                     inference=inference,
                     evidence=refs,
                     corroborating_providers=tuple(sorted(peers)),
@@ -1515,6 +1552,27 @@ async def build_findings(
     return tuple(findings), indeterminate
 
 
+def _parent_hash_for(
+    ground_truth: GroundTruth, header: GroundTruthHeader
+) -> tuple[str | None, str]:
+    """The header's previousBlockhash and an honest name for where it came from.
+
+    A block whose parent is outside the archive has no previousBlockhash in the
+    archive. When boundary evidence supplies one, the value is usable and the
+    source has to say so: attributing a bundle's hash to the CAR would put a
+    correct value behind a wrong provenance, which is the failure mode this tool
+    is built to refuse everywhere else.
+    """
+
+    source = "old_faithful_car_derived_ground_truth"
+    if header.previous_blockhash is not None:
+        return header.previous_blockhash, source
+    boundary = ground_truth.boundary
+    if boundary is not None and boundary.slot == header.parent_slot:
+        return boundary.blockhash, f"{source}+boundary_evidence:{boundary.origin}"
+    return None, source
+
+
 def _validate_continuity(
     *,
     ground_truth: GroundTruth,
@@ -1534,14 +1592,18 @@ def _validate_continuity(
             source="ground_truth",
             evidence=ground_truth.evidence_refs,
         )
-    predecessor = ground_truth.predecessor_header
-    if predecessor is not None:
-        anchor_headers[predecessor.slot] = BlockHeader(
-            slot=predecessor.slot,
-            blockhash=predecessor.blockhash,
-            previous_blockhash=predecessor.previous_blockhash,
-            parent_slot=predecessor.parent_slot,
-            source="ground_truth_predecessor",
+    boundary = ground_truth.boundary
+    if boundary is not None:
+        # The boundary is a reference point, not a link of its own: it exists so a
+        # provider's previousBlockhash at the epoch's first block has something
+        # independent to be checked against. Its own parent is outside every
+        # archive in play, so it states no previousBlockhash.
+        anchor_headers[boundary.slot] = BlockHeader(
+            slot=boundary.slot,
+            blockhash=boundary.blockhash,
+            previous_blockhash=None,
+            parent_slot=max(boundary.slot - 1, 0),
+            source=f"boundary_evidence:{boundary.origin}",
             evidence=ground_truth.evidence_refs,
         )
     expected_parents = {
@@ -1707,7 +1769,6 @@ def build_assessment(
         and ground_truth.produced_count == spec.produced_blocks
         and ground_truth.skipped_count == spec.skipped_slots
         and tally.ground_truth_unknown == 0
-        and ground_truth.filtered_predecessor_rows >= 1
     )
     gates.append(
         build_gate(
@@ -1717,9 +1778,7 @@ def build_assessment(
             detail=(
                 f"derived {ground_truth.produced_count} produced and "
                 f"{ground_truth.skipped_count} skipped positions across "
-                f"{spec.scheduled_slot_positions} scheduled positions; "
-                f"{ground_truth.filtered_predecessor_rows} predecessor boundary row(s) "
-                f"filtered at slot {spec.predecessor_boundary_slot}"
+                f"{spec.scheduled_slot_positions} scheduled positions"
             ),
             evidence=ground_truth.evidence_refs,
             metrics={
@@ -1729,6 +1788,51 @@ def build_assessment(
                 "skipped_derived": str(ground_truth.skipped_count),
                 "positions_without_ground_truth": str(tally.ground_truth_unknown),
                 "filtered_predecessor_rows": str(ground_truth.filtered_predecessor_rows),
+            },
+        )
+    )
+
+    # The boundary is a separate question from the epoch's own completeness, and
+    # it is asked separately. An archive of one epoch cannot contain the block
+    # before it; requiring it to used to make a correct archive fail, and the
+    # failure named the wrong thing.
+    boundary = ground_truth.boundary
+    first_produced = min(ground_truth.headers) if ground_truth.headers else None
+    boundary_ok = (
+        boundary is not None
+        and boundary.slot == spec.predecessor_boundary_slot
+        and first_produced is not None
+        and ground_truth.headers[first_produced].parent_slot == boundary.slot
+    )
+    if boundary is None:
+        boundary_detail = (
+            f"boundary unavailable: no evidence was supplied for slot "
+            f"{spec.predecessor_boundary_slot}, which lies outside the archive for "
+            f"epoch {spec.epoch}. The first hash link of the epoch is unverifiable "
+            f"and no predecessor was invented in its place."
+        )
+    elif not boundary_ok:
+        boundary_detail = (
+            f"boundary evidence is for slot {boundary.slot} from {boundary.origin}, "
+            f"which is not the parent of the epoch's first produced block"
+        )
+    else:
+        boundary_detail = (
+            f"slot {boundary.slot} blockhash {boundary.blockhash} from "
+            f"{boundary.origin}, read from {boundary.artifact_name} "
+            f"(sha256 {boundary.artifact_sha256[:12]}...)"
+        )
+    gates.append(
+        build_gate(
+            "boundary_parent_verified",
+            "The hash of the block before the epoch comes from evidence outside it",
+            passed=boundary_ok,
+            detail=boundary_detail,
+            evidence=ground_truth.evidence_refs,
+            metrics={
+                "boundary_available": str(boundary is not None),
+                "boundary_slot": str(spec.predecessor_boundary_slot),
+                "boundary_origin": "none" if boundary is None else boundary.origin,
             },
         )
     )

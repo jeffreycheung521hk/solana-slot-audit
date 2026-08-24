@@ -140,6 +140,20 @@ async def _no_archive(directory: Path) -> InstrumentAssessment:
     return run.assessment
 
 
+async def _archive_without_the_boundary(directory: Path) -> InstrumentAssessment:
+    """A correct archive of one epoch, which cannot contain the block before it.
+
+    This is what the published epoch-100 archive is. Coverage of the epoch must
+    still pass -- that is the point of separating the two -- and only the boundary
+    gate may fail, so the scenario is also the assertion that the split works.
+    """
+
+    run = await run_audit(
+        directory=directory, epoch=build_simulated_epoch(include_boundary_row=False)
+    )
+    return run.assessment
+
+
 async def _unverified_constants(directory: Path) -> InstrumentAssessment:
     epoch = build_simulated_epoch()
     unverified = dataclasses.replace(
@@ -258,6 +272,13 @@ SCENARIOS: tuple[GateFailScenario, ...] = (
         _no_archive,
     ),
     GateFailScenario(
+        "boundary_parent_verified",
+        "orchestration",
+        "an archive containing its own epoch and nothing before it: the hash of "
+        "the block before the epoch has no source, and none is invented",
+        _archive_without_the_boundary,
+    ),
+    GateFailScenario(
         "per_provider_agreement",
         "orchestration",
         "twelve lost blocks drag agreement below the configured minimum",
@@ -327,7 +348,7 @@ class GateCoverageMetaTests(unittest.TestCase):
             MANDATORY_GATES,
             tuple(spec.gate_id for spec in GATE_REGISTRY if spec.mandatory),
         )
-        self.assertEqual(len(MANDATORY_GATES), 11)
+        self.assertEqual(len(MANDATORY_GATES), 12)
 
     def test_every_registered_gate_states_why_it_exists(self) -> None:
         for spec in GATE_REGISTRY:

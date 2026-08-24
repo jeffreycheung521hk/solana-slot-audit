@@ -112,6 +112,18 @@ class SimulatedEpoch:
     def produced_slots(self) -> tuple[int, ...]:
         return tuple(sorted(self.headers))
 
+    def header_for(self, slot: int) -> GroundTruthHeader | None:
+        """Every block this fixture knows of, boundary included.
+
+        The boundary block is a fact about the world whether or not the archive
+        contains it, so the fixture keeps it either way. Only the archive bytes
+        change with ``include_boundary_row``.
+        """
+
+        if slot == self.predecessor.slot:
+            return self.predecessor
+        return self.headers.get(slot)
+
 
 def build_simulated_epoch(
     *,
@@ -119,11 +131,17 @@ def build_simulated_epoch(
     first_slot: int = CONTROL_FIRST_SLOT,
     positions: int = CONTROL_POSITIONS,
     produced: int = CONTROL_PRODUCED,
+    include_boundary_row: bool = True,
 ) -> SimulatedEpoch:
     """Build the fixture epoch and the CAR that is its ground truth.
 
     The archive's digest and root CID are computed from the bytes just built, so
     the pinned specification below describes this archive and no other.
+
+    ``include_boundary_row=False`` builds the archive a published single-epoch
+    one actually is: containing its own epoch and nothing before it. The epoch's
+    coverage must still be establishable from it, and the hash of the block before
+    the epoch must come from somewhere else or be reported unavailable.
     """
 
     if not 0 < produced <= positions:
@@ -155,7 +173,12 @@ def build_simulated_epoch(
         header = GroundTruthHeader(
             slot=slot,
             blockhash=_deterministic_hash(f"block/{slot}"),
-            previous_blockhash=parent.blockhash,
+            # The first block's predecessor is only stateable when the archive
+            # carries it. Leaving the fixture's value in place while the archive
+            # omitted the row would make the fixture disagree with its own bytes.
+            previous_blockhash=(
+                parent.blockhash if include_boundary_row or parent is not predecessor else None
+            ),
             parent_slot=parent.slot,
         )
         headers[slot] = header
@@ -174,7 +197,12 @@ def build_simulated_epoch(
         blocks.append(CarBlock(cid=cid, data=data))
         return cid
 
-    for header in (predecessor, *(headers[slot] for slot in produced_slots)):
+    emitted = (
+        (predecessor, *(headers[slot] for slot in produced_slots))
+        if include_boundary_row
+        else tuple(headers[slot] for slot in produced_slots)
+    )
+    for header in emitted:
         entry_cids: list[Cid] = []
         for index in range(CONTROL_ENTRIES_PER_BLOCK):
             # The block's hash is its LAST entry's hash, so only that entry is
@@ -275,9 +303,15 @@ class SimulatedProviderLedger:
         if header is None or slot in self.defects.dropped_slots:
             code, template = _SKIPPED_SLOT_ERROR
             raise ScriptedRpcError(code, template.format(slot=slot))
-        previous = self.defects.corrupted_previous_blockhash.get(
-            slot, header.previous_blockhash
-        )
+        previous = header.previous_blockhash
+        if previous is None:
+            # A provider answers out of its own ledger, so it states a
+            # previousBlockhash even where this epoch's archive cannot supply
+            # one. A fixture that returned null here would make the boundary
+            # untestable at exactly the block it needs testing at.
+            parent = self.epoch.header_for(header.parent_slot)
+            previous = None if parent is None else parent.blockhash
+        previous = self.defects.corrupted_previous_blockhash.get(slot, previous)
         return {
             "blockhash": header.blockhash,
             "previousBlockhash": previous,
@@ -327,6 +361,7 @@ def build_control_config(epoch: SimulatedEpoch) -> EpochAuditConfig:
             skipped_slots=spec.skipped_slots,
             extractor="car_block_header",
             endpoint_env=None,
+            boundary_bundle_path=None,
         ),
         providers=[
             EpochProviderConfig(name="control-a", url_env="CONTROL_PROVIDER_A_URL", rps=50.0),

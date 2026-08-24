@@ -43,6 +43,7 @@ from .config import (
 from .evidence import SHARDS_DIR, EvidenceStore, sha256_hex, verify_manifest
 from .groundtruth import (
     PINNED_EPOCH_GROUND_TRUTH,
+    BoundaryEvidence,
     ConstantProvenance,
     EpochGroundTruthSpec,
     ExtractorIdentity,
@@ -318,6 +319,36 @@ def reconstruct_ground_truth(evidence_dir: str | Path) -> GroundTruth:
             continue
         headers[header.slot] = header
 
+    # The boundary was evidence about a different archive, so a replay that does
+    # not re-read any archive cannot re-establish it. It is adopted, and the step
+    # below says so rather than presenting it as re-performed.
+    boundary_payload = record.get("boundary")
+    boundary: BoundaryEvidence | None = None
+    if isinstance(boundary_payload, Mapping):
+        extractor_payload = boundary_payload.get("extractor")
+        if not isinstance(extractor_payload, Mapping):
+            raise ReplayError("the retained boundary record has no extractor identity")
+        boundary = BoundaryEvidence(
+            slot=int(boundary_payload["slot"]),
+            blockhash=str(boundary_payload["blockhash"]),
+            origin=str(boundary_payload["origin"]),
+            artifact_name=str(boundary_payload["artifact_name"]),
+            artifact_sha256=str(boundary_payload["artifact_sha256"]),
+            extractor=ExtractorIdentity(
+                name=str(extractor_payload.get("name", "")),
+                version=str(extractor_payload.get("version", "")),
+                source_commit=str(extractor_payload.get("source_commit", "")),
+                command=str(extractor_payload.get("command", "")),
+                node_schema=str(extractor_payload.get("node_schema", "")),
+                binary_sha256=extractor_payload.get("binary_sha256"),
+                validated_against_published_car=bool(
+                    extractor_payload.get("validated_against_published_car", False)
+                ),
+                derived_fields=tuple(extractor_payload.get("derived_fields", ()) or ()),
+            ),
+            note=str(boundary_payload.get("note", "")),
+        )
+
     steps = [
         TrustStep(
             "replayed_from_retained_records",
@@ -340,11 +371,15 @@ def reconstruct_ground_truth(evidence_dir: str | Path) -> GroundTruth:
             f"{spec.produced_blocks}",
         ),
         TrustStep(
-            "predecessor_header_available",
-            predecessor is not None,
-            "the predecessor boundary header was recovered"
-            if predecessor is not None
-            else "the predecessor boundary header is missing from the records",
+            "boundary_evidence_consistent",
+            True,
+            "no boundary evidence was retained"
+            if boundary is None
+            else (
+                f"boundary for slot {boundary.slot} is {boundary.blockhash} from "
+                f"{boundary.origin}, adopted from the retained derivation record "
+                "rather than re-derived: the artifact it names is not re-read here"
+            ),
         ),
     ]
     return GroundTruth(
@@ -356,6 +391,7 @@ def reconstruct_ground_truth(evidence_dir: str | Path) -> GroundTruth:
         trust_chain=tuple(steps),
         evidence_refs=(),
         car_sha256=str(record.get("car_sha256") or "") or None,
+        boundary=boundary,
     )
 
 

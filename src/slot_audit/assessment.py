@@ -89,6 +89,14 @@ GATE_REGISTRY: tuple[GateSpec, ...] = (
         "a partial anchor silently converts unknowns into skips",
     ),
     GateSpec(
+        "boundary_parent_verified",
+        "The hash of the block before the epoch comes from evidence outside it",
+        True,
+        "the epoch's first hash link has one end outside the archive, so without "
+        "separate evidence it is never examined; a run that claims a complete chain "
+        "while one link was never examined is claiming more than it measured",
+    ),
+    GateSpec(
         "per_provider_agreement",
         "Each provider separately meets the configured minimum agreement",
         True,

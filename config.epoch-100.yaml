@@ -61,6 +61,11 @@ ground_truth:
   extractor: car_block_header
   # Optional. If set, it must not resolve to either audited provider.
   endpoint_env: null
+  # The block before slot 43200000 is in epoch 99 and cannot be in this archive.
+  # With no bundle here the run reports the boundary unavailable and refuses to
+  # conclude, because it still claims every hash link of the epoch. It may NOT be
+  # filled from an audited provider's answer: see BoundaryEvidence.
+  boundary_bundle_path: null
 
 providers:
   - name: provider-a

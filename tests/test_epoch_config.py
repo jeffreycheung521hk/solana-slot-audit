@@ -54,6 +54,7 @@ VALID: dict[str, object] = {
         "skipped_slots": 29_924,
         "extractor": "car_block_header",
         "endpoint_env": None,
+        "boundary_bundle_path": None,
     },
     "providers": [
         {"name": "provider-a", "url_env": "PROVIDER_A_URL", "rps": 10.0},

@@ -249,9 +249,17 @@ async def run_epoch_audit_command(
             max_retries=model.limits.max_retries,
         )
 
+    boundary = None
+    bundle_path = resolved.config.ground_truth.boundary_bundle_path
+    if bundle_path:
+        from .groundtruth import load_boundary_evidence
+
+        boundary = load_boundary_evidence(bundle_path)
+
     run = await run_epoch_audit(
         resolved,
         evidence=evidence,
+        boundary=boundary,
         client_factory=client_factory,
         results_dir=output_dir,
         chunk_size=chunk_size,

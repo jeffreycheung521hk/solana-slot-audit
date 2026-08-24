@@ -210,6 +210,10 @@ class GroundTruthConfig(BaseModel):
     # Required, but explicitly nullable: "there is no separate anchor endpoint"
     # is a decision that must be stated, not one that may be omitted.
     endpoint_env: str | None
+    # Likewise nullable and likewise required: an archive of one epoch cannot
+    # contain the block before it, so "no boundary evidence is supplied" is a
+    # decision about what the run may claim, not a field that may be left out.
+    boundary_bundle_path: str | None
 
     @field_validator("car_path_env", "endpoint_env")
     @classmethod

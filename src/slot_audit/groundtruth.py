@@ -286,6 +286,157 @@ class ExtractorIdentity:
         }
 
 
+#: Where the hash of the block before an epoch may come from.
+#:
+#: ``audited_provider`` is named here and refused rather than left off the list.
+#: Leaving it unnamed would mean an operator holding only a provider's answer
+#: reaches for whichever label passes; naming it means they get an error that
+#: says why instead.
+BOUNDARY_ORIGIN_IN_ARCHIVE = "in_archive_boundary_row"
+BOUNDARY_ORIGIN_SEALED_BUNDLE = "sealed_bundle"
+BOUNDARY_ORIGIN_AUDITED_PROVIDER = "audited_provider"
+ACCEPTED_BOUNDARY_ORIGINS = (BOUNDARY_ORIGIN_IN_ARCHIVE, BOUNDARY_ORIGIN_SEALED_BUNDLE)
+
+#: Schema identifier a sealed boundary bundle must declare.
+BOUNDARY_BUNDLE_SCHEMA = "slot-audit/boundary-evidence-v1"
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryEvidence:
+    """The blockhash of the block before an epoch, and where it was obtained.
+
+    An epoch's archive contains that epoch and nothing else, so the parent of its
+    first block is not in it. That is a fact about single-epoch archives, not a
+    defect in one, and it is why this is a separate input rather than a row the
+    derivation is required to find: an archive that cannot contain the row must
+    still be able to establish everything else about its own epoch.
+
+    **It may not come from a provider under audit.** Two providers will answer
+    with the missing hash on request, and using it would close the chain -- by
+    making the anchor depend on the thing the anchor exists to check. The
+    prohibition is structural: :data:`BOUNDARY_ORIGIN_AUDITED_PROVIDER` is a
+    recognised value that constructing this class refuses.
+
+    ``artifact_sha256`` is the digest of what the hash was read *from*, not of
+    this record. Without it the evidence would assert a hash on its own say-so,
+    which is the position the pinned epoch constants were in before anyone
+    measured the archive.
+    """
+
+    slot: int
+    blockhash: str
+    origin: str
+    artifact_name: str
+    artifact_sha256: str
+    extractor: ExtractorIdentity
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if self.origin == BOUNDARY_ORIGIN_AUDITED_PROVIDER:
+            raise GroundTruthError(
+                "boundary evidence may not come from an audited provider: the anchor "
+                "exists to check those providers, so a boundary taken from one would "
+                "make the check depend on its own subject"
+            )
+        if self.origin not in ACCEPTED_BOUNDARY_ORIGINS:
+            raise GroundTruthError(
+                f"boundary origin {self.origin!r} is not one of "
+                f"{', '.join(ACCEPTED_BOUNDARY_ORIGINS)}"
+            )
+        if self.slot < 0:
+            raise GroundTruthError("boundary slot must be non-negative")
+        if not is_base58_hash(self.blockhash):
+            raise GroundTruthError(
+                f"boundary blockhash for slot {self.slot} is not a 32-byte base58 value"
+            )
+        if not self.artifact_name:
+            raise GroundTruthError("boundary evidence must name the artifact it came from")
+        if len(self.artifact_sha256) != 64 or any(
+            character not in "0123456789abcdef" for character in self.artifact_sha256
+        ):
+            raise GroundTruthError(
+                "boundary evidence must carry the sha256 of the artifact it came from"
+            )
+        if not self.extractor.source_commit:
+            raise GroundTruthError("boundary evidence must record a pinned extractor")
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "slot": self.slot,
+            "blockhash": self.blockhash,
+            "origin": self.origin,
+            "artifact_name": self.artifact_name,
+            "artifact_sha256": self.artifact_sha256,
+            "extractor": self.extractor.to_payload(),
+            "note": self.note,
+        }
+
+
+def load_boundary_evidence(path: str | Path) -> BoundaryEvidence:
+    """Read a sealed boundary bundle, refusing anything it cannot check.
+
+    The bundle is a small JSON document rather than an archive because the hash
+    it carries is one value; what makes it usable is not its size but that it
+    states which artifact the value was read from, that artifact's digest, and
+    the pinned extractor that read it. A bundle missing any of those is refused
+    here rather than downgraded to a warning.
+    """
+
+    import json
+
+    bundle_path = Path(path)
+    if not bundle_path.is_file():
+        raise GroundTruthError(f"boundary bundle {bundle_path} was not found")
+    try:
+        payload = json.loads(bundle_path.read_text("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise GroundTruthError(
+            f"boundary bundle {bundle_path.name} is not readable JSON: {exc}"
+        ) from None
+    if not isinstance(payload, dict):
+        raise GroundTruthError(f"boundary bundle {bundle_path.name} is not a JSON object")
+    if payload.get("schema") != BOUNDARY_BUNDLE_SCHEMA:
+        raise GroundTruthError(
+            f"boundary bundle {bundle_path.name} declares schema "
+            f"{payload.get('schema')!r}, not {BOUNDARY_BUNDLE_SCHEMA!r}"
+        )
+    missing = [
+        key
+        for key in ("slot", "blockhash", "origin", "artifact_name", "artifact_sha256", "extractor")
+        if key not in payload
+    ]
+    if missing:
+        raise GroundTruthError(
+            f"boundary bundle {bundle_path.name} is missing {', '.join(missing)}"
+        )
+    extractor = payload["extractor"]
+    if not isinstance(extractor, dict):
+        raise GroundTruthError(f"boundary bundle {bundle_path.name} has a malformed extractor")
+    slot = payload["slot"]
+    if isinstance(slot, bool) or not isinstance(slot, int):
+        raise GroundTruthError(f"boundary bundle {bundle_path.name} has a non-integer slot")
+    return BoundaryEvidence(
+        slot=slot,
+        blockhash=str(payload["blockhash"]),
+        origin=str(payload["origin"]),
+        artifact_name=str(payload["artifact_name"]),
+        artifact_sha256=str(payload["artifact_sha256"]),
+        extractor=ExtractorIdentity(
+            name=str(extractor.get("name", "")),
+            version=str(extractor.get("version", "")),
+            source_commit=str(extractor.get("source_commit", "")),
+            command=str(extractor.get("command", "")),
+            node_schema=str(extractor.get("node_schema", "")),
+            binary_sha256=extractor.get("binary_sha256"),
+            validated_against_published_car=bool(
+                extractor.get("validated_against_published_car", False)
+            ),
+            derived_fields=tuple(extractor.get("derived_fields", ()) or ()),
+        ),
+        note=str(payload.get("note", "")),
+    )
+
+
 class GroundTruthExtractor(Protocol):
     """Turns verified CAR blocks into block-header records."""
 
@@ -570,6 +721,12 @@ class GroundTruth:
     trust_chain: tuple[TrustStep, ...]
     evidence_refs: tuple[EvidenceRef, ...] = ()
     car_sha256: str | None = None
+    #: The hash of the block before this epoch, with its provenance, or None when
+    #: no evidence for it was supplied. Deliberately NOT part of the trust chain:
+    #: an epoch's own completeness does not depend on what came before it, and
+    #: conflating the two made an archive that cannot contain the boundary row
+    #: unable to establish anything about its own epoch.
+    boundary: BoundaryEvidence | None = None
 
     @property
     def verified(self) -> bool:
@@ -604,6 +761,8 @@ class GroundTruth:
             "produced_blocks_derived": self.produced_count,
             "skipped_slots_derived": self.skipped_count,
             "filtered_predecessor_rows": self.filtered_predecessor_rows,
+            "boundary": None if self.boundary is None else self.boundary.to_payload(),
+            "boundary_available": self.boundary is not None,
             "predecessor_header": (
                 None if self.predecessor_header is None else self.predecessor_header.to_payload()
             ),
@@ -632,11 +791,64 @@ def _unverified(
     )
 
 
+def _resolve_boundary(
+    spec: EpochGroundTruthSpec,
+    identity: ExtractorIdentity,
+    in_archive: GroundTruthHeader | None,
+    supplied: BoundaryEvidence | None,
+) -> BoundaryEvidence | None | TrustStep:
+    """Reconcile a boundary row the archive happened to carry with evidence given.
+
+    Returns the evidence to use, ``None`` when there is none, or a failed
+    :class:`TrustStep` when two sources disagree. Only disagreement is a failure:
+    an archive of one epoch is not defective for containing only that epoch, and
+    treating its silence as a defect is what stopped a correct archive from
+    establishing anything about its own slots.
+    """
+
+    from_archive: BoundaryEvidence | None = None
+    if in_archive is not None:
+        from_archive = BoundaryEvidence(
+            slot=in_archive.slot,
+            blockhash=in_archive.blockhash,
+            origin=BOUNDARY_ORIGIN_IN_ARCHIVE,
+            artifact_name=f"epoch-{spec.epoch}.car",
+            artifact_sha256=spec.car_sha256,
+            extractor=identity,
+            note=(
+                "the archive carried a block at the boundary slot; true of a fixture "
+                "built to contain one, not of a published single-epoch archive"
+            ),
+        )
+
+    if supplied is not None and supplied.slot != spec.predecessor_boundary_slot:
+        return TrustStep(
+            "boundary_evidence_consistent",
+            False,
+            f"boundary evidence is for slot {supplied.slot}, but this epoch's boundary "
+            f"is slot {spec.predecessor_boundary_slot}",
+        )
+    if from_archive is not None and supplied is not None:
+        if from_archive.blockhash != supplied.blockhash:
+            return TrustStep(
+                "boundary_evidence_consistent",
+                False,
+                f"the archive's own boundary row gives {from_archive.blockhash} for slot "
+                f"{from_archive.slot}, but the supplied evidence gives "
+                f"{supplied.blockhash}",
+            )
+        # They agree, so the one that names an artifact outside this archive is
+        # kept: same value, stronger provenance.
+        return supplied
+    return supplied if supplied is not None else from_archive
+
+
 def derive_ground_truth(
     car_path: str | Path,
     *,
     spec: EpochGroundTruthSpec,
     extractor: GroundTruthExtractor,
+    boundary: BoundaryEvidence | None = None,
     evidence: EvidenceStore | None = None,
     artifact_name: str | None = None,
 ) -> GroundTruth:
@@ -824,26 +1036,35 @@ def derive_ground_truth(
         TrustStep("skipped_slot_count", True, f"derived exactly {spec.skipped_slots} skipped slots")
     )
 
-    if predecessor is None:
-        steps.append(
-            TrustStep(
-                "predecessor_header_available",
-                False,
-                f"no header was derived for predecessor slot {spec.predecessor_boundary_slot}",
-            )
-        )
+    # The boundary is evidence about the epoch BEFORE this one, so its absence is
+    # not a defect in this epoch's ground truth and does not make the anchor
+    # unverified. What would be a defect is two sources disagreeing about it, and
+    # that is what this step checks.
+    resolved_boundary = _resolve_boundary(spec, identity, predecessor, boundary)
+    if isinstance(resolved_boundary, TrustStep):
+        steps.append(resolved_boundary)
         return _unverified(spec, identity, steps, car_sha256=digest)
     steps.append(
         TrustStep(
-            "predecessor_header_available",
+            "boundary_evidence_consistent",
             True,
-            f"predecessor slot {spec.predecessor_boundary_slot} header is available",
+            "no boundary evidence was supplied"
+            if resolved_boundary is None
+            else (
+                f"boundary for slot {resolved_boundary.slot} is "
+                f"{resolved_boundary.blockhash} from {resolved_boundary.origin}"
+            ),
         )
     )
 
     if evidence is not None:
         def _rows() -> Iterator[bytes]:
-            yield _jsonl(predecessor.to_payload())
+            # The boundary row is written only when the archive carried one. It
+            # used to be unconditional because an earlier gate made its absence
+            # impossible; now that a single-epoch archive may legitimately lack
+            # it, writing it unconditionally would raise on the real thing.
+            if predecessor is not None:
+                yield _jsonl(predecessor.to_payload())
             for slot in sorted(headers):
                 yield _jsonl(headers[slot].to_payload())
 
@@ -863,6 +1084,9 @@ def derive_ground_truth(
                     "derived_byte_length": derived_ref.byte_length,
                     "derived_row_count": len(headers) + 1,
                     "filtered_predecessor_rows": filtered,
+                    "boundary": (
+                        None if resolved_boundary is None else resolved_boundary.to_payload()
+                    ),
                 },
             )
         )
@@ -889,6 +1113,7 @@ def derive_ground_truth(
         headers=headers,
         predecessor_header=predecessor,
         filtered_predecessor_rows=filtered,
+        boundary=resolved_boundary,
         trust_chain=tuple(steps),
         evidence_refs=tuple(refs),
         car_sha256=digest,
@@ -1111,7 +1336,20 @@ def _jsonl(payload: Mapping[str, object]) -> bytes:
 
 
 __all__ = [
+    "ACCEPTED_BOUNDARY_ORIGINS",
+    "BOUNDARY_BUNDLE_SCHEMA",
+    "BOUNDARY_ORIGIN_AUDITED_PROVIDER",
+    "BOUNDARY_ORIGIN_IN_ARCHIVE",
+    "BOUNDARY_ORIGIN_SEALED_BUNDLE",
+    "BLOCK_NODE_FIELDS",
     "BLOCK_NODE_KIND",
+    "BoundaryEvidence",
+    "ENTRY_NODE_FIELDS",
+    "ENTRY_NODE_KIND",
+    "EPOCH_NODE_KIND",
+    "ExtractionCensus",
+    "SLOT_META_FIELDS",
+    "load_boundary_evidence",
     "BLOCK_NODE_SCHEMA",
     "EPOCH_100_GROUND_TRUTH",
     "PINNED_EPOCH_GROUND_TRUTH",
