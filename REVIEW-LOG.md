@@ -1133,6 +1133,148 @@ header without a previousBlockhash, and nothing asserts that this remains true.
 
 **Verdict.** `Fixed`.
 
+### U13 — The reader refused the archive's own sentinel, and refused it twice
+
+**Claim.** The reader accepts CIDv1 with an explicit codec and sha2-256
+multihash, and every block of a verified archive is decodable from it. *Source:
+the class docstring of `Cid` in `src/slot_audit/car.py`, "A CIDv1 with an explicit
+codec and sha2-256 multihash", and trust-chain step 2 of the module docstring of
+`src/slot_audit/groundtruth.py`.*
+
+**Attacked.** `executed` — on 2026-08-24 the published 62.9 GB epoch-100 archive
+was read on a rented machine, and every node of its first 200,000 sections was
+put through this reader.
+
+**Failure.** 390 of those 200,000 nodes did not decode, every one of them shaped
+`head=0x86 b1=0x02` — a six-element array whose first element is 2, which is what
+an Old Faithful `Block` node is. They occur about every 513 nodes, the first at
+section #474, so the archive was undecodable from its opening kilobytes onward.
+The cause is the `rewards` link a `Block` carries: for a block with no rewards it
+is `CID(codec=0x55, multihash=0x00, digest=0 bytes)`, an identity multihash, and
+the constructor rejected it **on two independent grounds**:
+
+    git show 45f7485:src/slot_audit/car.py | sed -n '/def __post_init__/,/32 bytes/p'
+
+    if self.multihash_code != SHA2_256:  -> "only sha2-256 multihashes are supported"
+    if len(self.digest) != 32:           -> "sha2-256 digest must be 32 bytes"
+
+Only the first fires. The second is the one a partial fix walks into: removing the
+multihash check alone moves the failure two lines down, to a different message
+with the same effect. Two things wore one type — a CID that *addresses a section
+of the archive*, which must be checkable because content addressing is what every
+other guarantee rests on, and a CID that merely *appears as a link inside a
+payload*, which this reader never checks against anything.
+
+**Fixed.** `1f0c276`. The multihash policy leaves the constructor and moves to the
+places that verify: `Cid.is_verifiable` states whether a CID can be checked at
+all, `matches` raises rather than answering `False` for one that cannot — a
+`False` there would read as "these bytes are wrong" when the truth is "this reader
+cannot tell" — and the section, root and pinned-configuration paths each demand
+one that can. The two grounds are merged into
+`if self.multihash_code == SHA2_256 and len(self.digest) != 32`, so a sha2-256 CID
+still cannot carry a short digest. Verify:
+`tests/test_car.py::UnverifiableCidTests` (seven tests). Five guards were removed
+one at a time; five died.
+
+**Residual.** `iter_car_blocks(verify=False)` now accepts a section addressed by a
+CID it cannot check. No caller passes `False` anywhere in `src` or `tests`, so the
+branch is unreachable in this tree — which is itself a parameter with no user and
+no test, and is left standing rather than removed on a branch that was about
+something else.
+
+**Verdict.** `Fixed`.
+
+### U14 — The node shape was declared, and the declaration matched nothing
+
+**Claim.** The node shape is declared, not guessed: a map carrying `kind` equal to
+`BLOCK_NODE_KIND` together with `slot`, `blockhash`, `previousBlockhash` and
+`parentSlot`. *Source: the class docstring of `CarBlockHeaderExtractor` in
+`src/slot_audit/groundtruth.py`.*
+
+**Attacked.** `read`, then `executed` — the upstream schema was fetched from
+`rpcpool/yellowstone-faithful` and compared against nodes dumped from the
+published archive.
+
+**Failure.** Every type in `ledger.ipldsch` ends `representation tuple`, so a node
+is a positional array whose first element is its kind, and the upstream decoder
+reads exactly that position. The declared map matched **zero** nodes of the real
+archive. The kind constant was right — `Block` is 2 in `iplddecoders` — which is
+what makes the declaration worth quoting: it was specific, it was written down,
+and it was wrong about the one thing nobody had checked. The consequence is worse
+than the arithmetic suggests. `extract` skips a node it does not recognise, so
+against the real archive it yields nothing **and reports nothing**: the anchor
+would carry 0 produced blocks and, since skipped positions are the remainder,
+432,000 skipped against a declared 402,076 / 29,924. Every produced block in the
+epoch would present as a slot the protocol never produced — the exact false
+finding this instrument exists to prevent, arrived at silently.
+
+Two things kept it invisible. `U13` masked it: at `45f7485` the extractor raised on
+the first `Block` node before shape was ever examined, so the shape defect was
+unreachable until the reader was fixed. And every CAR fixture in the suite was
+built by `build_simulated_epoch` from this same declaration, so 421 tests agreed
+with it. That is [`P1`](#p1--tidy-fixtures-hide-the-defects-that-matter): the
+fixtures were not tidy by accident, they were tidy in the direction of the defect.
+
+**Fixed.** `4044de7`. The extractor reads tuples and dispatches on `node[0]`;
+`_matches_block_header_schema` and `probe_car` do the same, so `probe-car` reports
+a real archive's nodes by kind and arity instead of as an unrecognised blob.
+`build_simulated_epoch` now writes tuples, entries before the block that owns
+them, epoch node last. Verify: `tests/test_published_archive.py` (ten tests)
+reads 1,336 sections of the published archive itself, and
+`tests/test_groundtruth.py::ExtractorRefusalTests` (fourteen tests) covers the
+malformations. Ten guards were removed one at a time against a verified-green
+baseline; ten died.
+
+**Residual.** This defect and [`U15`](#u15--the-block-node-does-not-contain-the-blocks-hash)
+are separately necessary fixes but **not separately observable**: both produce
+exactly one symptom, `recognized_block_nodes == 0`. Nobody saw three failures;
+one silence had three causes.
+
+**Verdict.** `Fixed`.
+
+### U15 — The block node does not contain the block's hash
+
+**Claim.** A block header is read from the block node, which supplies `slot`,
+`blockhash`, `previousBlockhash` and `parentSlot`. *Source:
+`CarBlockHeaderExtractor.extract` at `45f7485`, which treats a missing one of those
+four as an error in the node.*
+
+**Attacked.** `read`, then `executed` — against `ledger.ipldsch` and against a
+`Block` node dumped from the published archive.
+
+**Failure.** `Block` is
+`[kind, slot, shredding, entries, meta, rewards]`, and `meta` is
+`[parent_slot, blocktime, block_height]`. There is no `blockhash` and no
+`previousBlockhash` at any position. A Solana block's hash is the PoH hash of its
+last entry, so it lives one node away, in the `Entry` that `entries[-1]` points
+at; `previousBlockhash` is stored nowhere at all, and the upstream server computes
+it when it answers `getBlock`. Two of the four fields the extractor required were
+not merely in a different place — one was in a different node and one did not
+exist. Measured at section #474, slot 43,200,000: `meta = [43199999, 1603254141,
+None]`, 265 entries, `rewards = CID(codec=0x55, multihash=0x00, digest=0B)`.
+
+**Fixed.** `4044de7`. `blockhash` is derived from `entries[-1]` and base58-encoded.
+`previousBlockhash` is the value derived for the block at `meta.parent_slot`,
+which this reader requires to be the immediately preceding block node and refuses
+otherwise — upstream resolves the parent by slot through an index, and requiring
+the two to agree is what makes the cheap traversal safe rather than assumed.
+Because the field is computed rather than read, `ExtractorIdentity.derived_fields`
+names it and the name reaches the evidence: a chain validated on a value compared
+against the value it was computed from cannot fail, and `_validate_continuity`'s
+pass over the anchor's own chain is now exactly that. The check that remains real
+is `meta.parent_slot` against the preceding block's slot, two facts the archive
+stores independently. Verify:
+`tests/test_published_archive.py::DerivationAgainstPublishedBytesTests`.
+
+**Residual.** The anchor's own chain check is vacuous and is retained, disclosed
+rather than deleted. The single-pass property that makes the derivation cheap has
+been executed over 1,336 of roughly 206,000,000 sections —
+[`L12`](#l12--the-single-pass-derivation-has-not-been-run-over-a-whole-archive).
+And the epoch's first block has no `previousBlockhash` at all, which is
+[`U11`](#u11--the-archive-was-required-to-contain-a-block-from-the-epoch-before-it).
+
+**Verdict.** `Fixed`.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -1174,6 +1316,15 @@ nothing about any epoch's completeness: it asked whether two endpoints answer
 the codes this instrument reads, not whether any slot is missing. The banner
 stands, and the full-epoch audit remains unexecuted.
 
+**Narrowed again on 2026-08-24, not lifted.** The published epoch-100 archive was
+held and read on a rented machine: its length, SHA-256, root CID and block counts
+were measured, 200,000 of its sections were censused, and 1,336 of them are now in
+this repository as `tests/data/epoch-100-head.car`. That is the first time this
+project has read the file it was built for. It measures three blocks of 402,076
+and nothing about any provider, and the run that would measure a provider is
+blocked at [`L11`](#l11--no-boundary-evidence-exists-for-epoch-100). The banner
+stands.
+
 ### L2 — The epoch-100 constants are unverified
 
 `verified_against_archive=False`. The mandatory gate
@@ -1186,11 +1337,45 @@ block in the same change.
 inverts the check (`src/slot_audit/groundtruth.py`, `EPOCH_100_GROUND_TRUTH`
 provenance note).
 
-### L3 — The extractor's node schema is unvalidated against the real archive
+**Measured on 2026-08-24, not discharged.** The archive was obtained from the
+published Old Faithful source on a rented machine and measured there: length
+62,937,661,471 bytes, SHA-256
+`9f6d631833a8dfe0a4253ceede8e4af18a63603f0131a71ca5e947ba77eaec5a`, root CID
+`bafyreibqt2nvroysxlxctgb52xxn27ectsllv2xyka4qar7ga6vupmbs3i`, and 402,076 /
+29,924 against the published slot list — every pinned constant, matching. This is
+the reconciliation the note asks for and it is **not** the prohibited move: the
+constants were not edited to fit a file, a file was fetched and found to fit the
+constants. `verified_against_archive` is nevertheless still `False` in the source
+tree, because flipping it is a change to the code and to the README status block
+in the same commit, and neither has been made. Until then the gate still fails and
+the run still concludes nothing.
 
-`validated_against_published_car: false`, recorded in the run's own trust chain.
-`slot_audit probe-car` answers the question factually against a prefix of the
-real file in one command.
+### L3 — The derivation rule is validated on two blocks; the flag that would say so is not
+
+`validated_against_published_car: false`, recorded in the run's own trust chain,
+and it must stay false. The flag is hardcoded in `CarBlockHeaderExtractor.__init__`
+with no parameter to set it, and no gate reads it — `report.py` prints it. Setting
+it true today would put a true statement about a procedure onto a false statement
+about this build.
+
+**What was established on 2026-08-24.** The node shape was measured against the
+published archive and against the upstream schema, and a reader implementing it
+reproduces three blockhashes that two archival RPC providers report for the same
+slots ([`U13`](#u13--the-reader-refused-the-archives-own-sentinel-and-refused-it-twice),
+[`U14`](#u14--the-node-shape-was-declared-and-the-declaration-matched-nothing),
+[`U15`](#u15--the-block-node-does-not-contain-the-blocks-hash)).
+
+**What was not.** Of those three, only two are blind. Slot 43,200,000's blockhash
+was already in this repository before the derivation ran — the `U6` preflight
+pinned that slot, and its answer is in
+`live-runs/preflight-2026-08-22/evidence/shards/preflight-provider-a/raw/000009-provider-a-getBlock.json`
+together with the `parentSlot`, `blockTime` and null `blockHeight` later reported
+as matching. Slots 43,200,001 and 43,200,002 appear in no artifact predating
+2026-08-24 and are genuine predictions. **The claim that survives is two blind
+blocks and one confirmed against an answer already on disk**, out of 402,076,
+consecutive, all inside the first 1,336 of roughly 206,000,000 sections, with no
+block tested across any of the 29,924 skipped positions and none tested with
+rewards actually present.
 
 ### L4 — The evidence manifest is unsigned
 
@@ -1313,6 +1498,64 @@ which asserts the shipped claim (a complete population, hash links over
 `all_produced_blocks`) and the gate's mandatory status together, so narrowing one
 and leaving the other cannot happen quietly in two commits. Delete this entry on
 the day a bundle exists whose provenance traces to epoch 99's archive.
+
+### L12 — The single-pass derivation has not been run over a whole archive
+
+`entries_buffered_peak` is 265, measured over the 1,336 sections of
+`tests/data/epoch-100-head.car`. The property that makes the derivation cheap —
+that a block's `Entry` nodes sit between the previous block node and its own, so a
+buffer of one slot's entries suffices and no index is needed — has been executed
+over three blocks of 402,076 and roughly 1,336 of 206,000,000 sections. It has not
+been executed as a pass.
+
+What bounds it is not the measurement but the refusal: a last entry that did not
+precede its block is a `GroundTruthError` naming the buffering assumption, so a
+violation stops the derivation rather than producing a wrong blockhash. The cost
+claim is therefore an extrapolation and the correctness claim is not. Delete this
+entry when a full derivation has been run and its census recorded.
+
+### L13 — A boundary bundle's artifact digest is recorded, not verified
+
+`BoundaryEvidence.artifact_sha256` is required, must be 64 hex characters, and is
+written into the evidence. Nothing recomputes it, because the artifact it names —
+the archive of the preceding epoch — is not present when the bundle is read.
+`load_boundary_evidence` checks the bundle's shape, not its truth.
+
+So a bundle establishes **who claims the boundary hash, from what, and with which
+extractor**, and it does not establish that the artifact exists or that the hash
+was derived from it. A bundle asserting a hash with an invented digest passes
+`boundary_parent_verified`; the wrong hash is then caught at the first link
+against a provider's answer, but only where a provider answers that slot. Nothing
+in this repository may describe a boundary bundle as verified against a real
+artifact until something recomputes that digest and re-derives the hash from it.
+
+Pinned by `tests/test_boundary_evidence.py::SealedBundleTests`, which asserts the
+fields and never the artifact. Delete this entry when the loader takes the
+preceding epoch's archive and derives the boundary from it.
+
+**One hazard, stated because the value is in this repository.** The blockhash two
+providers give for slot 43,199,999 appears twice here, both times defensively:
+[`U11`](#u11--the-archive-was-required-to-contain-a-block-from-the-epoch-before-it)
+quotes it to say why it may not be used, and
+`tests/test_published_archive.py::test_the_first_block_has_no_previous_blockhash_in_this_archive`
+asserts it does **not** appear in any derived header. Neither is a source. A bundle
+built by copying it out of either would carry an origin of `sealed_bundle`, an
+artifact name for a file nobody read and a digest for nothing, and — because of
+this entry's own limit — would pass. That is the shape of the mistake this limit
+exists to make visible, and until the digest is recomputed the only thing standing
+against it is that somebody would have to write the false provenance by hand.
+
+### L14 — A trust step that cannot fail is still in the chain
+
+`predecessor_boundary_row` is appended with `passed=True` and a count that may be
+zero: `f"filtered {filtered} row(s)"`. Since
+[`U11`](#u11--the-archive-was-required-to-contain-a-block-from-the-epoch-before-it)
+made zero the expected value for a published archive, the step reports a number
+and asserts nothing. It can still fail on one narrow path — two conflicting rows
+at the boundary slot — which is why it was not deleted along with the requirement
+it used to enforce, and why it now needs either that narrow claim stated in its
+own words or removal. Recorded rather than fixed: it belongs to a code change, and
+this entry is written on a documentation branch.
 
 ---
 
@@ -1574,6 +1817,61 @@ same rule to himself two commits later, renaming a `W4` test that claimed a
 rewritten shard manifest is refused when what it actually establishes is that it
 is *not*: `tests/test_resume.py::WhatResumingCannotEstablishTests::test_a_shard_rewritten_to_be_self_consistent_is_not_detected_here`.
 
+### P8 — An estimate written in the register of fact becomes a fact
+
+Two of the three specimens are the reviewer's, not the author's.
+
+- A CID-to-hash table of "tens of gigabytes" and a random-access index into a
+  62.9 GB archive, presented as what the derivation would require. One forward
+  pass with a buffer of one slot's entries was what it required.
+  [`E17`](#reviewer).
+- "Not a few lines of index access, it is a redesign", written in the same
+  sentence shape as the measured findings around it. The design it closed off was
+  the correct one, and it stayed closed for a round. [`E17`](#reviewer).
+- Snapshot storage "about $0.2/week", wrong by roughly four times, cited to
+  nothing. [`E18`](#reviewer).
+
+Each was derived from what the architecture seemed to require, written in flat
+declarative sentences, and then relied on. Nothing marked them as unmeasured.
+[`P3`](#p3--output-that-looks-right-is-not-evidence-the-thing-happened) is the
+neighbour and the inverse: `P3` says output that looks right is not evidence the
+thing happened; this says a sentence that reads like a measurement is not one. A
+hedge that is present can be tested; a hedge that was dropped cannot be recovered.
+
+**Countermeasure.** A quantity carries the command that produced it or the word
+that admits it did not. The pending mark this log already uses for a claim
+traceable only to correspondence extends to a quantity traceable only to
+reasoning; the sourcing rule in section 0 governs both. The
+rule binds the reviewer before the author: the estimate that cost the most here
+came from the side that audits, and was believed for that reason.
+
+### P9 — A diagnostic that swallows its own failures cannot tell absent from unreadable
+
+The conclusion "there are no `Block` nodes in the first 20,000,000 sections of the
+archive" was drawn from a scan that discarded a decode failure on every `Block`
+node, beginning with the file's first at section #474 — roughly 0.007 seconds into
+a 305-second run. The construction is one line, `except Exception: continue`, and
+five diagnostics of that round carried it: `fastfind.py:38`, `dump_nodes.py:42`
+(which binds the exception and then discards it unused), `find_block.py:29`,
+`tailscan.py:36`, `tail2.py:28`. None of them is in this repository; that is the
+point. The instrument is built to refuse a silent skip, and the tools pointed at
+the instrument were not held to it.
+
+Two aggravations are worth separating from the construction itself. The scan was
+killed before its summary line ran, so nothing was reported at all — the absence
+was a reading of empty output. And the same swallow hid *which* failure it was:
+the message it discarded, `only sha2-256 multihashes are supported`, names
+[`U13`](#u13--the-reader-refused-the-archives-own-sentinel-and-refused-it-twice)
+exactly, and the round spent hours reaching that conclusion by other means.
+
+**Countermeasure.** `kindcensus.py:21` is the identical `except` with
+`errs[str(exc)] += 1` in place of `continue`, and that single change is the whole
+difference between an absence and a measurement: it printed
+`390 x CarError: only sha2-256 multihashes are supported` and the round was over.
+The two diagnostics kept as artifacts, `carve-car-fixture.py` and
+`repro-car-defects.py`, contain no bare `except ... : continue`, and the first
+states the prohibition in its own docstring.
+
 ---
 
 ## 6. Error log
@@ -1596,6 +1894,7 @@ autobiography, not a review record.
 | E11 | A `W2` fix report claimed 44 attack tests in `41f2c1b`. The file held 43; the 44th arrived in `fd55816` | `git show 41f2c1b:tests/test_preflight.py \| grep -c "def test"` → 43 | Found by the reviewer's ledger. Counts in reports are now measured immediately before the report is written rather than carried from memory; the practice caught two of the author's own miscounts in the following round before the reviewer saw them |
 | E16 | Mutation testing restored `evidence.py` from a backup between iterations, which reset the file's mtime. CPython invalidates `.pyc` on mtime and size, so a restored file the same size as the mutated one kept running the *mutated* bytecode: a test that should have passed failed, and the reverse — a mutation appearing to survive because the unmutated bytecode was still cached — is the same fault pointing the other way and is the dangerous direction | Reproduced by clearing `__pycache__` and re-running: the failure vanished. The six mutations reported for `U7` were re-run from scratch with the cache cleared between every iteration, and each still kills exactly one named test | `cp` is not a safe restore in a Python tree under test. Clear `__pycache__` after every mutation *and* after every restore. This is the fourth tooling trap of the session, after the `^FAILED`-only grep ([`E10`](#author)), a macOS `timeout` that does not exist ([`E15`](#reviewer)), and a structural checker that passed on the very fragmentation it was written to catch — all four had the same shape: the harness reported success it had not observed |
 | E14 | A commit on this branch contained `.env.parked` — a rename of the operator's real `.env`, holding a live API key. `.gitignore` matched the exact name `.env` and nothing else; the file was staged by a `git add -A`, and the commit was made without the diff being read file by file. Never pushed | Removed by amend, then `reflog expire --expire-unreachable=now` and `gc --prune=now`. Verified three ways: the old commit no longer resolves, the blob no longer resolves, and a scan of every object in the repository for the key returns nothing. No reachable commit has ever held a real credential: `git grep -IlE "api-key=[0-9a-f]{8}-[0-9a-f]{4}" $(git rev-list --all)` returns zero files. That command covers *reachable* history only, which is the weaker half of the claim; the complete form is a scan of the whole object database, `git cat-file --batch-all-objects --batch-check` piped through a check of each blob, and the review re-ran it independently — zero hits for the key, the host, the query parameter or the path segment, and no tree object carrying `.env.parked` as an entry | Two rules. `git add -A` is not a safe default in a repository that holds credentials — stage explicitly. And the safety of an ignore rule was *assumed* from the existence of a `.gitignore` entry rather than checked against the filename being staged; `git check-ignore -v <path>` answers that in one command and was not run. The remedy shipped as part of [`U5`](#u5--the-suite-read-a-file-ci-cannot-see-and-started-a-real-collection). This instrument spends considerable effort proving no credential reaches an evidence tree; its operator applied a lower standard to the repository itself |
+| E19 | The measurement record and the commit body of `4044de7` state that three derived blockhashes were confirmed against two archival RPC providers, "3 slots x 2 providers, all exact", and describe the oracle as obtained before the reader existed. For slot 43,200,000 the answer was already in this repository: the `U6` preflight pinned that slot on 2026-08-22 and `live-runs/preflight-2026-08-22/evidence/shards/preflight-provider-a/raw/000009-provider-a-getBlock.json` carries the blockhash, `parentSlot`, `blockTime` and null `blockHeight` later reported as matching. Six comparisons were counted where four were blind. Verify: `grep -rl HVHEgGRbukDHtRysZFfbfy4ssdWKW1gDY6gsngCycrvf live-runs` → two 08-22 shards, and the same search for the other two hashes → nothing | The commit body is not amended; this row and [`L3`](#l3--the-derivation-rule-is-validated-on-two-blocks-the-flag-that-would-say-so-is-not) are the correction | A sample that contains a value the project already held is stated as such. Counting it is [`P7`](#p7--a-test-named-after-a-claim-becomes-evidence-for-the-claim) with the claim moved into the denominator |
 
 ### Reviewer
 
@@ -1606,6 +1905,8 @@ autobiography, not a review record.
 | E12 | A `W2` review report stated that its attack scripts were on hand for re-use. The session's scratchpad had been reclaimed and the scripts no longer existed; the following round's attacks were rebuilt from scratch. No artifact of either the promise or the loss exists here, and the entry stood marked pending until the reviewer confirmed it against its own ledger | Recorded by the reviewer as: scratchpads do not survive across sessions, and no such promise is made again |
 | E13 | The first attempt to mutation-verify `U4`'s fix substituted a module tree via `PYTHONPATH`, and the mutation appeared to survive. `SOURCE_ROOT` in `tests/test_progress.py` is derived from the test file's own path, so the scan always read the repository's `src` and never the substituted tree. The mutation died once it was made inside a worktree. The mechanism is reconstructible — `grep -n "SOURCE_ROOT =" tests/test_progress.py` — and the incident, which traces to correspondence, is confirmed by the reviewer against its own ledger | A test that scans source files must be mutation-verified inside a worktree; `PYTHONPATH` cannot reach it. Per-commit verification in this project copies the whole tree, tests included, and so is unaffected |
 | E15 | An attack harness wrapped `pytest` in `timeout`, which does not exist on macOS: the shell reports `command not found` and exits 127. Stacked with two other maskings — `$?` after a pipeline measures the last command, and a failure-mode filter matching none of the one line that carried the evidence — the runs printed nothing and read as a clean result when they had never happened | The corrected harness carries its own timeout, captures the exit code before the pipe, and writes full output to a file that is then read whole. It was re-validated against a known-green baseline before being trusted. Same class as the author's [`E10`](#author); recorded on both sides because a ledger of one side's tooling failures is not a ledger | Attack tooling is subject to the same suspicion as the code it attacks. Silence from a harness is not a result |
+| E17 | A cost estimate was written in the register of fact from architecture alone: that deriving blockhashes would need a CID-to-hash table of tens of gigabytes and random access into a 62.9 GB archive, and that this was "not a few lines of index access, it is a redesign". Measurement showed one forward pass with a buffer of one slot's entries — 265, 254 and 238 at the three blocks read, tens of kilobytes — and upstream's own `multiepoch-getBlock-car.go` reads one contiguous byte range from the parent `Block` node to the child's. The estimate closed off the correct design for a full round | A cost figure is a measurement or it is marked as a guess. There is no third register; see [`P8`](#p8--an-estimate-written-in-the-register-of-fact-becomes-a-fact) |
+| E18 | Snapshot storage was asserted at about $0.2 per week. No price list was consulted and no artifact records the figure; at $0.06 per GiB-month and roughly 59 GiB the number is about four times that | A quantity about a third party's service is cited to that party or it is not written |
 
 ---
 
@@ -1647,6 +1948,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | CAR reader / unverifiable links | `car-reader-carries-cids-it-cannot-verify` | — | — | 08-24 | measured against the real epoch-100 archive: no `Block` node decoded at all; awaiting review | 428 |
 | extractor reads the real shape | `extractor-reads-the-shape-the-archive-has` | — | — | 08-24 | tuple nodes, blockhash derived from the last entry; first fixture of published bytes; awaiting review | 452 |
 | boundary is evidence | `boundary-is-evidence-not-a-row` | — | — | 08-24 | epoch coverage split from the cross-epoch link; new mandatory gate `boundary_parent_verified`; awaiting review | 482 |
+| documentation | `document-what-the-archive-taught` | — | — | 08-24 | `U13`, `U14`, `U15`, `P8`, `P9`, `E17`-`E19`; `L1`-`L3` revised, `L12`-`L14` added | 484 |
 
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row

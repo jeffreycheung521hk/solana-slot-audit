@@ -19,11 +19,23 @@ it, and a ``block_height`` of null -- which is what an epoch from October 2020
 has, and which no fixture written from the schema alone would have thought to
 include.
 
-The oracle is independent of this code in both directions. The three blockhashes
-below were obtained from two archival RPC providers **before** the reader that
-derives them existed, so they cannot have been fitted to it; and the archive
-does not store them, so they cannot have been copied out of it either. They are
-the one place in this suite where agreement means something.
+The oracle is independent of this code in one direction for certain: the archive
+does not store these hashes, so they cannot have been copied out of it. In the
+other direction it is independent for two of the three. Slots 43,200,001 and
+43,200,002 appear in no artifact of this repository predating 2026-08-24, so
+deriving them and then asking two providers was a blind prediction. **Slot
+43,200,000 was not blind.** The `U6` preflight pinned that slot on 2026-08-22 and
+its answer has been in
+``live-runs/preflight-2026-08-22/evidence/shards/preflight-provider-a/raw/000009-provider-a-getBlock.json``
+ever since, blockhash, ``parentSlot``, ``blockTime`` and null ``blockHeight``
+included. It is kept here because reproducing it is still required and still
+falsifiable; it is not counted as evidence that the rule generalises. See ``L3``
+and ``E19`` in the review log.
+
+Two blind blocks of 402,076, consecutive, both inside the first 1,336 of roughly
+206,000,000 sections, none across a skipped position, none with rewards actually
+present. That is what this file establishes, and it is the one place in this suite
+where agreement means anything at all.
 """
 
 from __future__ import annotations
@@ -46,8 +58,9 @@ FIXTURE = Path(__file__).parent / "data" / "epoch-100-head.car"
 #: 9f6d631833a8dfe0a4253ceede8e4af18a63603f0131a71ca5e947ba77eaec5a.
 FIXTURE_SHA256 = "87f90892ecab77928547b5526d10418cd68208a0116717823247045d5e483132"
 
-#: Confirmed against Helius and api.mainnet-beta.solana.com, three slots by two
-#: providers, all exact, before this extractor was written.
+#: Confirmed against Helius and api.mainnet-beta.solana.com on 2026-08-24. Which
+#: of these were blind is asserted by ``BlindnessOfTheOracleTests`` below, not by
+#: this comment.
 RPC_CONFIRMED = {
     43_200_000: "HVHEgGRbukDHtRysZFfbfy4ssdWKW1gDY6gsngCycrvf",
     43_200_001: "J7UD9kKfgnFg6a2JngPhVvaZVrfc9mvBBgjY6uUB9dv6",
@@ -153,6 +166,40 @@ class DerivationAgainstPublishedBytesTests(unittest.TestCase):
             "previousBlockhash", extractor.identity.to_payload()["derived_fields"]
         )
         self.assertFalse(extractor.identity.validated_against_published_car)
+
+
+class BlindnessOfTheOracleTests(unittest.TestCase):
+    """Which of the three confirmations were predictions, checked rather than said.
+
+    Recorded as ``E19``: the measurement record counted three slots and six
+    comparisons, and one of the three was a value this repository already held.
+    Prose corrections decay; this one is asserted against the artifacts, so the
+    day someone adds a preflight covering 43,200,001 the claim stops being true
+    here too.
+    """
+
+    LIVE_RUNS = Path(__file__).resolve().parents[1] / "live-runs"
+
+    def _artifacts_naming(self, blockhash: str) -> list[str]:
+        return [
+            str(path.relative_to(self.LIVE_RUNS))
+            for path in self.LIVE_RUNS.rglob("*")
+            if path.is_file() and blockhash in path.read_text(errors="ignore")
+        ]
+
+    def test_the_first_slot_s_answer_was_already_here(self) -> None:
+        found = self._artifacts_naming(RPC_CONFIRMED[43_200_000])
+
+        self.assertTrue(
+            found,
+            "43,200,000 is recorded as non-blind; if this fails the claim in L3 "
+            "and E19 has become too harsh and should be revisited",
+        )
+
+    def test_the_other_two_appear_in_no_earlier_artifact(self) -> None:
+        for slot in (43_200_001, 43_200_002):
+            with self.subTest(slot=slot):
+                self.assertEqual(self._artifacts_naming(RPC_CONFIRMED[slot]), [])
 
 
 class ProbeAgainstPublishedBytesTests(unittest.TestCase):
