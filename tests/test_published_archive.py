@@ -180,23 +180,56 @@ class BlindnessOfTheOracleTests(unittest.TestCase):
 
     LIVE_RUNS = Path(__file__).resolve().parents[1] / "live-runs"
 
+    #: The derivation ran on this date, so only runs recorded *before* it can bear
+    #: on whether a value was known in advance. Scanning everything under
+    #: `live-runs/` would make a future run able to falsify a fixed historical
+    #: fact: adding a 2026-09 preflight that happens to cover slot 43,200,001
+    #: would turn "it was a blind prediction on 2026-08-24" into a red test.
+    DERIVATION_DATE = "2026-08-24"
+
+    def _runs_predating_the_derivation(self) -> list[Path]:
+        return sorted(
+            path
+            for path in self.LIVE_RUNS.iterdir()
+            if path.is_dir()
+            and path.name.startswith("preflight-")
+            and path.name.removeprefix("preflight-") < self.DERIVATION_DATE
+        )
+
+    def _corpus(self) -> list[Path]:
+        return [
+            path
+            for run in self._runs_predating_the_derivation()
+            for path in run.rglob("*")
+            if path.is_file()
+        ]
+
     def _artifacts_naming(self, blockhash: str) -> list[str]:
         return [
             str(path.relative_to(self.LIVE_RUNS))
-            for path in self.LIVE_RUNS.rglob("*")
-            if path.is_file() and blockhash in path.read_text(errors="ignore")
+            for path in self._corpus()
+            if blockhash in path.read_text(errors="ignore")
         ]
 
     def test_the_first_slot_s_answer_was_already_here(self) -> None:
+        """Also the guard against the next test passing for free.
+
+        The two tests share one corpus. If it ever became empty -- a rename, a
+        moved directory, a cutoff that excludes everything -- "appears nowhere"
+        would be true of nothing at all, and only this test would notice.
+        """
+
+        self.assertEqual(
+            [run.name for run in self._runs_predating_the_derivation()],
+            ["preflight-2026-08-22", "preflight-2026-08-23"],
+        )
         found = self._artifacts_naming(RPC_CONFIRMED[43_200_000])
 
-        self.assertTrue(
-            found,
-            "43,200,000 is recorded as non-blind; if this fails the claim in L3 "
-            "and E19 has become too harsh and should be revisited",
-        )
+        self.assertEqual(len(found), 4)
+        self.assertTrue(any("preflight-2026-08-22" in name for name in found))
 
     def test_the_other_two_appear_in_no_earlier_artifact(self) -> None:
+        self.assertTrue(self._corpus(), "the corpus is empty; nothing is being checked")
         for slot in (43_200_001, 43_200_002):
             with self.subTest(slot=slot):
                 self.assertEqual(self._artifacts_naming(RPC_CONFIRMED[slot]), [])
