@@ -1275,6 +1275,171 @@ And the epoch's first block has no `previousBlockhash` at all, which is
 
 **Verdict.** `Fixed`.
 
+### U16 — A JSON-RPC error code was read only from a 2xx response
+
+**Claim.** The bytes of every response are retained before anything is parsed,
+so a finding can point at what the provider actually said, and `is_retryable`
+decides retries from the code the provider returned. *Source: the module
+docstring of `src/slot_audit/transport.py`, and `AuditRpcClient._attempt`, which
+calls `is_retryable(error_code)`.*
+
+**Attacked.** `executed` — provider-b was asked on 2026-08-24 for a `getBlocks`
+span of seven, eight and nine inclusive positions. All three came back HTTP 413
+carrying `-32615` and a message naming the limit.
+
+**Failure.** The envelope was read only after the status had been judged. Any
+non-2xx short-circuited to a bare status string, so the code and the message
+both vanished before anything could see them:
+`git show 03d1b52:src/slot_audit/transport.py | grep -c 'error_message = f"HTTP {response.status_code}"'`
+→ `2`, and the single place a code is ever extracted sits inside the 2xx branch,
+`git show 03d1b52:src/slot_audit/transport.py | grep -c "retryable = is_retryable"`
+→ `1`. Two consequences, and the second is worse than the first. Provider-b's
+`-32615` was recorded as "the endpoint returned no RPC error code and no result",
+which is the observation vocabulary for *silence* — an endpoint that explained
+itself precisely was written down as having said nothing. And `is_retryable`
+could not see a code that arrived under a non-2xx status at all, so a transient
+`-32005` under a 400 would have been treated as terminal while the same code
+under a 200 would have been retried. The retained bytes carried the code the
+whole time —
+`git show 03d1b52:src/slot_audit/transport.py | grep -c "raw_response=response.body"`
+→ `1` — so this was a reading defect, not a retention one, which is why no
+evidence was lost and why nothing above the transport could tell.
+
+**Fixed.** Not in merged history. On branch
+`transport-and-provider-capabilities`, which branches from `03d1b52` and is
+unreviewed. The envelope's `error` half is now read whatever status carried it,
+and the status is kept beside the code rather than in place of it:
+`RecordedCall.http_status` is a separate field, because a bare 413 and a 413
+carrying `-32615` are two different observations and only one of them names a
+limit. `retryable` is `is_retryable(code) or status_retryable`, so the existing
+429/5xx behaviour is unchanged and a retryable code under any status is now
+retried. Verify: `tests/test_transport.py::RetryPolicyTests`, four new tests, of
+which `test_an_rpc_error_under_a_non_2xx_status_keeps_both_facts` asserts both
+facts and re-reads the retained bytes. Three guards were removed one at a time
+against a verified-green baseline; three died.
+
+**Residual.** `error_message` now carries the provider's own prose for a non-2xx
+answer where it used to carry a fixed string. That prose reaches
+`ProviderCollection.errors` and from there `result.json`, which is a channel the
+preflight deliberately keeps prose out of; the audit has never had that
+restriction and does not gain one here. The status is in the record but no gate
+reads it, so an endpoint answering 200 with an error half and one answering 500
+with the same half are still judged identically.
+
+**Verdict.** `Fixed`.
+
+### U17 — One chunk size was imposed on two unlike providers
+
+**Claim.** `chunk_size` is the inclusive `getBlocks` batch size for collecting an
+epoch, defaulting to Solana's range ceiling. *Source: `MAX_GET_BLOCKS_SLOTS` in
+`src/slot_audit/cli.py`, "Solana's inclusive getBlocks range ceiling, and
+therefore the default batch size for collecting an epoch", and the
+`--chunk-size` argument built from it.*
+
+**Attacked.** `read`, then `executed` — the two configured endpoints were
+measured against each other on 2026-08-24.
+
+**Failure.** There is no such thing as *the* ceiling. Provider-a served a
+5,000-slot span in one call; provider-b refused any span with `end - start > 5`.
+Both figures are correct and they differ by three orders of magnitude, so a
+single value can only be the smaller one, and the smaller one costs provider-a
+72,000 calls where 87 would do. The value was global in every place it appeared:
+`git show 03d1b52:src/slot_audit/audit.py | grep -c "chunk_size=chunk_size"` →
+`1`, one call site serving both providers, and
+`git show 03d1b52:src/slot_audit/audit.py | grep -c '"getblocks_chunk_size": chunk_size'`
+→ `1`, one number in the scope echo. The configuration had no place to say
+otherwise:
+`git show 03d1b52:src/slot_audit/config.py | grep -c "max_getblocks_positions"`
+→ `0`. Left alone, the epoch-100 run would have spent roughly two hours issuing
+provider-b's call count against provider-a for no observation it did not already
+have — and, because the chunking was not a provider property, a resumed or
+replayed run had nothing to reproduce it from except a single number that
+described neither endpoint.
+
+**Fixed.** Not in merged history, on the branch named in
+[`U16`](#u16--a-json-rpc-error-code-was-read-only-from-a-2xx-response).
+`max_getblocks_positions` is a required field of `EpochProviderConfig` — required
+rather than defaulted, on the rule the rest of that model already follows — and
+it travels through `ResolvedProvider` into the scope echo. The run asks each
+provider for `min(chunk_size, capability)`, so `--chunk-size` remains a ceiling
+on the *request* and can never widen a batch beyond what an endpoint declared.
+The effective per-provider figure is echoed in `scope.json`, carried in
+`RequestStats`, and written into the `request_budget_respected` gate's metrics,
+which is the surface replay diffs: a replay that chunked differently would both
+fail that comparison and ask `ReplayTransport` for a range the original never
+made. Verify: `tests/test_provider_capabilities.py` (ten tests).
+
+**Residual.** The two capabilities are configuration, not measurement: nothing in
+this repository re-measures them, and an operator who writes 5,000 for
+provider-b will discover it at the first 413 rather than at load time. The
+figures in `config.epoch-100.yaml` trace to the 2026-08-24 measurement recorded
+here and to nothing the code can check. `min()` also means a capability wider
+than the epoch is silently harmless rather than refused.
+
+**Verdict.** `Fixed`.
+
+### U18 — The skipped-slot probe searched recent slots the audit never reads
+
+**Claim.** The preflight finds a position the endpoint itself says holds no
+block, "without assuming anything about the chain". *Source: the `rationale` of
+the `recent_range_enumeration` probe in `src/slot_audit/preflight.py` at
+`03d1b52`.*
+
+**Attacked.** `read` — the probe was compared against what the audit does, and
+against what happens when the search finds nothing.
+
+**Failure.** Three defects in one probe. It enumerated a window ending at the
+endpoint's *finalized* slot, so it measured behaviour at the head of the chain
+while the audit reads epoch 100, four years of history away — an endpoint can
+serve recent slots perfectly and have pruned the audited epoch, which is a
+different gate's subject precisely because the two are unrelated. It depended on
+luck: if every position in the window happened to hold a block, no position
+could be named and the denial probe — "the single most consequential code in the
+tool" by its own rationale — was recorded as unbuildable, with the advice to
+`widen the probe window and run again`
+(`git show 03d1b52:src/slot_audit/preflight.py | grep -c "widen the probe"` →
+`1`). And it was constructed from `getSlot`, so a single malformed slot answer
+took two further probes down with it
+(`git show 03d1b52:src/slot_audit/preflight.py | grep -c "no finalized slot was obtained"`
+→ `1`). Underneath all three: the endpoint's answer was only ever compared
+against *itself*. The skipped position came from the endpoint's own enumeration,
+so an endpoint omitting a position it should have listed was, by construction,
+consistent.
+
+**Fixed.** Not in merged history, on the branch named in
+[`U16`](#u16--a-json-rpc-error-code-was-read-only-from-a-2xx-response). The
+window is now a pinned constant of the epoch, `ArchivalProbeWindow` on
+`EpochGroundTruthSpec`: slots 43,200,019-43,200,024, of which the published
+`100.slots.txt` lists the first five and not the last. It is in the audited
+epoch, it names the skipped position in advance, and `end - start` is five —
+exactly provider-b's ceiling from
+[`U17`](#u17--one-chunk-size-was-imposed-on-two-unlike-providers) — so one call
+exercises enumeration, the skip and the real chunk limit together. An enumeration
+that disagrees with the window is a new outcome, `contradicts_pinned_window`,
+outside the admissible set and therefore a gate failure rather than a note. Two
+things went with it: `--window` is gone, because a window an operator can widen
+is the one knob that changes what the enumeration is compared against; and
+`NotPerformed.PRECONDITION_MISSING` is gone with `_not_built`, because no probe
+has a precondition any more. `MIN_PROBE_WINDOW_SLOTS` was eight, a number that
+made sense only for a search
+(`git show 03d1b52:src/slot_audit/preflight.py | grep -c "MIN_PROBE_WINDOW_SLOTS = 8"`
+→ `1`); it is two, which is what a window needs to test anything. Verify:
+`tests/test_preflight.py::TheWindowIsPinnedNotDiscoveredTests` (three tests) and
+`tests/test_groundtruth.py`, four tests on the pinned window and its refusals.
+Nine guards were removed one at a time against a verified-green baseline; nine
+died.
+
+**Residual.** The window is a pinned constant with the provenance of the other
+pinned constants and no better: it traces to `100.slots.txt`, an Old Faithful
+artifact that is not in this repository, so nothing here can recompute it —
+[`L2`](#l2--the-epoch-100-constants-are-unverified) covers it along with the
+rest. The comparison is against the published slot list, not against the
+archive: an endpoint agreeing with the window agrees with a file, and this
+preflight still never reads the CAR. Only one window is pinned per epoch, so a
+single position carries the whole denial claim.
+
+**Verdict.** `Fixed`.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -1896,6 +2061,7 @@ autobiography, not a review record.
 | E14 | A commit on this branch contained `.env.parked` — a rename of the operator's real `.env`, holding a live API key. `.gitignore` matched the exact name `.env` and nothing else; the file was staged by a `git add -A`, and the commit was made without the diff being read file by file. Never pushed | Removed by amend, then `reflog expire --expire-unreachable=now` and `gc --prune=now`. Verified three ways: the old commit no longer resolves, the blob no longer resolves, and a scan of every object in the repository for the key returns nothing. No reachable commit has ever held a real credential: `git grep -IlE "api-key=[0-9a-f]{8}-[0-9a-f]{4}" $(git rev-list --all)` returns zero files. That command covers *reachable* history only, which is the weaker half of the claim; the complete form is a scan of the whole object database, `git cat-file --batch-all-objects --batch-check` piped through a check of each blob, and the review re-ran it independently — zero hits for the key, the host, the query parameter or the path segment, and no tree object carrying `.env.parked` as an entry | Two rules. `git add -A` is not a safe default in a repository that holds credentials — stage explicitly. And the safety of an ignore rule was *assumed* from the existence of a `.gitignore` entry rather than checked against the filename being staged; `git check-ignore -v <path>` answers that in one command and was not run. The remedy shipped as part of [`U5`](#u5--the-suite-read-a-file-ci-cannot-see-and-started-a-real-collection). This instrument spends considerable effort proving no credential reaches an evidence tree; its operator applied a lower standard to the repository itself |
 | E19 | The measurement record and the commit body of `4044de7` state that three derived blockhashes were confirmed against two archival RPC providers, "3 slots x 2 providers, all exact", and describe the oracle as obtained before the reader existed. For slot 43,200,000 the answer was already in this repository: the `U6` preflight pinned that slot on 2026-08-22 and `live-runs/preflight-2026-08-22/evidence/shards/preflight-provider-a/raw/000009-provider-a-getBlock.json` carries the blockhash, `parentSlot`, `blockTime` and null `blockHeight` later reported as matching. Six comparisons were counted where four were blind. Verify: `grep -rl HVHEgGRbukDHtRysZFfbfy4ssdWKW1gDY6gsngCycrvf live-runs \| wc -l` → `4`, being both providers of the 08-22 preflight and both of the 08-23 one; the earliest is `live-runs/preflight-2026-08-22/.../000009-provider-a-getBlock.json`. The same search for the other two hashes → nothing. Pinned by `tests/test_published_archive.py::BlindnessOfTheOracleTests`, which scans only runs dated before 2026-08-24 | The commit body is not amended; this row and [`L3`](#l3--the-derivation-rule-is-validated-on-two-blocks-the-flag-that-would-say-so-is-not) are the correction | A sample that contains a value the project already held is stated as such. Counting it is [`P7`](#p7--a-test-named-after-a-claim-becomes-evidence-for-the-claim) with the claim moved into the denominator |
 | E20 | `E19`, a row about a miscount, cited a command result it had not re-run: "→ two 08-22 shards". The command returns four files — both providers of the 08-22 preflight and both of the 08-23 one. Found by the independent reviewer on the documentation branch, not by the author who wrote both the row and, one commit earlier, a commit body asserting that every command quoted in Appendix B had been run and checked | The row above is corrected in place; this one records that it was wrong and who found it. A citation is re-run at the moment it is written into a row, including a row whose subject is a miscount |
+| E21 | The mutation harness for `U16`-`U18` ran the suite against the **unmutated** source and reported a clean sweep of survivors it had never tested. It copied the tree, mutated the copy, and set only `cwd`; this project's virtualenv holds an editable install whose `.pth` names the original `src`, so the copy's tests imported production code. Sixteen mutations, sixteen "survivors", baseline green throughout. Caught by disbelieving the result — a guard removed from a line a test asserts on does not survive — and not by the harness | `cat .venv/lib/python3.12/site-packages/_editable_impl_solana_slot_audit.pth` → the absolute path of this repository's `src`. The corrected harness prints the file it actually imported before it mutates anything: `harness: the copy imports its own source (.../mut1r/tree/src/slot_audit/__init__.py)` | The harness now sets `PYTHONPATH` to the copy and **proves** it: it runs `import slot_audit` inside the copy and refuses to mutate unless `__file__` resolves under the copied tree. The two harness shapes fail in opposite directions and the rule is the same for both — an in-copy harness can test a tree nothing imports, and an in-place harness that restores in `finally` leaves a mutated tree behind when it crashes before the restore. Fourth of this class after [`E10`](#author), [`E15`](#reviewer) and [`E16`](#author): attack tooling is subject to the same suspicion as the code it attacks |
 
 ### Reviewer
 
@@ -1951,6 +2117,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | boundary is evidence | `boundary-is-evidence-not-a-row` | — | — | 08-24 | epoch coverage split from the cross-epoch link; new mandatory gate `boundary_parent_verified`; awaiting review | 482 |
 | documentation | `document-what-the-archive-taught` | — | — | 08-24 | `U13`, `U14`, `U15`, `P8`, `P9`, `E17`-`E19`; `L1`-`L3` revised, `L12`-`L14` added | 484 |
 | documentation, corrected | `document-what-the-archive-taught` | — | — | 08-24 | reviewer findings on the branch itself: `E19`'s citation corrected, `E20` added, `BlindnessOfTheOracleTests` scoped to runs predating the derivation | 484 |
+| transport and provider capabilities | `transport-and-provider-capabilities` | — | — | 08-24 | `U16`, `U17`, `U18`, `E21`; error codes read from non-2xx answers, `getBlocks` batch size becomes a per-provider capability, the preflight window is pinned to the audited epoch; awaiting review | 507 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test

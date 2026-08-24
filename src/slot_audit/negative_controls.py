@@ -55,6 +55,7 @@ from .groundtruth import (
     BLOCK_NODE_KIND,
     ENTRY_NODE_KIND,
     EPOCH_NODE_KIND,
+    ArchivalProbeWindow,
     CarBlockHeaderExtractor,
     ConstantProvenance,
     EpochGroundTruthSpec,
@@ -68,6 +69,13 @@ CONTROL_EPOCH = 900_100
 CONTROL_FIRST_SLOT = 388_843_200
 CONTROL_POSITIONS = 32
 CONTROL_PRODUCED = 24
+#: One fixture provider is given a narrow getBlocks capability, the way the real
+#: provider-b has one, so the fixture epoch is collected in several calls from
+#: one endpoint and a single call from the other -- the difference a global chunk
+#: size cannot express. Four rather than the real six, because the fixture skips
+#: every fourth position and the window has to end on a skipped one: a six-wide
+#: window over a period-four skip pattern does not exist.
+CONTROL_GETBLOCKS_POSITIONS = 4
 PROVIDER_A_URL = "https://control-a.invalid/rpc?api-key=control-a"
 PROVIDER_B_URL = "https://control-b.invalid/rpc?api-key=control-b"
 
@@ -228,6 +236,27 @@ def build_simulated_epoch(
     root_cid = _emit([EPOCH_NODE_KIND, epoch, child_cids])
     car_bytes = encode_car([root_cid], blocks)
 
+    # The fixture's probe window is read off the fixture's own skip pattern, the
+    # way the pinned one is read off the published slot list: the last position
+    # is skipped and every earlier one is produced. Computed rather than typed,
+    # because a typed window would silently stop matching the moment the skip
+    # pattern changed.
+    window_last = next(
+        slot
+        for slot in sorted(skipped)
+        if slot - CONTROL_GETBLOCKS_POSITIONS + 1 >= first_slot
+        and all(
+            candidate in headers
+            for candidate in range(slot - CONTROL_GETBLOCKS_POSITIONS + 1, slot)
+        )
+    )
+    probe_window = ArchivalProbeWindow(
+        first_slot=window_last - CONTROL_GETBLOCKS_POSITIONS + 1,
+        last_slot=window_last,
+        skipped_slot=window_last,
+        source=f"build_simulated_epoch skip pattern for epoch {epoch}",
+    )
+
     spec = EpochGroundTruthSpec(
         epoch=epoch,
         first_slot=first_slot,
@@ -240,6 +269,7 @@ def build_simulated_epoch(
         car_root_cid=root_cid.encode(),
         car_sha256=hashlib.sha256(car_bytes).hexdigest(),
         source_commit=CONTROL_SOURCE_COMMIT,
+        probe_window=probe_window,
         provenance=ConstantProvenance(
             source=(
                 "generated deterministically by build_simulated_epoch in this "
@@ -364,8 +394,22 @@ def build_control_config(epoch: SimulatedEpoch) -> EpochAuditConfig:
             boundary_bundle_path=None,
         ),
         providers=[
-            EpochProviderConfig(name="control-a", url_env="CONTROL_PROVIDER_A_URL", rps=50.0),
-            EpochProviderConfig(name="control-b", url_env="CONTROL_PROVIDER_B_URL", rps=50.0),
+            # Deliberately unequal, and deliberately narrow on one side: the two
+            # audited endpoints differ here by three orders of magnitude, and a
+            # fixture giving both the same capability could not tell a run that
+            # chunks per provider from one that chunks globally.
+            EpochProviderConfig(
+                name="control-a",
+                url_env="CONTROL_PROVIDER_A_URL",
+                rps=50.0,
+                max_getblocks_positions=spec.scheduled_slot_positions,
+            ),
+            EpochProviderConfig(
+                name="control-b",
+                url_env="CONTROL_PROVIDER_B_URL",
+                rps=50.0,
+                max_getblocks_positions=CONTROL_GETBLOCKS_POSITIONS,
+            ),
         ],
     )
 
@@ -390,6 +434,7 @@ def resolve_control_config(
             url_env=model.url_env,
             url=SecretStr(url),
             rps=model.rps,
+            max_getblocks_positions=model.max_getblocks_positions,
             endpoint_fingerprint=endpoint_fingerprint(url),
             host_fingerprint=endpoint_host_fingerprint(url),
         )

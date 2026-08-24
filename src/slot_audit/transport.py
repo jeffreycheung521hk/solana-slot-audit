@@ -139,6 +139,12 @@ class RecordedCall:
     holds every attempt including the retried ones: a run that retried four
     times before succeeding is a different observation from one that succeeded
     immediately, and the record has to be able to show which happened.
+
+    ``http_status`` and ``error_code`` are two facts, not one. The transport
+    reads a JSON-RPC ``error`` half whatever status carried it, so a provider
+    that refuses an over-wide ``getBlocks`` with ``-32615`` inside an HTTP 413
+    is recorded as having said exactly that -- and :func:`is_retryable` is shown
+    the code rather than a status string it cannot interpret.
     """
 
     method: str
@@ -147,6 +153,12 @@ class RecordedCall:
     evidence: CallEvidence
     error_code: int | None = None
     error_message: str | None = None
+    #: The HTTP status the answer arrived with, or ``None`` when no response was
+    #: received at all.  Kept beside ``error_code`` rather than folded into
+    #: ``error_message``: a provider that answers ``HTTP 413`` *and*
+    #: ``-32615 range too large`` has said two separate things, and a record
+    #: that keeps only the status cannot tell that case from a naked 413.
+    http_status: int | None = None
     attempt_evidence: tuple[CallEvidence, ...] = ()
 
     @property
@@ -310,6 +322,7 @@ class AuditRpcClient:
             evidence=outcome.evidence,
             error_code=outcome.error_code,
             error_message=outcome.error_message,
+            http_status=outcome.http_status,
             attempt_evidence=tuple(attempts),
         )
 
@@ -380,31 +393,48 @@ class AuditRpcClient:
         error_message: str | None = None
         retryable = False
         envelope: Any = None
+        decoded = True
         try:
             envelope = json.loads(response.body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
+            decoded = False
+
+        # A status outside 2xx used to end the reading here, so a JSON-RPC error
+        # arriving under one was recorded as "HTTP 413" with no code -- and
+        # is_retryable() was never shown the code at all. Providers do put a real
+        # error half under a non-2xx status: QuickNode refuses an over-wide
+        # getBlocks with -32615 inside an HTTP 413. The envelope is therefore read
+        # whatever status carried it, and the status is retained separately.
+        status_retryable = (
+            response.status_code == 429 or 500 <= response.status_code <= 599
+        )
+        rpc_error = (
+            envelope.get("error")
+            if decoded and isinstance(envelope, dict)
+            else None
+        )
+        if not decoded:
             error_message = "response body is not valid JSON"
-        if error_message is None:
-            if response.status_code == 429 or 500 <= response.status_code <= 599:
-                error_message = f"HTTP {response.status_code}"
-                retryable = True
-            elif not 200 <= response.status_code <= 299:
-                error_message = f"HTTP {response.status_code}"
-            elif not isinstance(envelope, dict):
-                error_message = "JSON-RPC response is not an object"
-            elif envelope.get("error") is not None:
-                raw_error = envelope["error"]
-                if isinstance(raw_error, dict):
-                    code = raw_error.get("code")
-                    error_code = code if isinstance(code, int) else None
-                    error_message = str(raw_error.get("message", "RPC error"))
-                    retryable = is_retryable(error_code)
-                else:
-                    error_message = "JSON-RPC error object is malformed"
-            elif "result" not in envelope:
-                error_message = "JSON-RPC response has neither result nor error"
+            retryable = status_retryable
+        elif rpc_error is not None:
+            if isinstance(rpc_error, dict):
+                code = rpc_error.get("code")
+                error_code = (
+                    code if isinstance(code, int) and not isinstance(code, bool) else None
+                )
+                error_message = str(rpc_error.get("message", "RPC error"))
             else:
-                result = envelope["result"]
+                error_message = "JSON-RPC error object is malformed"
+            retryable = is_retryable(error_code) or status_retryable
+        elif not 200 <= response.status_code <= 299:
+            error_message = f"HTTP {response.status_code}"
+            retryable = status_retryable
+        elif not isinstance(envelope, dict):
+            error_message = "JSON-RPC response is not an object"
+        elif "result" not in envelope:
+            error_message = "JSON-RPC response has neither result nor error"
+        else:
+            result = envelope["result"]
 
         evidence = self._evidence.record_call(
             provider=self.provider,
@@ -425,6 +455,7 @@ class AuditRpcClient:
                 evidence=evidence,
                 error_code=error_code,
                 error_message=error_message,
+                http_status=response.status_code,
             ),
             retryable,
         )

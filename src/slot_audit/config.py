@@ -233,14 +233,41 @@ class GroundTruthConfig(BaseModel):
         return lowered
 
 
+#: The widest inclusive ``getBlocks`` span this build will ever request of any
+#: endpoint. Not a capability -- a ceiling above every capability, so a
+#: mistyped configuration is refused rather than sent.
+MAX_GETBLOCKS_POSITIONS = 500_000
+
+
 class EpochProviderConfig(BaseModel):
-    """One RPC provider, addressed only by the environment variable holding it."""
+    """One RPC provider, addressed only by the environment variable holding it.
+
+    ``max_getblocks_positions`` is a **capability of this endpoint**, not a
+    preference of the run. Providers differ by three orders of magnitude here:
+    measured on 2026-08-24, one served a 5,000-slot span in a single call while
+    the other refused any span wider than six inclusive positions with
+    ``-32615`` under HTTP 413. A single global chunk size would have made the
+    faster endpoint issue the slower one's 72,000 calls, so the number belongs
+    to the provider and travels with it into the scope echo, the evidence and
+    every replay.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str = Field(min_length=1, max_length=100)
     url_env: str = Field(min_length=1)
     rps: Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
+    max_getblocks_positions: _STRICT_INT
+
+    @field_validator("max_getblocks_positions")
+    @classmethod
+    def validate_getblocks_capability(cls, value: int) -> int:
+        if not 1 <= value <= MAX_GETBLOCKS_POSITIONS:
+            raise ValueError(
+                "must be between 1 and "
+                f"{MAX_GETBLOCKS_POSITIONS} inclusive positions per getBlocks call"
+            )
+        return value
 
     @field_validator("name")
     @classmethod
@@ -310,6 +337,7 @@ class ResolvedProvider:
     url_env: str
     url: SecretStr
     rps: float
+    max_getblocks_positions: int
     endpoint_fingerprint: str
     host_fingerprint: str
 
@@ -322,6 +350,7 @@ class ResolvedProvider:
             "name": self.name,
             "url_env": self.url_env,
             "rps": self.rps,
+            "max_getblocks_positions": self.max_getblocks_positions,
             "endpoint_fingerprint": self.endpoint_fingerprint,
             "host_fingerprint": self.host_fingerprint,
         }
@@ -420,6 +449,7 @@ def resolve_providers(
                 url_env=provider.url_env,
                 url=SecretStr(url),
                 rps=provider.rps,
+                max_getblocks_positions=provider.max_getblocks_positions,
                 endpoint_fingerprint=endpoint_fingerprint(url),
                 host_fingerprint=endpoint_host_fingerprint(url),
             )
@@ -553,6 +583,7 @@ def read_environment(
 
 
 __all__ = [
+    "MAX_GETBLOCKS_POSITIONS",
     "ConfigError",
     "ContinuityConfig",
     "EpochAuditConfig",

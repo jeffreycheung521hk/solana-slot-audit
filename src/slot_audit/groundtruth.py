@@ -110,6 +110,71 @@ UNVERIFIED_PROVENANCE = ConstantProvenance(
 
 
 @dataclass(frozen=True, slots=True)
+class ArchivalProbeWindow:
+    """A pinned range inside the epoch whose last position was never produced.
+
+    The live preflight needs a position an endpoint should deny. It used to find
+    one by enumerating a few hundred *recent* slots and taking whatever gap
+    turned up, which has two defects. A recent window tests the endpoint's
+    behaviour at the head of the chain while the audit reads history, and it
+    finds nothing at all if every recent position happens to hold a block --
+    which is a property of the last minute, not of the endpoint.
+
+    A window taken from the audited epoch's own published slot list has neither
+    problem. It is in the epoch the audit will actually read, the skipped
+    position is known in advance rather than discovered, and the endpoint's
+    answer can be compared against ground truth instead of only against itself.
+
+    ``source`` names the artifact the window was read from, because a pinned
+    range with no provenance is a number somebody typed.
+    """
+
+    first_slot: int
+    last_slot: int
+    skipped_slot: int
+    source: str
+
+    def __post_init__(self) -> None:
+        if self.last_slot < self.first_slot:
+            raise GroundTruthError("probe window last_slot must not precede first_slot")
+        if not self.first_slot <= self.skipped_slot <= self.last_slot:
+            raise GroundTruthError(
+                f"probe window skipped slot {self.skipped_slot} lies outside "
+                f"{self.first_slot}-{self.last_slot}"
+            )
+        if self.positions < 2:
+            raise GroundTruthError(
+                "a probe window needs at least one position the endpoint should "
+                "list and one it should not"
+            )
+        if not self.source:
+            raise GroundTruthError("a probe window must name the artifact it came from")
+
+    @property
+    def positions(self) -> int:
+        """Inclusive positions, which is also the getBlocks span plus one."""
+
+        return self.last_slot - self.first_slot + 1
+
+    @property
+    def expected_present(self) -> tuple[int, ...]:
+        return tuple(
+            slot
+            for slot in range(self.first_slot, self.last_slot + 1)
+            if slot != self.skipped_slot
+        )
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "first_slot": self.first_slot,
+            "last_slot": self.last_slot,
+            "skipped_slot": self.skipped_slot,
+            "positions": self.positions,
+            "source": self.source,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class EpochGroundTruthSpec:
     """In-source constants for one complete epoch, with their provenance."""
 
@@ -124,6 +189,7 @@ class EpochGroundTruthSpec:
     car_root_cid: str
     car_sha256: str
     source_commit: str
+    probe_window: ArchivalProbeWindow
     provenance: ConstantProvenance = UNVERIFIED_PROVENANCE
 
     def __post_init__(self) -> None:
@@ -145,6 +211,12 @@ class EpochGroundTruthSpec:
             )
         if len(self.car_sha256) != 64:
             raise GroundTruthError("car_sha256 must be 64 hex characters")
+        window = self.probe_window
+        if not (self.contains(window.first_slot) and self.contains(window.last_slot)):
+            raise GroundTruthError(
+                f"the probe window {window.first_slot}-{window.last_slot} is not "
+                f"inside epoch {self.epoch}"
+            )
         Cid.decode(self.car_root_cid)
 
     def contains(self, slot: int) -> bool:
@@ -163,6 +235,7 @@ class EpochGroundTruthSpec:
             "car_root_cid": self.car_root_cid,
             "car_sha256": self.car_sha256,
             "source_commit": self.source_commit,
+            "probe_window": self.probe_window.to_payload(),
             "provenance": self.provenance.to_payload(),
         }
 
@@ -179,6 +252,19 @@ EPOCH_100_GROUND_TRUTH = EpochGroundTruthSpec(
     car_root_cid="bafyreibqt2nvroysxlxctgb52xxn27ectsllv2xyka4qar7ga6vupmbs3i",
     car_sha256="9f6d631833a8dfe0a4253ceede8e4af18a63603f0131a71ca5e947ba77eaec5a",
     source_commit="a69a0d2e189006608e3b73b7659a957b00b3567e",
+    # Read off 100.slots.txt, the official slot list Old Faithful publishes for
+    # this epoch (402,077 lines, sha256 69dd731f...cc10bd, fetched 2026-08-24):
+    # 43,200,019 through 43,200,023 appear in it and 43,200,024 does not. The
+    # span is five, so end - start is exactly the widest getBlocks range the
+    # narrower of the two audited endpoints accepts -- one window therefore
+    # exercises enumeration, skipped-slot denial and the real chunk ceiling at
+    # once.
+    probe_window=ArchivalProbeWindow(
+        first_slot=43_200_019,
+        last_slot=43_200_024,
+        skipped_slot=43_200_024,
+        source="100.slots.txt (Old Faithful, fetched 2026-08-24)",
+    ),
     provenance=ConstantProvenance(
         source=(
             "supplied verbatim by the specification that commissioned this tool; "
@@ -1336,6 +1422,7 @@ def _jsonl(payload: Mapping[str, object]) -> bytes:
 
 
 __all__ = [
+    "ArchivalProbeWindow",
     "ACCEPTED_BOUNDARY_ORIGINS",
     "BOUNDARY_BUNDLE_SCHEMA",
     "BOUNDARY_ORIGIN_AUDITED_PROVIDER",

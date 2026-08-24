@@ -12,20 +12,20 @@ from pathlib import Path
 import anyio
 
 from .audit import DEFAULT_EVIDENCE_SHARD_SLOTS
-from .config import ConfigError
-from .preflight import (
-    DEFAULT_PREFLIGHT_ATTEMPTS,
-    DEFAULT_PROBE_WINDOW_SLOTS,
-    MAX_PREFLIGHT_ATTEMPTS,
-)
+from .config import MAX_GETBLOCKS_POSITIONS, ConfigError
+from .preflight import DEFAULT_PREFLIGHT_ATTEMPTS, MAX_PREFLIGHT_ATTEMPTS
 
 EXIT_COMPLETE = 0
 EXIT_PARTIAL = 1
 EXIT_FAILED = 2
 
-#: Solana's inclusive ``getBlocks`` range ceiling, and therefore the default
-#: batch size for collecting an epoch.
-MAX_GET_BLOCKS_SLOTS = 500_000
+#: Solana's inclusive ``getBlocks`` range ceiling, and therefore the widest
+#: batch this command will ask for. It is a ceiling on the *request*, not a
+#: capability: what each endpoint can actually serve is
+#: ``providers[].max_getblocks_positions`` in the configuration, and the run
+#: takes the smaller of the two. Aliased to the configuration's constant so the
+#: two cannot drift into disagreeing about the same number.
+MAX_GET_BLOCKS_SLOTS = MAX_GETBLOCKS_POSITIONS
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -120,15 +120,6 @@ def build_parser() -> argparse.ArgumentParser:
             "hard per-endpoint attempt budget; refused below the plan's needs "
             f"and above the ceiling of {MAX_PREFLIGHT_ATTEMPTS} "
             f"(default {DEFAULT_PREFLIGHT_ATTEMPTS})"
-        ),
-    )
-    preflight_parser.add_argument(
-        "--window",
-        type=int,
-        default=DEFAULT_PROBE_WINDOW_SLOTS,
-        help=(
-            "how many recent slots to enumerate when looking for a position the "
-            f"endpoint says it skipped (default {DEFAULT_PROBE_WINDOW_SLOTS})"
         ),
     )
     preflight_parser.add_argument(
@@ -297,12 +288,17 @@ async def preflight_command(
     results_dir: str,
     *,
     budget: int,
-    window: int,
     as_json: bool,
     environment: Mapping[str, str] | None = None,
     transport_factory: Callable[[], object] | None = None,
 ) -> int:
     """Probe the configured endpoints, retain everything, and report.
+
+    There is no window option. The window is a pinned property of the audited
+    epoch -- read off that epoch's published slot list, stating which of its
+    positions was never produced -- so it is looked up, not chosen. An operator
+    who could widen it could turn the one probe that compares an endpoint's
+    enumeration against ground truth into a probe of an epoch nobody is auditing.
 
     ``transport_factory`` is the same seam the audit already declares: the
     instrument's whole design is that the socket is a parameter, so the command
@@ -312,21 +308,23 @@ async def preflight_command(
 
     from .config import load_epoch_config, read_environment, resolve_providers
     from .evidence import EvidenceStore
+    from .groundtruth import pinned_spec
     from .preflight import (
         run_preflight,
         validate_budget,
-        validate_window,
+        validate_probe_window,
         write_preflight_report,
     )
     from .transport import AuditRpcClient, HttpxTransport
 
     model = load_epoch_config(config_path)
     merged = read_environment(config_path, environment=environment)
-    # Both are checked before anything is created or sent. A refusal that has
-    # already opened an evidence directory is a refusal that left a mess.
+    probe_window = pinned_spec(model.scope.epoch).probe_window
+    # All three are checked before anything is created or sent. A refusal that
+    # has already opened an evidence directory is a refusal that left a mess.
     validate_budget(budget)
-    validate_window(window)
     providers = resolve_providers(model, environment=merged)
+    validate_probe_window(probe_window, providers=providers)
 
     output_dir = Path(results_dir)
     evidence = EvidenceStore(output_dir / "evidence")
@@ -350,7 +348,7 @@ async def preflight_command(
         providers=providers,
         evidence=evidence,
         client_factory=client_factory,
-        window=window,
+        probe_window=probe_window,
         budget=budget,
     )
     report_path = write_preflight_report(report, results_dir=output_dir)
@@ -420,6 +418,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return EXIT_FAILED
     if args.command == "preflight":
         from .evidence import EvidenceError
+        from .groundtruth import GroundTruthError
         from .preflight import PreflightError
 
         try:
@@ -428,11 +427,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.config,
                 args.results_dir,
                 budget=args.budget,
-                window=args.window,
                 as_json=args.json,
             )
             return anyio.run(operation, backend="asyncio")
-        except (PreflightError, ConfigError, EvidenceError, ValueError) as exc:
+        except (
+            PreflightError,
+            ConfigError,
+            EvidenceError,
+            GroundTruthError,
+            ValueError,
+        ) as exc:
             print(f"error: {exc}")
             return EXIT_FAILED
     if args.command == "probe-car":

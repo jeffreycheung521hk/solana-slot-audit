@@ -43,6 +43,7 @@ from .config import (
 from .evidence import SHARDS_DIR, EvidenceStore, sha256_hex, verify_manifest
 from .groundtruth import (
     PINNED_EPOCH_GROUND_TRUTH,
+    ArchivalProbeWindow,
     BoundaryEvidence,
     ConstantProvenance,
     EpochGroundTruthSpec,
@@ -245,8 +246,14 @@ def reconstruct_spec(evidence_dir: str | Path) -> tuple[EpochGroundTruthSpec, st
     record = _derivation_record(evidence_dir)
     spec_payload = dict(record["spec"])
     provenance_payload = spec_payload.pop("provenance", None) or {}
+    window_payload = dict(spec_payload.pop("probe_window", None) or {})
+    # ``positions`` is derived, so it is dropped rather than passed back in: a
+    # retained value that disagreed with the range would otherwise be accepted
+    # here and silently ignored.
+    window_payload.pop("positions", None)
     recorded = EpochGroundTruthSpec(
         **spec_payload,
+        probe_window=ArchivalProbeWindow(**window_payload),
         provenance=ConstantProvenance(
             source=str(provenance_payload.get("source", "unstated")),
             verified_against_archive=bool(
@@ -421,7 +428,14 @@ def _resolved_from_scope(
     scope_block.pop("inclusive_slot_bounds", None)
     model_payload["scope"] = scope_block
     model_payload["providers"] = [
-        {"name": item["name"], "url_env": item["url_env"], "rps": item["rps"]}
+        {
+            "name": item["name"],
+            "url_env": item["url_env"],
+            "rps": item["rps"],
+            # A capability the replay did not carry forward would make the
+            # replay chunk differently from the run it claims to re-perform.
+            "max_getblocks_positions": item["max_getblocks_positions"],
+        }
         for item in scope["providers"]
     ]
     model = EpochAuditConfig.model_validate(model_payload)
@@ -431,6 +445,7 @@ def _resolved_from_scope(
             url_env=item["url_env"],
             url=SecretStr(f"https://replay.invalid/{item['endpoint_fingerprint']}"),
             rps=float(item["rps"]),
+            max_getblocks_positions=int(item["max_getblocks_positions"]),
             endpoint_fingerprint=item["endpoint_fingerprint"],
             host_fingerprint=item["host_fingerprint"],
         )

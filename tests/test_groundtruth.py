@@ -28,6 +28,7 @@ from slot_audit.groundtruth import (
     EPOCH_100_GROUND_TRUTH,
     EPOCH_NODE_KIND,
     PINNED_EPOCH_GROUND_TRUTH,
+    ArchivalProbeWindow,
     CarBlockHeaderExtractor,
     EpochGroundTruthSpec,
     GroundTruthError,
@@ -140,6 +141,9 @@ class PublishedEpoch100Tests(unittest.TestCase):
             car_root_cid=EPOCH_100_GROUND_TRUTH.car_root_cid,
             car_sha256=EPOCH_100_GROUND_TRUTH.car_sha256,
             source_commit=EPOCH_100_GROUND_TRUTH.source_commit,
+            probe_window=ArchivalProbeWindow(
+                first_slot=100, last_slot=103, skipped_slot=103, source="fixture"
+            ),
         )
 
         self.assertIs(spec.provenance, UNVERIFIED_PROVENANCE)
@@ -185,6 +189,52 @@ class PublishedEpoch100Tests(unittest.TestCase):
                 car_root_cid=EPOCH_100_GROUND_TRUTH.car_root_cid,
                 car_sha256=EPOCH_100_GROUND_TRUTH.car_sha256,
                 source_commit=EPOCH_100_GROUND_TRUTH.source_commit,
+                probe_window=EPOCH_100_GROUND_TRUTH.probe_window,
+            )
+
+    def test_the_pinned_probe_window_matches_the_published_slot_list(self) -> None:
+        """The window is a constant like the block counts, and traces the same way.
+
+        43,200,019-43,200,023 appear in ``100.slots.txt`` and 43,200,024 does
+        not; ``end - start`` is five, which is exactly the widest getBlocks span
+        the narrower audited endpoint accepts.
+        """
+
+        window = EPOCH_100_GROUND_TRUTH.probe_window
+
+        self.assertEqual(window.first_slot, 43_200_019)
+        self.assertEqual(window.last_slot, 43_200_024)
+        self.assertEqual(window.skipped_slot, 43_200_024)
+        self.assertEqual(window.positions, 6)
+        self.assertEqual(window.last_slot - window.first_slot, 5)
+        self.assertEqual(
+            window.expected_present,
+            (43_200_019, 43_200_020, 43_200_021, 43_200_022, 43_200_023),
+        )
+        self.assertIn("100.slots.txt", window.source)
+
+    def test_a_window_whose_skipped_position_is_not_in_it_is_refused(self) -> None:
+        with self.assertRaisesRegex(GroundTruthError, "lies outside"):
+            ArchivalProbeWindow(
+                first_slot=10, last_slot=15, skipped_slot=16, source="test"
+            )
+
+    def test_a_window_with_no_stated_source_is_refused(self) -> None:
+        """A pinned range with no provenance is a number somebody typed."""
+
+        with self.assertRaisesRegex(GroundTruthError, "name the artifact"):
+            ArchivalProbeWindow(first_slot=10, last_slot=15, skipped_slot=15, source="")
+
+    def test_a_window_outside_the_epoch_cannot_be_pinned_to_it(self) -> None:
+        with self.assertRaisesRegex(GroundTruthError, "is not inside epoch"):
+            dataclasses.replace(
+                EPOCH_100_GROUND_TRUTH,
+                probe_window=ArchivalProbeWindow(
+                    first_slot=EPOCH_100_GROUND_TRUTH.last_slot - 2,
+                    last_slot=EPOCH_100_GROUND_TRUTH.last_slot + 3,
+                    skipped_slot=EPOCH_100_GROUND_TRUTH.last_slot + 3,
+                    source="test",
+                ),
             )
 
     def test_only_pinned_epochs_can_be_anchored(self) -> None:
@@ -389,6 +439,7 @@ class RejectedAnchorTests(DerivationTestCase):
             car_root_cid=self.epoch.spec.car_root_cid,
             car_sha256=sha256_hex(arbitrary.read_bytes()),
             source_commit=self.epoch.spec.source_commit,
+            probe_window=self.epoch.spec.probe_window,
         )
 
         truth = self.derive(spec=forged, path=arbitrary)
@@ -418,13 +469,9 @@ class RejectedAnchorTests(DerivationTestCase):
             positions=self.epoch.spec.scheduled_slot_positions,
             produced=self.epoch.spec.produced_blocks,
         )
-        mismatched = EpochGroundTruthSpec(
-            **{
-                **other_epoch.spec.to_payload(),
-                "car_root_cid": (
-                    "bafyreibqt2nvroysxlxctgb52xxn27ectsllv2xyka4qar7ga6vupmbs3i"
-                ),
-            }
+        mismatched = dataclasses.replace(
+            other_epoch.spec,
+            car_root_cid="bafyreibqt2nvroysxlxctgb52xxn27ectsllv2xyka4qar7ga6vupmbs3i",
         )
 
         truth = self.derive(spec=mismatched)
@@ -522,11 +569,8 @@ class RejectedAnchorTests(DerivationTestCase):
         corrupted[-1] ^= 0xFF
         path = self.tmp_path / "corrupt.car"
         path.write_bytes(bytes(corrupted))
-        spec = EpochGroundTruthSpec(
-            **{
-                **self.epoch.spec.to_payload(),
-                "car_sha256": sha256_hex(bytes(corrupted)),
-            }
+        spec = dataclasses.replace(
+            self.epoch.spec, car_sha256=sha256_hex(bytes(corrupted))
         )
 
         truth = self.derive(spec=spec, path=path)

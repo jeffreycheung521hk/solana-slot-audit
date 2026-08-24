@@ -866,7 +866,6 @@ class PreflightCommandTests(unittest.TestCase):
                         CONFIG,
                         str(self.tmp_path / "out"),
                         budget=16,
-                        window=256,
                         as_json="--json" in argv,
                         transport_factory=lambda: ScriptedTransport(endpoint.handle),
                     ),
@@ -878,16 +877,23 @@ class PreflightCommandTests(unittest.TestCase):
             os.environ.update(previous)
 
     def test_the_preflight_command_is_exposed_with_declared_defaults(self) -> None:
-        from slot_audit.preflight import (
-            DEFAULT_PREFLIGHT_ATTEMPTS,
-            DEFAULT_PROBE_WINDOW_SLOTS,
-        )
+        from slot_audit.preflight import DEFAULT_PREFLIGHT_ATTEMPTS
 
         args = build_parser().parse_args(["preflight", "--config", "c.yaml"])
 
         self.assertEqual(args.command, "preflight")
         self.assertEqual(args.budget, DEFAULT_PREFLIGHT_ATTEMPTS)
-        self.assertEqual(args.window, DEFAULT_PROBE_WINDOW_SLOTS)
+
+    def test_the_probe_window_is_not_an_option(self) -> None:
+        """It is pinned to the epoch, so there is nothing for an operator to choose.
+
+        Left as an option it would be the one knob that changes what the
+        enumeration probe is compared against.
+        """
+
+        self.assertFalse(hasattr(build_parser().parse_args(["preflight"]), "window"))
+        with self.assertRaises(SystemExit):
+            build_parser().parse_args(["preflight", "--window", "256"])
 
     def test_a_conforming_pair_of_endpoints_exits_zero(self) -> None:
         code, output = self._simulated_main([])

@@ -68,9 +68,17 @@ ground_truth:
   boundary_bundle_path: null
 
 providers:
+  # max_getblocks_positions is a measured capability of the endpoint, not a
+  # preference. Measured 2026-08-24 against both: provider-a served a 5,000-slot
+  # span in one call; provider-b refused any span with end - start > 5, i.e.
+  # more than six inclusive positions, answering -32615 under HTTP 413 at 7, 8
+  # and 9. One global chunk size would impose provider-b's 72,000 calls on
+  # provider-a as well, which is why the number lives here.
   - name: provider-a
     url_env: PROVIDER_A_URL
     rps: 10
+    max_getblocks_positions: 5000
   - name: provider-b
     url_env: PROVIDER_B_URL
     rps: 10
+    max_getblocks_positions: 6

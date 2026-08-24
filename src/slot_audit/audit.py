@@ -761,6 +761,10 @@ class RequestStats:
     retries: int
     budget_limit: int | None
     budget_exhausted: bool
+    #: Inclusive positions this run asked this provider for per ``getBlocks``
+    #: call. Recorded because it decides the call count, and therefore what a
+    #: budget of N attempts can actually cover.
+    getblocks_positions_per_call: int | None = None
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -770,6 +774,7 @@ class RequestStats:
             "retries": self.retries,
             "budget_limit": self.budget_limit,
             "budget_exhausted": self.budget_exhausted,
+            "getblocks_positions_per_call": self.getblocks_positions_per_call,
         }
 
 
@@ -985,8 +990,18 @@ async def run_epoch_audit(
     scope_payload = resolved.scope_payload()
     if shard_slots < 1:
         raise AuditError("evidence shard width must be at least one slot")
+    # What each provider will actually be asked for, which is not one number.
+    # ``chunk_size`` is the run-wide ceiling an operator asked for; a provider's
+    # declared capability is a hard limit below it. The effective figure is
+    # echoed per provider so a resumed or replayed run chunks the way this one
+    # did rather than merely reaching the same conclusion.
+    positions_per_call = {
+        provider.name: min(chunk_size, provider.max_getblocks_positions)
+        for provider in resolved.providers
+    }
     scope_payload["collection"] = {
         "getblocks_chunk_size": chunk_size,
+        "getblocks_positions_per_call": dict(sorted(positions_per_call.items())),
         "hash_link_validation_population": model.continuity.hash_link_validation_population,
         "evidence_shard_slots": shard_slots,
     }
@@ -1048,7 +1063,7 @@ async def run_epoch_audit(
                 endpoint_fingerprint=provider.endpoint_fingerprint,
                 first_slot=model.scope.first_slot,
                 last_slot=model.scope.last_slot,
-                chunk_size=chunk_size,
+                chunk_size=positions_per_call[provider.name],
             )
             collections.append(collected)
             span = model.scope.last_slot - model.scope.first_slot + 1
@@ -1214,6 +1229,7 @@ async def run_epoch_audit(
                 retries=getattr(client, "retry_count", 0),
                 budget_limit=getattr(client, "max_requests", None),
                 budget_exhausted=bool(getattr(client, "budget_exhausted", False)),
+                getblocks_positions_per_call=positions_per_call.get(name),
             )
             for name, client in clients.items()
         )
@@ -1937,6 +1953,15 @@ def build_assessment(
                 or "none",
                 "budget_limit": ", ".join(
                     f"{item.provider}={item.budget_limit}" for item in request_stats
+                )
+                or "none",
+                # A replay that chunked differently would issue a different
+                # number of calls against the same budget, so this is compared
+                # rather than merely printed: replay diffs every gate metric it
+                # has not explicitly declared volatile.
+                "getblocks_positions_per_call": ", ".join(
+                    f"{item.provider}={item.getblocks_positions_per_call}"
+                    for item in sorted(request_stats, key=lambda item: item.provider)
                 )
                 or "none",
             },

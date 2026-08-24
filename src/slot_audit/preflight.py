@@ -59,6 +59,7 @@ from .evidence import (
     sha256_hex,
     utc_now,
 )
+from .groundtruth import ArchivalProbeWindow
 from .solana_codes import TABLE_PROVENANCE, RpcErrorCode, describe, is_retryable
 from .transport import MAX_RETRIES, AuditRpcClient, RecordedCall
 
@@ -72,10 +73,16 @@ class PreflightError(RuntimeError):
 #: is that the set is declared in advance either way.
 RESULT = "result"
 
-#: How many recent slots the enumeration probe covers when looking for a
-#: position the endpoint says was skipped.
-DEFAULT_PROBE_WINDOW_SLOTS = 256
-MIN_PROBE_WINDOW_SLOTS = 8
+#: Bounds on the pinned archival window the enumeration probe uses.
+#:
+#: The floor used to be eight, and eight was the right number for the probe this
+#: replaced: that one enumerated a few hundred *recent* slots and hoped one of
+#: them was skipped, so the window had to be wide enough for the hope to be
+#: reasonable. Nothing is hoped for now. The window comes from the audited
+#: epoch's published slot list and states which position is skipped, so the
+#: floor is what a window must contain to test anything at all -- one position
+#: the endpoint should list and one it should not.
+MIN_PROBE_WINDOW_SLOTS = 2
 MAX_PROBE_WINDOW_SLOTS = 5_000
 
 #: The hard ceiling on attempts per endpoint. Not a default -- a maximum. A
@@ -104,11 +111,18 @@ _FIRST_AVAILABLE_BLOCK = re.compile(
 
 
 class NotPerformed:
-    """Reasons a probe produced no observation. A fixed vocabulary, on purpose."""
+    """Reasons a probe produced no observation. A fixed vocabulary, on purpose.
+
+    There used to be a third: ``precondition_missing``, for a probe that could
+    not be constructed because an earlier one had not supplied the number it
+    needed. No probe has a precondition any more -- the enumeration window and
+    the position to be denied are both pinned to the audited epoch rather than
+    discovered from ``getSlot`` -- so the value is gone rather than kept as a
+    branch nothing can reach.
+    """
 
     NO_ANSWER = "no_answer"
     BUDGET_EXHAUSTED = "budget_exhausted"
-    PRECONDITION_MISSING = "precondition_missing"
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,31 +203,39 @@ PROBE_PLAN: tuple[ProbeSpec, ...] = (
             RESULT: "this endpoint serves finalized-commitment queries",
         },
         rationale=(
-            "two later probes are constructed from this number; without it "
-            "they cannot be built, and a probe that cannot be built is not one "
-            "that quietly passes"
+            "the audit reads finalized history, so an endpoint that cannot "
+            "answer at finalized commitment cannot serve it. No later probe is "
+            "built from this number any more -- the enumeration window is pinned "
+            "to the audited epoch -- but the capability is still a precondition"
         ),
     ),
     ProbeSpec(
-        probe_id="recent_range_enumeration",
-        title="The endpoint enumerates a recent slot range",
+        probe_id="archival_range_enumeration",
+        title="The endpoint enumerates the pinned window inside the audited epoch",
         method="getBlocks",
         admissible=frozenset({RESULT}),
         confirms={
             RESULT: (
                 "this endpoint answers the range enumeration the audit's "
-                "collection pass is built on"
+                "collection pass is built on, in the epoch the audit will read, "
+                "and its answer matches the published slot list position for "
+                "position"
             )
         },
         rationale=(
-            "the next probe needs a position this endpoint itself says holds no "
-            "block; asking it to enumerate is how one is found without assuming "
-            "anything about the chain"
+            "the probe this replaced enumerated recent slots and took whichever "
+            "gap turned up. That tested the head of the chain while the audit "
+            "reads history, and it found nothing at all when no recent position "
+            "happened to be skipped. A window pinned from the epoch's own "
+            "published slot list is in the right epoch, names its skipped "
+            "position in advance, and is exactly as wide as the narrower "
+            "endpoint's getBlocks ceiling -- so one call exercises enumeration, "
+            "the skip, and the real chunk limit at once"
         ),
     ),
     ProbeSpec(
         probe_id="skipped_slot_denial",
-        title="A position the endpoint omitted is denied with a denial code",
+        title="A position the epoch's slot list omits is denied with a denial code",
         method="getBlock",
         admissible=frozenset(
             {
@@ -223,22 +245,23 @@ PROBE_PLAN: tuple[ProbeSpec, ...] = (
         ),
         confirms={
             int(RpcErrorCode.SLOT_SKIPPED): (
-                "this endpoint answers -32007 for a position it omitted from an "
-                "enumeration, matching the denial semantics the audit reads into "
-                "that code"
+                "this endpoint answers -32007 for a position the epoch's "
+                "published slot list omits, matching the denial semantics the "
+                "audit reads into that code"
             ),
             int(RpcErrorCode.LONG_TERM_STORAGE_SLOT_SKIPPED): (
-                "this endpoint answers -32009 for a position it omitted from an "
-                "enumeration, matching the denial semantics the audit reads into "
-                "that code"
+                "this endpoint answers -32009 for a position the epoch's "
+                "published slot list omits, matching the denial semantics the "
+                "audit reads into that code"
             ),
         },
         rationale=(
             "this is the single most consequential code in the tool: -32007 is "
-            "what separates a protocol skip from a provider hole. An endpoint "
-            "that returns a block here would be contradicting its own "
-            "enumeration, which is the very shape the audit exists to detect and "
-            "is not something a preflight may wave through"
+            "what separates a protocol skip from a provider hole. The position "
+            "asked about is pinned rather than discovered, so an endpoint that "
+            "returns a block here is contradicting the epoch's published slot "
+            "list -- which is the very shape the audit exists to detect and is "
+            "not something a preflight may wave through"
         ),
     ),
     ProbeSpec(
@@ -715,25 +738,22 @@ def _observe(probe_id: str, call: RecordedCall, *, detail: str) -> ProbeObservat
     )
 
 
-def _not_built(probe_id: str, detail: str) -> ProbeObservation:
-    return ProbeObservation(
-        probe_id=probe_id,
-        performed=False,
-        outcome=None,
-        not_performed_reason=NotPerformed.PRECONDITION_MISSING,
-        detail=detail,
-    )
-
-
 async def probe_endpoint(
     client: AuditRpcClient,
     *,
     provider: ResolvedProvider,
     configured_first_slot: int,
-    window: int,
+    probe_window: ArchivalProbeWindow,
     budget: int,
 ) -> EndpointPreflight:
-    """Run the declared plan against one endpoint, in order, and observe it."""
+    """Run the declared plan against one endpoint, in order, and observe it.
+
+    ``probe_window`` is pinned to the audited epoch and states which of its
+    positions the protocol never produced, so the enumeration and the denial are
+    both checked against ground truth rather than against the endpoint's own
+    earlier answer. Neither depends on ``getSlot`` succeeding, and neither
+    depends on a recent slot happening to be skipped.
+    """
 
     observations: list[ProbeObservation] = []
     node_version: str | None = None
@@ -775,66 +795,67 @@ async def probe_endpoint(
             attempts=observations[-1].attempts,
         )
 
+    first = probe_window.first_slot
+    last = probe_window.last_slot
     enumerated: list[int] | None = None
-    if finalized_slot is None:
-        observations.append(
-            _not_built(
-                "recent_range_enumeration",
-                "no finalized slot was obtained, so no recent range could be "
-                "constructed",
-            )
+    range_call = await client.get_blocks(first, last)
+    if isinstance(range_call.result, list) and all(
+        isinstance(item, int) and not isinstance(item, bool)
+        for item in range_call.result
+    ):
+        enumerated = [int(item) for item in range_call.result]
+    observations.append(
+        _observe(
+            "archival_range_enumeration",
+            range_call,
+            detail=(
+                f"enumerated slots {first}-{last} ({probe_window.positions} "
+                f"inclusive positions, end - start = {last - first}); the "
+                f"endpoint returned {len(enumerated)} of {probe_window.positions}"
+                if enumerated is not None
+                else f"enumerated slots {first}-{last}"
+            ),
         )
-    else:
-        last = finalized_slot
-        first = max(0, last - window + 1)
-        range_call = await client.get_blocks(first, last)
-        if isinstance(range_call.result, list) and all(
-            isinstance(item, int) for item in range_call.result
-        ):
-            enumerated = [int(item) for item in range_call.result]
-        observations.append(
-            _observe(
-                "recent_range_enumeration",
-                range_call,
+    )
+    if enumerated is not None and observations[-1].within_table:
+        returned = sorted(set(enumerated))
+        expected = list(probe_window.expected_present)
+        if returned != expected:
+            # The window is pinned from the epoch's published slot list, so this
+            # is the endpoint disagreeing with ground truth about which positions
+            # exist -- not a preference. Recorded as an outcome the table does not
+            # admit, which fails the run rather than being noted and carried past.
+            missing = [slot for slot in expected if slot not in set(returned)]
+            extra = [slot for slot in returned if slot not in set(expected)]
+            observations[-1] = ProbeObservation(
+                probe_id="archival_range_enumeration",
+                performed=True,
+                outcome="contradicts_pinned_window",
                 detail=(
-                    f"enumerated slots {first}-{last}; the endpoint returned "
-                    f"{len(enumerated)} of {last - first + 1} positions"
-                    if enumerated is not None
-                    else f"enumerated slots {first}-{last}"
+                    f"the pinned window {first}-{last} says slot "
+                    f"{probe_window.skipped_slot} was never produced and the rest "
+                    f"were; this endpoint omitted {missing or 'nothing else'} and "
+                    f"additionally listed {extra or 'nothing'} "
+                    f"(source: {probe_window.source})"
                 ),
+                evidence=observations[-1].evidence,
+                attempts=observations[-1].attempts,
             )
-        )
 
-    skipped: int | None = None
-    if enumerated is not None and finalized_slot is not None:
-        present = set(enumerated)
-        last = finalized_slot
-        first = max(0, last - window + 1)
-        for candidate in range(first, last + 1):
-            if candidate not in present:
-                skipped = candidate
-                break
-    if skipped is None:
-        observations.append(
-            _not_built(
-                "skipped_slot_denial",
-                "the endpoint returned a block for every position in the probed "
-                "window, so it named no position to ask about; widen the probe "
-                "window and run again",
-            )
+    # Asked unconditionally: the position is pinned, not discovered, so there is
+    # no case in which this probe cannot be built.
+    skipped = probe_window.skipped_slot
+    denial_call = await client.get_block(skipped)
+    observations.append(
+        _observe(
+            "skipped_slot_denial",
+            denial_call,
+            detail=(
+                f"slot {skipped} is the one position of the pinned window "
+                f"{first}-{last} that {probe_window.source} does not list"
+            ),
         )
-    else:
-        denial_call = await client.get_block(skipped)
-        observations.append(
-            _observe(
-                "skipped_slot_denial",
-                denial_call,
-                detail=(
-                    f"slot {skipped} was absent from this endpoint's own "
-                    "enumeration of the window"
-                ),
-            )
-        )
+    )
 
     epoch_call = await client.get_block(configured_first_slot)
     if epoch_call.error_code == int(RpcErrorCode.BLOCK_CLEANED_UP):
@@ -1062,7 +1083,7 @@ def preflight_scope_payload(
     *,
     config: EpochAuditConfig,
     providers: Sequence[ResolvedProvider],
-    window: int,
+    probe_window: ArchivalProbeWindow,
     budget: int,
 ) -> dict[str, object]:
     """The credential-free echo of what this preflight was scoped to do."""
@@ -1071,7 +1092,8 @@ def preflight_scope_payload(
         "epoch": config.scope.epoch,
         "configured_first_slot": config.scope.first_slot,
         "commitment": config.scope.commitment,
-        "probe_window_slots": window,
+        "probe_window": probe_window.to_payload(),
+        "probe_window_slots": probe_window.positions,
         "declared_attempt_budget_per_endpoint": budget,
         "minimum_attempt_budget": minimum_budget(),
         "hard_attempt_ceiling": MAX_PREFLIGHT_ATTEMPTS,
@@ -1127,12 +1149,32 @@ def validate_budget(budget: int, *, floor: int | None = None) -> int:
     return budget
 
 
-def validate_window(window: int) -> int:
-    if not MIN_PROBE_WINDOW_SLOTS <= window <= MAX_PROBE_WINDOW_SLOTS:
+def validate_probe_window(
+    window: ArchivalProbeWindow, *, providers: Sequence[ResolvedProvider] = ()
+) -> ArchivalProbeWindow:
+    """Refuse a window this preflight could not honestly send.
+
+    Two refusals, and the second is the one that matters. A window outside the
+    size bounds is a typo. A window wider than what an endpoint will accept in
+    one ``getBlocks`` call cannot be enumerated in one call, so the probe would
+    be measuring the transport's chunking rather than the endpoint's answer --
+    and this probe exists precisely to be the width of the narrowest ceiling.
+    """
+
+    if not MIN_PROBE_WINDOW_SLOTS <= window.positions <= MAX_PROBE_WINDOW_SLOTS:
         raise PreflightError(
-            f"the probe window must be between {MIN_PROBE_WINDOW_SLOTS} and "
-            f"{MAX_PROBE_WINDOW_SLOTS} slots, not {window}"
+            f"the probe window must span between {MIN_PROBE_WINDOW_SLOTS} and "
+            f"{MAX_PROBE_WINDOW_SLOTS} positions, not {window.positions}"
         )
+    for provider in providers:
+        if window.positions > provider.max_getblocks_positions:
+            raise PreflightError(
+                f"the pinned probe window spans {window.positions} inclusive "
+                f"positions, more than provider {provider.name!r} accepts in one "
+                f"getBlocks call ({provider.max_getblocks_positions}); one window "
+                "that has to be split is not the single-call probe this plan "
+                "declares"
+            )
     return window
 
 
@@ -1145,7 +1187,7 @@ async def run_preflight(
     providers: Sequence[ResolvedProvider],
     evidence: EvidenceStore,
     client_factory: ClientFactory,
-    window: int = DEFAULT_PROBE_WINDOW_SLOTS,
+    probe_window: ArchivalProbeWindow,
     budget: int = DEFAULT_PREFLIGHT_ATTEMPTS,
     now: Callable[[], str] = utc_now,
 ) -> PreflightReport:
@@ -1153,12 +1195,12 @@ async def run_preflight(
 
     if not providers:
         raise PreflightError("a preflight needs at least one configured endpoint")
-    validate_window(window)
+    validate_probe_window(probe_window, providers=providers)
     validate_budget(budget)
 
     started_at = now()
     scope = preflight_scope_payload(
-        config=config, providers=providers, window=window, budget=budget
+        config=config, providers=providers, probe_window=probe_window, budget=budget
     )
     scope_digest = hashlib.sha256(
         json.dumps(scope, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -1188,7 +1230,7 @@ async def run_preflight(
                         client,
                         provider=provider,
                         configured_first_slot=config.scope.first_slot,
-                        window=window,
+                        probe_window=probe_window,
                         budget=budget,
                     )
                 )
@@ -1229,7 +1271,6 @@ def write_preflight_report(report: PreflightReport, *, results_dir: str | Path) 
 
 __all__ = [
     "DEFAULT_PREFLIGHT_ATTEMPTS",
-    "DEFAULT_PROBE_WINDOW_SLOTS",
     "MAX_PREFLIGHT_ATTEMPTS",
     "MIN_PREFLIGHT_ATTEMPTS",
     "MAX_PROBE_WINDOW_SLOTS",
@@ -1254,6 +1295,6 @@ __all__ = [
     "probe_endpoint",
     "run_preflight",
     "validate_budget",
-    "validate_window",
+    "validate_probe_window",
     "write_preflight_report",
 ]
