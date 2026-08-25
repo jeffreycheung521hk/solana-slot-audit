@@ -106,7 +106,7 @@ class ItBlocksWithoutBeingBlamedTests(unittest.IsolatedAsyncioTestCase):
             blockhash=epoch.predecessor.blockhash,
             origin=BOUNDARY_ORIGIN_SEALED_BUNDLE,
             artifact_name="epoch-99.car",
-            artifact_sha256="a" * 64,
+            artifact_root_cid="bafyreiaeafkdrqruc56zdfirgqnnbw6btvnr3xm7yhteoedttbj2ses42e",
             extractor=CarBlockHeaderExtractor(
                 source_commit=epoch.spec.source_commit
             ).identity,

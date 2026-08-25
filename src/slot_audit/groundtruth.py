@@ -440,8 +440,22 @@ BOUNDARY_ORIGIN_SEALED_BUNDLE = "sealed_bundle"
 BOUNDARY_ORIGIN_AUDITED_PROVIDER = "audited_provider"
 ACCEPTED_BOUNDARY_ORIGINS = (BOUNDARY_ORIGIN_IN_ARCHIVE, BOUNDARY_ORIGIN_SEALED_BUNDLE)
 
-#: Schema identifier a sealed boundary bundle must declare.
-BOUNDARY_BUNDLE_SCHEMA = "slot-audit/boundary-evidence-v1"
+#: Schema identifier a sealed boundary bundle must declare. Version 2: the lock
+#: on a content-addressed archive is its published root CID, so `artifact_sha256`
+#: stopped being required and `artifact_root_cid` became so.
+BOUNDARY_BUNDLE_SCHEMA = "slot-audit/boundary-evidence-v2"
+
+#: Where an archive's SHA-256 came from, when one is stated at all. A locally
+#: measured digest and a published one are different claims, and the difference
+#: has to be a field rather than a note: a reader who skims prose and takes a
+#: local measurement for an authority has made exactly the mistake `L2` records.
+#:
+#: There is deliberately no ``published`` value. Old Faithful publishes no digest
+#: for any epoch this build knows about, so a value naming one would be a
+#: vocabulary entry with no honest use. It is added on the day one exists.
+DIGEST_ABSENT = "absent_no_published_digest_exists"
+DIGEST_LOCALLY_MEASURED = "locally_measured_no_published_counterpart"
+ACCEPTED_DIGEST_PROVENANCE = (DIGEST_ABSENT, DIGEST_LOCALLY_MEASURED)
 
 
 @dataclass(frozen=True, slots=True)
@@ -460,18 +474,59 @@ class BoundaryEvidence:
     prohibition is structural: :data:`BOUNDARY_ORIGIN_AUDITED_PROVIDER` is a
     recognised value that constructing this class refuses.
 
-    ``artifact_sha256`` is the digest of what the hash was read *from*, not of
-    this record. Without it the evidence would assert a hash on its own say-so,
-    which is the position the pinned epoch constants were in before anyone
-    measured the archive.
+    **Three different digests are in play and none of them is the others.**
+    Conflating any two produces a claim nobody can check, so they are named apart
+    here rather than only in someone's head.
+
+    ``artifact_root_cid`` is the *published* root CID of the archive the hash was
+    read from. It is a citation: for epoch 99 it decodes out of Old Faithful's
+    ``metadata.yaml``, and the same method reproduces epoch 100's pinned root
+    character for character. This is the required field, and it is the right lock
+    for a content-addressed archive -- not because a digest is unavailable, but
+    because it is *stronger*. A root CID is a commitment to a whole DAG whose
+    every node is addressed by its own bytes, so a file claiming a root has a
+    structure that can be walked. A file claiming a SHA-256 only has bytes that
+    match.
+
+    ``artifact_sha256`` is the digest of that whole archive -- 56,504,456,705
+    bytes for epoch 99. Optional, and **absent** there: Old Faithful publishes no
+    SHA-256 for either epoch, and computing one locally would mean downloading
+    the whole thing to obtain a number with no external authority to check it
+    against, which is precisely the gap `L2` leaves open on epoch 100. Absent is
+    honest; invented is the failure this class exists to refuse. When a value is
+    present its provenance is a **field**, not a note, because a locally measured
+    digest read as a published one is the same overclaim wearing better clothes.
+
+    ``bundle_sha256`` is the digest of the carved file this evidence ships with,
+    and it is a third thing. Content addressing protects each node *inside* that
+    file; it does not protect the *set* of nodes, so two different carvings can
+    declare the same root CID. The file digest is what closes that, and it is the
+    one digest this repository can and therefore must compute.
+
+    What stops the evidence asserting a hash on its own say-so is no longer a
+    digest at all. It is ``artifact_root_cid`` together with a walk from that root
+    to the block -- and until something walks, that is a limit rather than a
+    property. See `L13`.
+
+    **It may not come from a provider under audit**, and that prohibition is
+    unchanged and structural.
     """
 
     slot: int
     blockhash: str
     origin: str
     artifact_name: str
-    artifact_sha256: str
+    #: The published root CID of the archive this hash was read from.
+    artifact_root_cid: str
     extractor: ExtractorIdentity
+    #: The whole archive's digest, when one exists to state. ``None`` is the
+    #: honest value for an archive nobody has hashed.
+    artifact_sha256: str | None = None
+    #: Where that digest came from. Refused unless it agrees with the digest's
+    #: presence, so "locally measured" cannot be omitted by accident.
+    artifact_sha256_provenance: str = DIGEST_ABSENT
+    #: The digest of the carved file, when this evidence ships with one.
+    bundle_sha256: str | None = None
     note: str = ""
 
     def __post_init__(self) -> None:
@@ -494,11 +549,43 @@ class BoundaryEvidence:
             )
         if not self.artifact_name:
             raise GroundTruthError("boundary evidence must name the artifact it came from")
-        if len(self.artifact_sha256) != 64 or any(
-            character not in "0123456789abcdef" for character in self.artifact_sha256
+        try:
+            # `Cid.decode` already refuses a CID this reader could not check a
+            # node against -- "a pinned CID must be verifiable" -- which is the
+            # same rule for the same reason: a lock the walk cannot turn is not a
+            # lock. Re-checking `is_verifiable` here looked like defence in depth
+            # and was unreachable, so it is gone rather than kept as a condition
+            # no mutation can kill.
+            Cid.decode(self.artifact_root_cid)
+        except CarError as exc:
+            raise GroundTruthError(
+                f"boundary evidence must carry the published root CID of the "
+                f"artifact it came from, and {self.artifact_root_cid!r} is not a "
+                f"CID this reader can read: {exc}"
+            ) from None
+        for label, digest in (
+            ("artifact_sha256", self.artifact_sha256),
+            ("bundle_sha256", self.bundle_sha256),
+        ):
+            if digest is not None and (
+                len(digest) != 64
+                or any(character not in "0123456789abcdef" for character in digest)
+            ):
+                raise GroundTruthError(f"{label} must be 64 lowercase hex characters")
+        if self.artifact_sha256_provenance not in ACCEPTED_DIGEST_PROVENANCE:
+            raise GroundTruthError(
+                f"artifact_sha256_provenance {self.artifact_sha256_provenance!r} is "
+                f"not one of {', '.join(ACCEPTED_DIGEST_PROVENANCE)}"
+            )
+        # The marker and the value must agree. A digest present but recorded as
+        # absent reads as unmeasured; a digest absent but recorded as measured
+        # claims a measurement nobody made.
+        if (self.artifact_sha256 is None) != (
+            self.artifact_sha256_provenance == DIGEST_ABSENT
         ):
             raise GroundTruthError(
-                "boundary evidence must carry the sha256 of the artifact it came from"
+                "artifact_sha256 and artifact_sha256_provenance disagree: a digest "
+                "must be marked as measured, and an absent one marked absent"
             )
         if not self.extractor.source_commit:
             raise GroundTruthError("boundary evidence must record a pinned extractor")
@@ -509,7 +596,10 @@ class BoundaryEvidence:
             "blockhash": self.blockhash,
             "origin": self.origin,
             "artifact_name": self.artifact_name,
+            "artifact_root_cid": self.artifact_root_cid,
             "artifact_sha256": self.artifact_sha256,
+            "artifact_sha256_provenance": self.artifact_sha256_provenance,
+            "bundle_sha256": self.bundle_sha256,
             "extractor": self.extractor.to_payload(),
             "note": self.note,
         }
@@ -545,7 +635,14 @@ def load_boundary_evidence(path: str | Path) -> BoundaryEvidence:
         )
     missing = [
         key
-        for key in ("slot", "blockhash", "origin", "artifact_name", "artifact_sha256", "extractor")
+        for key in (
+            "slot",
+            "blockhash",
+            "origin",
+            "artifact_name",
+            "artifact_root_cid",
+            "extractor",
+        )
         if key not in payload
     ]
     if missing:
@@ -563,7 +660,20 @@ def load_boundary_evidence(path: str | Path) -> BoundaryEvidence:
         blockhash=str(payload["blockhash"]),
         origin=str(payload["origin"]),
         artifact_name=str(payload["artifact_name"]),
-        artifact_sha256=str(payload["artifact_sha256"]),
+        artifact_root_cid=str(payload["artifact_root_cid"]),
+        artifact_sha256=(
+            None
+            if payload.get("artifact_sha256") is None
+            else str(payload["artifact_sha256"])
+        ),
+        artifact_sha256_provenance=str(
+            payload.get("artifact_sha256_provenance", DIGEST_ABSENT)
+        ),
+        bundle_sha256=(
+            None
+            if payload.get("bundle_sha256") is None
+            else str(payload["bundle_sha256"])
+        ),
         extractor=ExtractorIdentity(
             name=str(extractor.get("name", "")),
             version=str(extractor.get("version", "")),
@@ -1161,7 +1271,13 @@ def _resolve_boundary(
             blockhash=in_archive.blockhash,
             origin=BOUNDARY_ORIGIN_IN_ARCHIVE,
             artifact_name=f"epoch-{spec.epoch}.car",
+            artifact_root_cid=spec.car_root_cid,
             artifact_sha256=spec.car_sha256,
+            # The pinned digest of epoch 100 is a locally measured value with no
+            # published counterpart -- exactly what `L2` records. Saying so here
+            # keeps the marker honest for the one origin that can state a digest
+            # at all.
+            artifact_sha256_provenance=DIGEST_LOCALLY_MEASURED,
             extractor=identity,
             note=(
                 "the archive carried a block at the boundary slot; true of a fixture "
