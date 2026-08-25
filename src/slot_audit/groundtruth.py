@@ -54,6 +54,7 @@ from .evidence import EvidenceRef, EvidenceStore, sha256_stream
 #: Transaction 0, Entry 1, Block 2, Subset 3, Epoch 4, Rewards 5, DataFrame 6.
 BLOCK_NODE_KIND = 2
 ENTRY_NODE_KIND = 1
+SUBSET_NODE_KIND = 3
 EPOCH_NODE_KIND = 4
 
 #: A ``Block`` is ``[kind, slot, shredding, entries, meta, rewards]`` and an
@@ -61,6 +62,14 @@ EPOCH_NODE_KIND = 4
 #: because every type in ``ledger.ipldsch`` ends ``representation tuple``.
 BLOCK_NODE_FIELDS = 6
 ENTRY_NODE_FIELDS = 4
+
+#: ``Epoch = [kind, epoch, subsets[Link]]`` and
+#: ``Subset = [kind, first, last, blocks[Link]]``. Measured on 2026-08-24 by
+#: reading the four real nodes of `epoch-99-boundary-path.car` with this reader:
+#: Epoch(99) carries 18 subsets and Subset[43,190,077..43,199,999] carries 9,345
+#: block links.
+EPOCH_NODE_FIELDS = 3
+SUBSET_NODE_FIELDS = 4
 
 #: ``meta`` is ``SlotMeta = [parent_slot, blocktime, block_height]``, the last
 #: nullable; epoch 100 predates block heights and carries null there.
@@ -540,6 +549,9 @@ class GroundTruthExtractor(Protocol):
     @property
     def census(self) -> ExtractionCensus: ...
 
+    @property
+    def structure(self) -> CarStructure: ...
+
     def extract(self, blocks: Iterable[CarBlock]) -> Iterator[GroundTruthHeader]: ...
 
 
@@ -568,6 +580,33 @@ def _as_slot(value: object, what: str) -> int:
     return value
 
 
+def _links_of(
+    block: CarBlock, node: list[Any], arity: int, position: int, what: str
+) -> tuple[Cid, ...]:
+    """The CID links a structural node carries, refusing anything else.
+
+    A node that says it is a ``Subset`` and is not shaped like one means the
+    pinned schema no longer describes the archive. Guessing which element held
+    the links would be the `U14` mistake told from the other end, so this raises
+    instead -- and it raises rather than returning an empty tuple, because an
+    empty tuple here would silently make every block under that node
+    unreachable and fail the run for the wrong reason.
+    """
+
+    where = block.cid.encode()
+    if len(node) != arity:
+        raise GroundTruthError(
+            f"{what} node {where} has {len(node)} elements, not the {arity} of "
+            "the pinned schema"
+        )
+    links = node[position]
+    if not isinstance(links, list):
+        raise GroundTruthError(f"{what} node {where} does not carry a list of links")
+    if not all(isinstance(link, Cid) for link in links):
+        raise GroundTruthError(f"{what} node {where} has a non-CID link")
+    return tuple(links)
+
+
 def _entry_hash(block: CarBlock, node: list[Any]) -> bytes:
     """The 32-byte PoH hash an ``Entry`` node carries.
 
@@ -586,6 +625,38 @@ def _entry_hash(block: CarBlock, node: list[Any]) -> bytes:
     if not isinstance(digest, (bytes, bytearray)) or len(digest) != 32:
         raise GroundTruthError(f"entry node {where} does not carry a 32-byte hash")
     return bytes(digest)
+
+
+@dataclass(slots=True)
+class CarStructure:
+    """How the archive *addresses* the nodes an extractor read.
+
+    Separate from :class:`ExtractionCensus`, which counts what was read. This
+    records the edges: which subsets an epoch node names, which blocks a subset
+    names, and which block nodes actually produced a header. Reachability is
+    then a set comparison rather than a traversal, which is what keeps it to one
+    forward pass.
+
+    **Order-independent by construction.** An epoch node is written last in the
+    archives measured so far, so a reader that checked reachability as it went
+    would have to find that node first and therefore read the file twice --
+    roughly 1.7 hours again on a 62.9 GB archive. Accumulating the edges and
+    comparing at the end costs one pass and does not depend on where the epoch
+    node sits: last is an observation about two files, not a guarantee.
+
+    **What it costs.** For a real epoch this holds every block CID twice over --
+    once as derived, once as named by a subset -- which is roughly 30 MB against
+    the archive's 62.9 GB. That is far more than the one-slot entry buffer the
+    derivation is otherwise bounded by, and it is a deliberate trade against
+    reading the archive a second time.
+    """
+
+    #: Every ``Epoch`` node seen, by its own CID, mapped to the subsets it names.
+    epoch_subsets: dict[Cid, tuple[Cid, ...]] = field(default_factory=dict)
+    #: Every ``Subset`` node seen, by its own CID, mapped to the blocks it names.
+    subset_blocks: dict[Cid, tuple[Cid, ...]] = field(default_factory=dict)
+    #: Every ``Block`` node that produced a header, by its own CID, to its slot.
+    block_slots: dict[Cid, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -670,6 +741,7 @@ class CarBlockHeaderExtractor:
             derived_fields=("previousBlockhash",),
         )
         self._census = ExtractionCensus()
+        self._structure = CarStructure()
 
     @property
     def identity(self) -> ExtractorIdentity:
@@ -681,8 +753,15 @@ class CarBlockHeaderExtractor:
 
         return self._census
 
+    @property
+    def structure(self) -> CarStructure:
+        """How the last pass's archive addressed what it read."""
+
+        return self._structure
+
     def extract(self, blocks: Iterable[CarBlock]) -> Iterator[GroundTruthHeader]:
         census = self._census = ExtractionCensus()
+        structure = self._structure = CarStructure()
         entry_hashes: dict[Cid, bytes] = {}
         previous: GroundTruthHeader | None = None
 
@@ -716,7 +795,16 @@ class CarBlockHeaderExtractor:
                 # keeps a 62.9 GB archive readable in a few hundred kilobytes.
                 entry_hashes.clear()
                 previous = header
+                structure.block_slots[block.cid] = header.slot
                 yield header
+            elif kind == SUBSET_NODE_KIND:
+                structure.subset_blocks[block.cid] = _links_of(
+                    block, node, SUBSET_NODE_FIELDS, 3, "subset"
+                )
+            elif kind == EPOCH_NODE_KIND:
+                structure.epoch_subsets[block.cid] = _links_of(
+                    block, node, EPOCH_NODE_FIELDS, 2, "epoch"
+                )
 
     # -- one block ---------------------------------------------------------
 
@@ -872,6 +960,71 @@ class GroundTruth:
             "trust_chain": [step.to_payload() for step in self.trust_chain],
             "evidence": [ref.to_payload() for ref in self.evidence_refs],
         }
+
+
+def _reachability_failure(
+    structure: CarStructure, expected_root: Cid
+) -> TrustStep | None:
+    """Hold the derived blocks against the ones the pinned root actually names.
+
+    Content addressing proves each section is the bytes its CID claims. It says
+    nothing about whether the archive's own root *reaches* that section. A CAR is
+    a bag of blocks with a declared root, so a block can sit in the file, hash
+    correctly, decode as a `Block`, and be named by nothing -- and a reader that
+    dispatches on node kind will extract it as ground truth. "In the file" and
+    "in the DAG" are different claims, and only the second is what the pinned
+    root vouches for.
+
+    Both directions are failures. A derived block no subset names is a block the
+    archive contains but does not claim; a named block the derivation never read
+    is a hole in the pass. Reporting either as a pass would mean the anchor is
+    whatever bytes happened to be in the file.
+    """
+
+    subsets = structure.epoch_subsets.get(expected_root)
+    if subsets is None:
+        return TrustStep(
+            "car_root_reachability",
+            False,
+            "the pinned root is not an epoch node, so nothing in this archive is "
+            "reachable from it",
+        )
+
+    reachable: set[Cid] = set()
+    missing_subsets: list[str] = []
+    for subset in subsets:
+        blocks = structure.subset_blocks.get(subset)
+        if blocks is None:
+            missing_subsets.append(subset.encode())
+            continue
+        reachable.update(blocks)
+    if missing_subsets:
+        return TrustStep(
+            "car_root_reachability",
+            False,
+            f"the epoch node names {len(missing_subsets)} subset(s) this archive "
+            f"does not contain: {', '.join(sorted(missing_subsets)[:4])}",
+        )
+
+    derived = set(structure.block_slots)
+    orphans = sorted(cid.encode() for cid in derived - reachable)
+    unread = sorted(cid.encode() for cid in reachable - derived)
+    if orphans:
+        return TrustStep(
+            "car_root_reachability",
+            False,
+            f"{len(orphans)} block node(s) produced a header but no subset the "
+            f"pinned root reaches names them, so the archive contains blocks it "
+            f"does not claim: {', '.join(orphans[:4])}",
+        )
+    if unread:
+        return TrustStep(
+            "car_root_reachability",
+            False,
+            f"the pinned root reaches {len(unread)} block(s) the derivation never "
+            f"read: {', '.join(unread[:4])}",
+        )
+    return None
 
 
 def _unverified(
@@ -1277,6 +1430,20 @@ def _derive(
         )
         return _unverified(spec, identity, steps, car_sha256=digest)
     steps.append(TrustStep("car_root_block_present", True, "the declared root block is present"))
+
+    reachability = _reachability_failure(extractor.structure, expected_root)
+    if reachability is not None:
+        steps.append(reachability)
+        return _unverified(spec, identity, steps, car_sha256=digest)
+    steps.append(
+        TrustStep(
+            "car_root_reachability",
+            True,
+            f"every one of the {len(extractor.structure.block_slots)} derived "
+            f"blocks is named by a subset the pinned root reaches, and the root "
+            "reaches no block the derivation did not read",
+        )
+    )
     steps.append(
         TrustStep("in_range_only", True, f"all derived slots lie inside epoch {spec.epoch}")
     )
