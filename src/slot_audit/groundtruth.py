@@ -32,8 +32,9 @@ allowed to produce a conclusive classification.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -47,7 +48,7 @@ from .car import (
     iter_car_blocks,
     read_car_header,
 )
-from .evidence import EvidenceRef, EvidenceStore, sha256_file
+from .evidence import EvidenceRef, EvidenceStore, sha256_stream
 
 #: Old Faithful node kinds, from ``iplddecoders`` in rpcpool/yellowstone-faithful:
 #: Transaction 0, Entry 1, Block 2, Subset 3, Epoch 4, Rewards 5, DataFrame 6.
@@ -524,10 +525,20 @@ def load_boundary_evidence(path: str | Path) -> BoundaryEvidence:
 
 
 class GroundTruthExtractor(Protocol):
-    """Turns verified CAR blocks into block-header records."""
+    """Turns verified CAR blocks into block-header records, and says what it saw.
+
+    ``census`` is part of the contract rather than an implementation detail of
+    one extractor. An extractor walks two hundred million nodes and returns some
+    headers, so by construction it passed over almost everything it read; an
+    extractor that cannot say what it ignored cannot be told apart from one that
+    failed to recognise anything, which is exactly the silence `U14` produced.
+    """
 
     @property
     def identity(self) -> ExtractorIdentity: ...
+
+    @property
+    def census(self) -> ExtractionCensus: ...
 
     def extract(self, blocks: Iterable[CarBlock]) -> Iterator[GroundTruthHeader]: ...
 
@@ -658,14 +669,20 @@ class CarBlockHeaderExtractor:
             # fail, and must not be counted as evidence.
             derived_fields=("previousBlockhash",),
         )
-        self.census = ExtractionCensus()
+        self._census = ExtractionCensus()
 
     @property
     def identity(self) -> ExtractorIdentity:
         return self._identity
 
+    @property
+    def census(self) -> ExtractionCensus:
+        """What the last pass saw. Empty until :meth:`extract` has run."""
+
+        return self._census
+
     def extract(self, blocks: Iterable[CarBlock]) -> Iterator[GroundTruthHeader]:
-        census = self.census = ExtractionCensus()
+        census = self._census = ExtractionCensus()
         entry_hashes: dict[Cid, bytes] = {}
         previous: GroundTruthHeader | None = None
 
@@ -929,6 +946,22 @@ def _resolve_boundary(
     return supplied if supplied is not None else from_archive
 
 
+@dataclass(slots=True)
+class _DerivationFacts:
+    """What a pass measured about the file, whatever verdict it reached.
+
+    Accumulated as the pass proceeds and read once at the end, so a derivation
+    that stopped at the second step still retains the one measurement it made.
+    Every field is nullable because the earliest failures happen before there is
+    a file to measure.
+    """
+
+    artifact_name: str
+    car_byte_length: int | None = None
+    car_block_count: int | None = None
+    census: ExtractionCensus | None = None
+
+
 def derive_ground_truth(
     car_path: str | Path,
     *,
@@ -943,13 +976,126 @@ def derive_ground_truth(
     The function never raises for an unverifiable archive: an unverified
     :class:`GroundTruth` carrying the failed step is the audit-relevant answer,
     and callers must refuse to draw conclusions from it.
+
+    **Retention happens here, once, whatever :func:`_derive` returned.** The
+    derivation has fourteen ways to stop early, and it used to retain nothing on
+    any of them: the record was written after the last check had already passed,
+    and `_unverified` was not even given the evidence store, so a failed
+    derivation could not have retained anything if it had wanted to. Fourteen
+    scattered retention calls would be the same defect waiting to happen -- one
+    forgotten is a silent hole, and a fifteenth early return would inherit
+    nothing. One funnel means a fifteenth inherits retention automatically, and
+    that deleting the retention is a single mutation every failure-path test
+    sees at once.
     """
+
+    name = artifact_name or f"ground-truth-epoch-{spec.epoch}.jsonl"
+    facts = _DerivationFacts(artifact_name=name)
+    truth = _derive(car_path, spec=spec, extractor=extractor, boundary=boundary, facts=facts)
+    if evidence is None:
+        return replace(
+            truth,
+            trust_chain=(
+                *truth.trust_chain,
+                TrustStep(
+                    "derived_artifact_retained",
+                    False,
+                    "no evidence store was supplied, so the derivation was not retained",
+                ),
+            ),
+        )
+    return _retain(truth, facts=facts, evidence=evidence)
+
+
+def _retain(
+    truth: GroundTruth, *, facts: _DerivationFacts, evidence: EvidenceStore
+) -> GroundTruth:
+    """Write what the derivation did, whether or not it succeeded.
+
+    **Two artifacts, and only one of them carries information about a failure.**
+    Every failed derivation produces a byte-identical zero-row records file, so
+    its digest is a constant and an integrity check against it proves nothing:
+    a missing archive, a digest mismatch and an extraction error all hash the
+    same. What tells them apart is the trust chain, which is why the chain is in
+    the record rather than only in the report a human reads.
+
+    The chain written here is the derivation's own, without the retention step
+    appended below -- a record cannot honestly contain the outcome of writing
+    itself.
+    """
+
+    def _rows() -> Iterator[bytes]:
+        # The boundary row is written only when the archive carried one. It used
+        # to be unconditional because an earlier gate made its absence
+        # impossible; now that a single-epoch archive may legitimately lack it,
+        # writing it unconditionally would raise on the real thing.
+        if truth.predecessor_header is not None:
+            yield _jsonl(truth.predecessor_header.to_payload())
+        for slot in sorted(truth.headers):
+            yield _jsonl(truth.headers[slot].to_payload())
+
+    derived_ref = evidence.record_artifact_stream(facts.artifact_name, _rows())
+    record_ref = evidence.record_json_artifact(
+        f"ground-truth-epoch-{truth.spec.epoch}-derivation.json",
+        {
+            "spec": truth.spec.to_payload(),
+            "extractor": truth.extractor.to_payload(),
+            "verified": truth.verified,
+            # The one field that distinguishes one failure from another.
+            "trust_chain": [step.to_payload() for step in truth.trust_chain],
+            "car_sha256": truth.car_sha256,
+            "car_byte_length": facts.car_byte_length,
+            "car_block_count": facts.car_block_count,
+            # What the extractor passed over. An extractor that walked the whole
+            # archive and recognised nothing looks exactly like one that was
+            # never called, unless this is here.
+            "extraction_census": (
+                None if facts.census is None else facts.census.to_payload()
+            ),
+            "derived_file": facts.artifact_name,
+            "derived_sha256": derived_ref.sha256,
+            "derived_byte_length": derived_ref.byte_length,
+            # Count what _rows() actually yielded. The predecessor row is
+            # conditional, so adding one unconditionally over-counted by exactly
+            # one for every archive that does not carry a boundary row -- which
+            # is every published single-epoch archive.
+            "derived_row_count": (
+                len(truth.headers) + (1 if truth.predecessor_header is not None else 0)
+            ),
+            "filtered_predecessor_rows": truth.filtered_predecessor_rows,
+            "boundary": (
+                None if truth.boundary is None else truth.boundary.to_payload()
+            ),
+        },
+    )
+    return replace(
+        truth,
+        trust_chain=(
+            *truth.trust_chain,
+            TrustStep(
+                "derived_artifact_retained",
+                True,
+                f"derived records retained as {facts.artifact_name} "
+                f"(sha256={derived_ref.sha256}, {derived_ref.byte_length} bytes)",
+            ),
+        ),
+        evidence_refs=(derived_ref, record_ref),
+    )
+
+
+def _derive(
+    car_path: str | Path,
+    *,
+    spec: EpochGroundTruthSpec,
+    extractor: GroundTruthExtractor,
+    boundary: BoundaryEvidence | None,
+    facts: _DerivationFacts,
+) -> GroundTruth:
+    """Every early exit lives in here. Nothing in here retains anything."""
 
     identity = extractor.identity
     steps: list[TrustStep] = []
-    refs: list[EvidenceRef] = []
     path = Path(car_path)
-    name = artifact_name or f"ground-truth-epoch-{spec.epoch}.jsonl"
 
     if identity.source_commit != spec.source_commit:
         steps.append(
@@ -969,30 +1115,42 @@ def derive_ground_truth(
         return _unverified(spec, identity, steps)
     steps.append(TrustStep("car_present", True, f"archive {path.name} is present"))
 
-    # Pass one: digest the archive without loading it. Nothing below is allowed
-    # to look at the contents until the file has proved it is the pinned one.
-    digest = sha256_file(path)
-    if digest != spec.car_sha256:
-        steps.append(
-            TrustStep(
-                "car_sha256",
-                False,
-                f"archive sha256 {digest} != pinned {spec.car_sha256}",
-            )
-        )
-        return _unverified(spec, identity, steps, car_sha256=digest)
-    steps.append(TrustStep("car_sha256", True, f"archive sha256 matches pinned {digest}"))
-
-    expected_root = Cid.decode(spec.car_root_cid)
-    headers: dict[int, GroundTruthHeader] = {}
-    predecessor: GroundTruthHeader | None = None
-    filtered = 0
-    census = _StreamCensus()
-
-    # Pass two: stream the blocks. Each block is content-addressed as it is read
-    # and discarded immediately, so peak memory is one block plus the derived
-    # header table -- not the archive.
+    # **Both passes read one open descriptor.** They used to open the path
+    # twice: digest it, then open it again and parse it. Everything below the
+    # digest rests on "this file is the pinned one", and two opens of a path are
+    # not two reads of a file -- between them the name can be repointed, or the
+    # bytes replaced, and the parse would then be reading something the digest
+    # never saw while the trust chain said otherwise. One descriptor, rewound
+    # between the passes, makes the two passes the same file by construction;
+    # the identity is re-checked below and retained in the record.
     with path.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        facts.car_byte_length = before.st_size
+
+        # Pass one: digest without loading. Nothing below is allowed to look at
+        # the contents until the file has proved it is the pinned one.
+        digest = sha256_stream(stream)
+        if digest != spec.car_sha256:
+            steps.append(
+                TrustStep(
+                    "car_sha256",
+                    False,
+                    f"archive sha256 {digest} != pinned {spec.car_sha256}",
+                )
+            )
+            return _unverified(spec, identity, steps, car_sha256=digest)
+        steps.append(TrustStep("car_sha256", True, f"archive sha256 matches pinned {digest}"))
+
+        expected_root = Cid.decode(spec.car_root_cid)
+        headers: dict[int, GroundTruthHeader] = {}
+        predecessor: GroundTruthHeader | None = None
+        filtered = 0
+        census = _StreamCensus()
+
+        # Pass two: stream the blocks from the same descriptor. Each block is
+        # content-addressed as it is read and discarded immediately, so peak
+        # memory is one block plus the derived header table -- not the archive.
+        stream.seek(0)
         try:
             header = read_car_header(stream)
         except CarError as exc:
@@ -1059,6 +1217,48 @@ def derive_ground_truth(
         except GroundTruthError as exc:
             steps.append(TrustStep("extraction", False, str(exc)))
             return _unverified(spec, identity, steps, car_sha256=digest)
+        finally:
+            # **The boundary is whether extract() was called, not whether it read
+            # anything.** A derivation whose very first section is corrupt reports
+            # `nodes: 0`, which looks like the absent census a derivation that
+            # never reached the stream records -- and means the opposite: asked
+            # and read nothing, against never asked. Setting this from inside a
+            # `finally` is what keeps the two apart, because every exit from the
+            # extraction loop passes through here and no exit before it does.
+            # Guarding this on `census.nodes` would fold the first case into the
+            # second and reintroduce the ambiguity this branch exists to remove.
+            facts.census = extractor.census
+            facts.car_block_count = census.blocks
+
+        # The descriptor made the two passes the same *open file*. This says the
+        # file did not change underneath them: a writer can truncate or rewrite
+        # in place while a reader holds it open, and the digest would then
+        # describe bytes the parse never saw.
+        after = os.fstat(stream.fileno())
+        identity_before = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+        identity_after = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+        if identity_before != identity_after:
+            steps.append(
+                TrustStep(
+                    "car_file_stable",
+                    False,
+                    "the archive changed while it was being read: it was "
+                    f"{before.st_size} bytes at mtime {before.st_mtime_ns} when it "
+                    f"was digested and {after.st_size} bytes at mtime "
+                    f"{after.st_mtime_ns} when the parse finished, so the digest "
+                    "does not describe the bytes that were parsed",
+                )
+            )
+            return _unverified(spec, identity, steps, car_sha256=digest)
+        steps.append(
+            TrustStep(
+                "car_file_stable",
+                True,
+                f"the digest pass and the parse pass read one open descriptor on "
+                f"device {before.st_dev} inode {before.st_ino}, unchanged at "
+                f"{before.st_size} bytes across both",
+            )
+        )
 
     steps.append(
         TrustStep(
@@ -1081,13 +1281,13 @@ def derive_ground_truth(
         TrustStep("in_range_only", True, f"all derived slots lie inside epoch {spec.epoch}")
     )
     steps.append(TrustStep("unique_slots", True, "no slot was derived twice"))
-    steps.append(
-        TrustStep(
-            "predecessor_boundary_row",
-            True,
-            f"filtered {filtered} row(s) for predecessor slot {spec.predecessor_boundary_slot}",
-        )
-    )
+    # `predecessor_boundary_row` used to be appended here with passed=True and a
+    # count that may be zero. Since a published single-epoch archive cannot carry
+    # the row, zero became the expected value and the step asserted nothing --
+    # a trust chain entry that could not fail. It is gone. The one thing it could
+    # still detect, two conflicting rows at the boundary slot, keeps its failing
+    # step where that conflict is found; the count itself is data and is reported
+    # as `filtered_predecessor_rows`, not as a passed check.
 
     produced = len(headers)
     if produced != spec.produced_blocks:
@@ -1143,56 +1343,6 @@ def derive_ground_truth(
         )
     )
 
-    if evidence is not None:
-        def _rows() -> Iterator[bytes]:
-            # The boundary row is written only when the archive carried one. It
-            # used to be unconditional because an earlier gate made its absence
-            # impossible; now that a single-epoch archive may legitimately lack
-            # it, writing it unconditionally would raise on the real thing.
-            if predecessor is not None:
-                yield _jsonl(predecessor.to_payload())
-            for slot in sorted(headers):
-                yield _jsonl(headers[slot].to_payload())
-
-        derived_ref = evidence.record_artifact_stream(name, _rows())
-        refs.append(derived_ref)
-        refs.append(
-            evidence.record_json_artifact(
-                f"ground-truth-epoch-{spec.epoch}-derivation.json",
-                {
-                    "spec": spec.to_payload(),
-                    "extractor": identity.to_payload(),
-                    "car_sha256": digest,
-                    "car_byte_length": path.stat().st_size,
-                    "car_block_count": census.blocks,
-                    "derived_file": name,
-                    "derived_sha256": derived_ref.sha256,
-                    "derived_byte_length": derived_ref.byte_length,
-                    "derived_row_count": len(headers) + 1,
-                    "filtered_predecessor_rows": filtered,
-                    "boundary": (
-                        None if resolved_boundary is None else resolved_boundary.to_payload()
-                    ),
-                },
-            )
-        )
-        steps.append(
-            TrustStep(
-                "derived_artifact_retained",
-                True,
-                f"derived records retained as {name} "
-                f"(sha256={derived_ref.sha256}, {derived_ref.byte_length} bytes)",
-            )
-        )
-    else:
-        steps.append(
-            TrustStep(
-                "derived_artifact_retained",
-                False,
-                "no evidence store was supplied, so the derivation was not retained",
-            )
-        )
-
     return GroundTruth(
         spec=spec,
         extractor=identity,
@@ -1201,7 +1351,6 @@ def derive_ground_truth(
         filtered_predecessor_rows=filtered,
         boundary=resolved_boundary,
         trust_chain=tuple(steps),
-        evidence_refs=tuple(refs),
         car_sha256=digest,
     )
 

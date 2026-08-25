@@ -298,11 +298,11 @@ class SuccessfulDerivationTests(DerivationTestCase):
         self.assertIsNotNone(
             truth.header_for(self.epoch.spec.predecessor_boundary_slot)
         )
-        step = next(
-            item for item in truth.trust_chain if item.step == "predecessor_boundary_row"
+        # The count is data in the record, not a passed step in the chain: see
+        # test_no_step_of_a_passing_chain_is_one_that_could_not_have_failed.
+        self.assertNotIn(
+            "predecessor_boundary_row", {item.step for item in truth.trust_chain}
         )
-        self.assertTrue(step.passed)
-        self.assertIn("filtered 1 row", step.detail)
 
     def test_the_derived_records_are_retained_with_digest_and_length(self) -> None:
         truth = self.derive()
@@ -330,9 +330,9 @@ class SuccessfulDerivationTests(DerivationTestCase):
                 "car_root_cid",
                 "car_block_integrity",
                 "car_root_block_present",
+                "car_file_stable",
                 "in_range_only",
                 "unique_slots",
-                "predecessor_boundary_row",
                 "produced_block_count",
                 "skipped_slot_count",
                 "boundary_evidence_consistent",
@@ -343,6 +343,23 @@ class SuccessfulDerivationTests(DerivationTestCase):
         # derivation never contacts one.
         self.assertNotIn("rpc", " ".join(steps))
         self.assertNotIn("version", " ".join(steps))
+
+    def test_no_step_of_a_passing_chain_is_one_that_could_not_have_failed(self) -> None:
+        """`predecessor_boundary_row` used to sit here asserting nothing.
+
+        It was appended with passed=True and a count that is zero for every
+        published single-epoch archive, so it reported a number and checked
+        nothing. A trust chain is the list of things that could have gone wrong;
+        an entry that cannot go wrong dilutes it.
+        """
+
+        truth = self.derive()
+
+        self.assertNotIn(
+            "predecessor_boundary_row", {item.step for item in truth.trust_chain}
+        )
+        # The count itself is still reported -- as data, not as a passed check.
+        self.assertEqual(truth.filtered_predecessor_rows, 1)
 
 
 class StreamingDerivationTests(DerivationTestCase):
@@ -488,9 +505,18 @@ class RejectedAnchorTests(DerivationTestCase):
     def test_an_unpinned_extractor_is_refused_before_the_archive_is_read(self) -> None:
         truth = self.derive(extractor=self.extractor("d" * 40))
 
+        steps = [item.step for item in truth.trust_chain]
+
         self.assertFalse(truth.verified)
-        self.assertEqual({step.step for step in truth.failures}, {"extractor_pinned"})
-        self.assertEqual(len(truth.trust_chain), 1)
+        self.assertEqual(steps[0], "extractor_pinned")
+        self.assertFalse(truth.trust_chain[0].passed)
+        # Nothing about the archive was examined: no digest, no structure, no
+        # root. The refusal happens before the file is opened.
+        self.assertNotIn("car_present", steps)
+        self.assertNotIn("car_sha256", steps)
+        # The chain nevertheless ends with the retention step, because retention
+        # now happens on every path rather than only after the last check passed.
+        self.assertEqual(steps[-1], "derived_artifact_retained")
 
     def test_a_short_produced_count_fails_full_epoch_coverage(self) -> None:
         headers = [self.epoch.predecessor, *self.epoch.headers.values()][:-1]

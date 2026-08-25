@@ -49,6 +49,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 MANIFEST_NAME = "manifest.json"
 PROVENANCE_NAME = "provenance.json"
@@ -128,6 +129,24 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def sha256_stream(stream: BinaryIO, *, chunk_bytes: int = STREAM_CHUNK_BYTES) -> str:
+    """Digest an already-open file from its current position, without loading it.
+
+    Separate from :func:`sha256_file` so a caller that must prove it digested
+    and then read *the same file* can hold one descriptor across both passes.
+    Opening a path twice digests one file and reads whatever the name points at
+    the second time, which is not the same claim.
+    """
+
+    digest = hashlib.sha256()
+    while True:
+        chunk = stream.read(chunk_bytes)
+        if not chunk:
+            break
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
 def sha256_file(path: str | Path, *, chunk_bytes: int = STREAM_CHUNK_BYTES) -> str:
     """Digest a file without loading it.
 
@@ -136,14 +155,8 @@ def sha256_file(path: str | Path, *, chunk_bytes: int = STREAM_CHUNK_BYTES) -> s
     be checking it, so every read path here is incremental.
     """
 
-    digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
-        while True:
-            chunk = stream.read(chunk_bytes)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
+        return sha256_stream(stream, chunk_bytes=chunk_bytes)
 
 
 def utc_now() -> str:
@@ -1756,6 +1769,7 @@ __all__ = [
     "endpoint_host_fingerprint",
     "STREAM_CHUNK_BYTES",
     "sha256_file",
+    "sha256_stream",
     "sha256_hex",
     "source_tree_sha256",
     "utc_now",
