@@ -1241,8 +1241,16 @@ def derive_ground_truth(
     # and only the digest one was guarded: `census.blocks % 0` is a
     # ZeroDivisionError raised in the middle of a derivation -- a crash rather
     # than a refusal, potentially an hour into a pass that cannot be resumed --
-    # and a negative value reports on a schedule nobody asked for. Scoped to a
-    # run that reports, because an interval nothing consults is not a setting.
+    # and a negative value reports on a schedule nobody asked for.
+    #
+    # Scoped to a run that reports -- but that scoping is exact only for
+    # `heartbeat_sections`, which is short-circuited on the observer at its one
+    # use. `heartbeat_bytes` also reaches the digest's chunk size, observer or
+    # not, so with no observer it is unvalidated and still consequential: zero
+    # would make `stream.read(0)` return empty at once and the archive would be
+    # reported as failing `car_sha256` having never been read. The `max(1, ...)`
+    # at that call site is what stands in front of that, and it is load-bearing
+    # rather than defensive.
     if observer is not None:
         if heartbeat_sections < 1:
             raise GroundTruthError(
@@ -1412,6 +1420,15 @@ def _derive(
             # larger than the interval is what makes the interval mean what it
             # says. Production is unaffected: a gigabyte is far above the
             # streaming chunk, so this takes the chunk.
+            #
+            # `max(1, ...)` is load-bearing, not belt-and-braces. This value is
+            # consulted whether or not anyone is observing, so the guard above --
+            # which is scoped to an observer -- does not cover it here. A zero
+            # would make `read(0)` return empty immediately and the digest would
+            # be the sha256 of nothing, which the very next check reports as the
+            # archive failing to match its pinned digest: a false statement about
+            # a file that was never read, and under this branch's ordering it
+            # costs the whole run.
             chunk_bytes=min(STREAM_CHUNK_BYTES, max(1, heartbeat_bytes)),
             on_progress=_digest_heartbeat(observer, before.st_size, heartbeat_bytes),
         )

@@ -1846,6 +1846,22 @@ first full pass. The digest is read in chunks no larger than the interval, which
 is what makes the interval mean what it says, and is a no-op in production where
 a gigabyte is far above the 4 MB streaming chunk.
 
+**The two intervals are not scoped alike, and the comment that said they were is
+corrected.** `heartbeat_sections` is short-circuited on the observer at its only
+use, so "an interval nothing consults is not a setting" is exactly true of it.
+`heartbeat_bytes` also sizes the digest's chunk, observer or not, so with no
+observer it is unvalidated and still consequential: zero would make the first
+`read` return empty, the digest would be the sha256 of nothing, and the next
+check would report the archive as failing to match its pinned digest — a correct
+file, never read, blamed for being the wrong one, and under this branch's
+ordering that costs the whole run and seals a `NO_CONCLUSION` naming the wrong
+cause. The `max(1, ...)` clamp at that call site is the only thing standing in
+front of it. It was untested, which is the first kind of survivor and wants a
+test rather than a redesign:
+`tests/test_anchor_first.py::TheAnchorSaysWhereItHasGotToTests::test_an_unobserved_zero_byte_interval_does_not_forge_a_digest_mismatch`.
+Not reachable in production, because `run_epoch_audit` always passes an observer
+— but `derive_ground_truth` is public.
+
 The frozen inference artifact of a skipped run is written rather than omitted,
 because an absent artifact and a lost one are the same absence — and it now says
 *why* it is empty, which is [`P11`](#p11--nothing-measured-and-nothing-found-are-the-same-bytes)
@@ -2701,6 +2717,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | reachability from the pinned root | `reachability-from-the-pinned-root` | — | — | 08-25 | `U21`; a block the root does not reach is no longer ground truth, the fixture gains the Subset layer the published archive has, and 394,514 real bytes of epoch 99's boundary path join the suite; awaiting review | 566 |
 | anchor before collection | `anchor-before-collection` | — | — | 08-25 | `U22`; the order becomes cost-ascending, an anchor that cannot verify spends nothing, the derivation reports where it has got to, and a zero-call store replays — discharging the second half of `U20`; `P10`, `P11` and `E22` recorded; awaiting review | 583 |
 | 2c corrected | `anchor-before-collection` | — | — | 08-25 | reviewer findings on the branch itself: the parse heartbeat interval gained the guard its digest counterpart already had, `load_exchanges`'s new condition gained a test in the module that owns it rather than incidental coverage, and every anchor-failure exit is asserted to cost the same rather than the one that was easiest to construct | 591 |
+| 2c corrected again | `anchor-before-collection` | — | — | 08-25 | the digest interval's clamp is load-bearing where the guard is observer-scoped, and was untested; the comment claiming both intervals are consulted only when observed is corrected | 592 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test

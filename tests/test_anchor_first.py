@@ -32,7 +32,7 @@ from tempfile import TemporaryDirectory
 
 from slot_audit.assessment import GateStatus
 from slot_audit.audit import NOT_COLLECTED_ANCHOR_UNVERIFIED
-from slot_audit.evidence import EvidenceStore
+from slot_audit.evidence import EvidenceStore, sha256_file
 from slot_audit.groundtruth import (
     DIGEST_HEARTBEAT_BYTES,
     PARSE_HEARTBEAT_SECTIONS,
@@ -435,6 +435,30 @@ class TheAnchorSaysWhereItHasGotToTests(unittest.TestCase):
         truth = self.derive(None, heartbeat_sections=0, heartbeat_bytes=0)
 
         self.assertTrue(truth.verified)
+
+    def test_an_unobserved_zero_byte_interval_does_not_forge_a_digest_mismatch(
+        self,
+    ) -> None:
+        """The clamp at the chunk size is load-bearing, and nothing reached it.
+
+        `heartbeat_bytes` is consulted whether or not anyone observes, because it
+        also sizes the digest's chunk. Without the clamp, zero makes
+        `stream.read(0)` return empty on the first call, the loop ends, and the
+        digest is the sha256 of nothing -- which the next check reports as the
+        archive not matching its pinned digest. A correct archive, never read,
+        blamed for being the wrong file. Under this branch's ordering that costs
+        the whole run and seals a NO_CONCLUSION naming the wrong cause.
+        """
+
+        truth = self.derive(None, heartbeat_bytes=0)
+
+        self.assertTrue(truth.verified, [step.detail for step in truth.failures])
+        self.assertEqual(truth.car_sha256, sha256_file(self.car_path))
+        # Specifically not the digest of nothing.
+        self.assertNotEqual(
+            truth.car_sha256,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        )
 
     def test_no_observer_means_no_reporting_and_no_cost(self) -> None:
         truth = self.derive(None)
