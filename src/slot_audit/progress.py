@@ -97,6 +97,33 @@ EVENT_REGISTRY: tuple[EventSpec, ...] = (
         "when a run does not look like the one they asked for",
     ),
     EventSpec(
+        "anchor_digesting",
+        "The archive is being digested before anything reads it",
+        frozenset({"bytes_read", "bytes_total"}),
+        "the anchor now runs before collection, so this is the first thing a "
+        "real run does and the pass an operator would otherwise watch in "
+        "silence; a 62.9 GB digest says nothing for minutes without it",
+        periodic=True,
+    ),
+    EventSpec(
+        "anchor_parsing",
+        "The archive is being streamed and its headers derived",
+        frozenset({"sections_read", "headers_derived"}),
+        "about 179,000,000 sections at 33,000 a second is roughly ninety minutes "
+        "of a run that cannot be resumed. An operator with no output has no way "
+        "to tell this from a wedged process, and the cheap response to that "
+        "doubt costs the whole pass over again",
+        periodic=True,
+    ),
+    EventSpec(
+        "collection_skipped",
+        "No provider was asked anything, because the anchor did not verify",
+        frozenset({"reason_steps"}),
+        "the run is about to conclude nothing, and the operator's quota was not "
+        "spent finding that out; saying so is what distinguishes this from a "
+        "collection that failed",
+    ),
+    EventSpec(
         "collection_started",
         "A provider's range enumeration began",
         frozenset({"first_slot", "last_slot"}),

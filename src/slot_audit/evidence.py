@@ -129,7 +129,12 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def sha256_stream(stream: BinaryIO, *, chunk_bytes: int = STREAM_CHUNK_BYTES) -> str:
+def sha256_stream(
+    stream: BinaryIO,
+    *,
+    chunk_bytes: int = STREAM_CHUNK_BYTES,
+    on_progress: Callable[[int], None] | None = None,
+) -> str:
     """Digest an already-open file from its current position, without loading it.
 
     Separate from :func:`sha256_file` so a caller that must prove it digested
@@ -139,11 +144,17 @@ def sha256_stream(stream: BinaryIO, *, chunk_bytes: int = STREAM_CHUNK_BYTES) ->
     """
 
     digest = hashlib.sha256()
+    read = 0
     while True:
         chunk = stream.read(chunk_bytes)
         if not chunk:
             break
         digest.update(chunk)
+        read += len(chunk)
+        if on_progress is not None:
+            # A plain callable, not a sink: this module has no way to name the
+            # progress module and is not gaining one. It reports a number.
+            on_progress(read)
     return digest.hexdigest()
 
 

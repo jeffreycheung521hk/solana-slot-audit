@@ -1268,7 +1268,7 @@ stores independently. Verify:
 
 **Residual.** The anchor's own chain check is vacuous and is retained, disclosed
 rather than deleted. The single-pass property that makes the derivation cheap has
-been executed over 1,336 of roughly 206,000,000 sections —
+been executed over 1,336 of about 179,000,000 sections —
 [`L12`](#l12--the-single-pass-derivation-has-not-been-run-over-a-whole-archive).
 And the epoch's first block has no `previousBlockhash` at all, which is
 [`U11`](#u11--the-archive-was-required-to-contain-a-block-from-the-epoch-before-it).
@@ -1752,6 +1752,119 @@ archive; it establishes shape, not epoch 99.
 
 **Verdict.** `Fixed`.
 
+### U22 — The cheapest way to fail was the last thing the run tried
+
+**Claim.** Order matters and is enforced: collect from both providers, freeze the
+provider-only inference, then derive ground truth from the verified archive.
+*Source: the module docstring of `src/slot_audit/audit.py`, steps 1 to 3, and the
+`Frozen before the ground-truth anchor was read` note in
+`freeze_provider_inference`.*
+
+**Attacked.** `read` — the ordering was costed against what each step actually
+spends on a real run, and the freeze claim was checked against what the evidence
+can show.
+
+**Failure.** The order ran cheapest-last. Collection came first
+(`git show 03d1b52:src/slot_audit/audit.py | grep -n "collected = await collect_provider"`
+→ line `1046`), the freeze after it (line `1065`), and the anchor after that
+(line `1078`). On epoch 100 that is roughly 72,000 requests against one
+provider's quota and about two hours, spent before the run finds out whether the
+archive it is comparing them against verifies at all — a question that costs
+nothing but time and needs no provider. Three further things sat behind the same
+ordering. The freeze's stated justification was **not checkable**: artifacts
+carry no sequence number and the manifest records no order, so "written before
+the anchor was read" existed only in prose, and no test asserted it. The
+derivation reported nothing while it ran
+(`git show 03d1b52:src/slot_audit/groundtruth.py | grep -c "progress\|observer"`
+→ `0`), which mattered little when collection went first and the terminal was
+already moving, and matters a great deal when the anchor is the first thing a run
+does. **About 1.55 hours, derived and not measured**: 62,937,661,471 bytes over
+the 352 bytes per section measured across a 268 MB window is roughly 179,000,000
+sections, which at the measured 33,300 nodes a second is about 89 minutes, plus
+two to four for the digest. Both inputs are measurements and the division between
+them is not; it becomes a measurement after the first full pass. With
+[`L10`](#l10--a-run-cannot-be-resumed-and---resume-says-so-by-failing)
+in force a single mistaken interrupt at minute forty costs the whole pass and the
+31-minute download again. And `classify_epoch` inferred `ABSENT` at every
+position when handed no collections at all, because `all()` over an empty set is
+true
+(`git show 03d1b52:src/slot_audit/audit.py | grep -c "all_covered = all(state is not ProviderSlotState.UNCOVERED"`
+→ `1`) — unreachable while two providers were mandatory, and reachable the moment
+a run could skip collection.
+
+**Fixed.** Not in merged history. On branch `anchor-before-collection`, which
+branches from `8e2af5c` and is unreviewed. The order is now cost-ascending and
+written down as a decision: controls (seconds, is the instrument sound), anchor
+(about 1.55 hours, is the file sound), collection (2 hours, and the first step that
+spends anything). An anchor that does not verify skips collection, the hash-link
+pass and finding construction entirely, and the invariant is the strict one —
+**zero** provider requests, not few. The run still seals a `NO_CONCLUSION` with
+its full assessment, because failing cheaply must not mean failing silently.
+
+"Freeze before you compare" is restated rather than dropped. The property is
+structural: `freeze_provider_inference` is handed the collections and nothing
+else, so it has no parameter through which the anchor could reach it, whenever
+it is written. That is now asserted against the function's signature — a claim
+the evidence can actually support, unlike the write order.
+
+The derivation reports where it has got to through a `DerivationObserver`, which
+is deliberately **not** a progress sink: `groundtruth.py` still cannot name
+`slot_audit.progress`, and the allowlist saying which modules can is checked over
+the whole package. `classify_epoch` treats an empty provider set as
+indeterminate rather than absent. And `load_exchanges` now asks whether a
+directory is an evidence store rather than whether it holds calls
+(`git show 03d1b52:src/slot_audit/replay.py | grep -c "has no meta/ directory"` →
+`1`), which is the second half of
+[`U20`](#u20--a-derivation-that-failed-left-no-record-of-having-failed): a
+zero-call run is exactly the kind designed to fail cheaply, and it was the one
+kind that could not be re-performed.
+
+**The gate criterion stayed per-gate, and that is the point.** On the skip path
+`indeterminate_threshold` **fails** — every scheduled position was classified and
+every one is indeterminate, a measured 100% — while `request_budget_respected`
+and `finding_evidence_completeness` are `NOT_EVALUATED`. A rule saying "collection
+did not run, so nothing is evaluated" would have swallowed the honest failure and
+replaced a measurement with a shrug. Verify: `tests/test_anchor_first.py` (fifteen
+tests) and
+`tests/test_gate_status.py::ItBlocksWithoutBeingBlamedTests::test_a_gate_whose_input_was_produced_still_fails_honestly`.
+Fifteen guards were removed one at a time against a verified-green baseline. The
+first pass killed fourteen and left one alive, and it was a real gap: every
+heartbeat test drove the derivation directly and passed an observer itself, so
+none of them noticed `run_epoch_audit` being made to pass `observer=None`. That
+is [`P6`](#p6--testing-a-command-function-cannot-see-the-wiring-that-reaches-it)
+a second time and it is recorded there.
+
+**Residual.** **The heartbeat mechanism is tested at every scale; the chosen
+value is arithmetic.** The interval is a parameter, so the tests assert a rate
+with it set small, and the production constants are asserted as values. What
+1,000,000 buys is calculable rather than untested: about 179,000,000 sections
+gives 179 reports, and 179 across an 89-minute pass is one every thirty seconds
+— a reasonable cadence for a process that runs an hour and a half and cannot be
+resumed. What is unexamined is the 179,000,000 itself, which is derived from two
+measurements with a division between them and becomes a measurement after the
+first full pass. The digest is read in chunks no larger than the interval, which
+is what makes the interval mean what it says, and is a no-op in production where
+a gigabyte is far above the 4 MB streaming chunk.
+
+The frozen inference artifact of a skipped run is written rather than omitted,
+because an absent artifact and a lost one are the same absence — and it now says
+*why* it is empty, which is [`P11`](#p11--nothing-measured-and-nothing-found-are-the-same-bytes)
+applied rather than rediscovered.
+
+**One planned step is retired by this branch, which is worth recording as an
+outcome rather than a deletion.** A standalone anchor dry run was held in reserve
+— derive the anchor on a rented machine, alone, before committing to a real run —
+and its whole justification was that an anchor failing *after* collection wasted
+two hours and 72,000 requests. That justification is gone. A real run whose
+anchor fails now costs 31 minutes of download plus at most 1.55 hours of
+derivation and **zero** provider calls, which is what the dry run cost, and it
+seals a `NO_CONCLUSION` naming the failed step, which the dry run would not. If
+the anchor succeeds, the dry run would stop and require a second start where the
+real run simply continues into collection. There is no case in which the rehearsal
+is the better instrument, so it is not deferred, it is unnecessary.
+
+**Verdict.** `Fixed`.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -1850,7 +1963,7 @@ together with the `parentSlot`, `blockTime` and null `blockHeight` later reporte
 as matching. Slots 43,200,001 and 43,200,002 appear in no artifact predating
 2026-08-24 and are genuine predictions. **The claim that survives is two blind
 blocks and one confirmed against an answer already on disk**, out of 402,076,
-consecutive, all inside the first 1,336 of roughly 206,000,000 sections, with no
+consecutive, all inside the first 1,336 of about 179,000,000 sections, with no
 block tested across any of the 29,924 skipped positions and none tested with
 rewards actually present.
 
@@ -1982,7 +2095,7 @@ the day a bundle exists whose provenance traces to epoch 99's archive.
 `tests/data/epoch-100-head.car`. The property that makes the derivation cheap —
 that a block's `Entry` nodes sit between the previous block node and its own, so a
 buffer of one slot's entries suffices and no index is needed — has been executed
-over three blocks of 402,076 and roughly 1,336 of 206,000,000 sections. It has not
+over three blocks of 402,076 and roughly 1,336 of about 179,000,000 sections. It has not
 been executed as a pass.
 
 What bounds it is not the measurement but the refusal: a last entry that did not
@@ -2001,6 +2114,16 @@ percent of it. It does not derive a single blockhash outside the 1,336-section
 fixture, and the property this entry is about — that a block's entries always
 precede it, so one slot's buffer suffices — is still executed over three blocks
 of 402,076.
+
+**How this entry will be deleted, and by what.** Not by a separate exercise. The
+first real run that reaches a verified anchor discharges it, because
+[`U20`](#u20--a-derivation-that-failed-left-no-record-of-having-failed) makes the
+derivation retain its extraction census on every path, and that census carries
+`entries_buffered_peak` over the whole archive rather than over 1,336 sections. A
+standalone dry run was planned for this and is retired: since
+[`U22`](#u22--the-cheapest-way-to-fail-was-the-last-thing-the-run-tried) a failing
+anchor costs a real run exactly what the dry run cost and leaves a sealed record
+the dry run would not.
 
 ### L13 — A boundary bundle's artifact digest is recorded, not verified
 
@@ -2292,6 +2415,17 @@ typing `--progress` would have got silence, with nothing in the suite to notice.
 `main` with the flag present and absent, and assert what was passed through.
 `tests/test_epoch_cli.py::AuditProgressCommandTests::test_the_typed_flag_actually_reaches_the_command`.
 
+**A second specimen, one layer down, on `anchor-before-collection`.** Every test
+of the anchor's heartbeat called `derive_ground_truth` directly and handed it an
+observer, so all of them stayed green when `run_epoch_audit` was mutated to pass
+`observer=None`. A real run would have gone silent for the whole 1.55-hour anchor
+pass with nothing in the suite to notice — the exact defect the heartbeat was
+added to prevent, reintroduced above the layer that was tested. Mutation `t07`.
+The fix is the same shape as the first: the reporting interval became a parameter
+of `run_epoch_audit` as well as of the derivation, because a fixture cannot reach
+a production interval, and a wiring nothing can exercise is a wiring nothing can
+check. `tests/test_anchor_first.py::TheOrchestratorActuallyWiresTheObserverTests`.
+
 ### P7 — A test named after a claim becomes evidence for the claim
 
 `U4`. The claim "nothing that constructs a `Gate` imports this module" was false
@@ -2305,6 +2439,20 @@ This is [`P2`](#p2--a-claims-wording-drifts-ahead-of-its-evidence-in-small-steps
 with a new carrier. `P2` is a claim drifting ahead of its evidence in prose;
 `P7` is the same drift wearing a test name, which is worse, because prose is
 read sceptically and a green test is not.
+
+**A second specimen, and the cleanest one, because a mutation numbers it.**
+`test_a_root_that_is_not_an_epoch_node_reaches_nothing`, written on
+`reachability-from-the-pinned-root`, was named for reachability and satisfied by
+`car_root_cid`: it built an archive declaring the epoch node as root and then
+pinned a *block* CID, so the earlier guard refused it and the reachability code
+was never entered. Deleting reachability entirely left the test green. The
+author noticed the two statuses differed, wrote the difference up as "defence in
+depth", and moved on — a sentence that reads as coverage and is not. Mutation
+`s05` in that branch's first sweep survived and named it exactly. What separates
+this specimen from `U4`'s is that both versions of the test exist and can be
+compared line by line: the fix is `build_archive(root_is_a_block=True)`, which
+puts the block CID in the CAR header as well as the pin, so the earlier guards
+pass and only reachability can refuse it.
 
 **Countermeasures, both used in `c77171e`.** Name a test for what it checks, not
 for what it would be nice to have proved — and when the shape is "nothing in X
@@ -2369,6 +2517,103 @@ The two diagnostics kept as artifacts, `carve-car-fixture.py` and
 `repro-car-defects.py`, contain no bare `except ... : continue`, and the first
 states the prohibition in its own docstring.
 
+### P10 — A faithful miniature cannot fail the way the real thing will
+
+Distinct from [`P1`](#p1--tidy-fixtures-hide-the-defects-that-matter), and the
+antidote is what separates them. A `P1` fixture is **wrong**: built from the same
+mistaken belief as the code, so the two agree and the agreement proves only that
+the mistake is consistent. Its antidote is bytes this repository did not write.
+The fixtures below are **right** — thirty-two positions, two providers, two
+subsets, faithful in shape and correct in structure — and still cannot tell two
+implementations apart, because the difference between the implementations only
+appears at production scale.
+
+The decisive check: `tests/data/epoch-100-head.car` is real published bytes,
+1,336 sections, and it distinguishes none of these. It cannot tell one pass from
+two, or silence from a heartbeat. `P1`'s antidote is simply inert here.
+
+Three specimens, with their status stated rather than smoothed:
+
+1. **One global `chunk_size` for two providers.** Shipped, in `03d1b52`. Both
+   fixture providers were asked once each, so nothing distinguished a per-provider
+   figure from a global one. On a real run it would have cost roughly two hours
+   imposing the narrow endpoint's 72,000 calls on the wide one.
+   [`U17`](#u17--one-chunk-size-was-imposed-on-two-unlike-providers).
+2. **A two-pass reachability check.** Caught in design. Checking reachability as
+   each block is read needs the epoch node first, and the epoch node is written
+   last, so it would have read a 62.9 GB archive twice — 1.7 hours again. Over a
+   32-slot fixture, one pass and two are indistinguishable in every respect
+   including elapsed time. [`U21`](#u21--ground-truth-was-whatever-block-shaped-bytes-the-file-contained).
+3. **About an hour and a half of silence.** Caught in design. With the anchor
+   moved ahead of collection, a real run's first output would have come after
+   roughly 179,000,000 sections and a 62.9 GB digest. Derivation over the fixture
+   is instantaneous, so no test could have felt it.
+   [`U22`](#u22--the-cheapest-way-to-fail-was-the-last-thing-the-run-tried).
+
+Two of the three are near-misses rather than shipped defects, and that is stated
+rather than dropped: [`P8`](#p8--an-estimate-written-in-the-register-of-fact-becomes-a-fact)
+rests half on the reviewer's own near-misses too, and the one specimen that did
+ship carries a real cost.
+
+**Countermeasure.** When a property only appears at production scale, assert it
+as a **structural fact a fixture can check** — how many passes are made over the
+file, how many calls each provider receives, how many reports per unit of work —
+rather than as a result the fixture is too small to produce. The distinction is
+between "an event was emitted" (a property of the fixture's size) and "at least
+one event per N units, with N a parameter" (a property of the code).
+[`U17`](#u17--one-chunk-size-was-imposed-on-two-unlike-providers) got this right
+by accident and is the model: the two fixture providers were given *different*
+capabilities, and the test asserts one call against eight. The difference was
+built into the fixture, so a fixture that fits in a test could still see it.
+
+### P11 — Nothing measured and nothing found are the same bytes
+
+An empty representation is indistinguishable from an absent one, and every time
+this repository has met that ambiguity a reader — or a gate — has resolved it the
+same way: as *the work happened and produced nothing*. Never as *the work did not
+happen*. That direction is not chance. A value that exists and is empty looks
+like a value that was computed.
+
+Four sites, three of them fixed in three consecutive branches:
+
+1. **A mandatory gate over an empty input.** `hash_link_continuity` reported
+   `PASS` with a detail reading "NO links were validated; this gate establishes
+   nothing", and a zero-collection assessment passed six of twelve mandatory
+   gates. Read as: the check ran and approved.
+   [`U19`](#u19--a-gate-that-measured-nothing-reported-that-it-passed).
+2. **An extraction census that is absent.** A derivation whose first section is
+   corrupt records `nodes: 0`; one that never opened the archive records `null`.
+   Read as: the same thing.
+   [`U20`](#u20--a-derivation-that-failed-left-no-record-of-having-failed).
+3. **`classify_epoch` over an empty provider set.** `all()` of nothing is true,
+   so every position inferred `ABSENT` — "the providers, taken together, said no
+   block exists here", with nobody asked.
+   [`U22`](#u22--the-cheapest-way-to-fail-was-the-last-thing-the-run-tried).
+4. **An empty frozen-inference artifact.** Zero providers because the collection
+   found none, or zero because it never ran: as a bare empty mapping, the same
+   bytes. Same entry.
+
+The fourth is the specimen that argues for writing this down. It was first
+recorded as an open residual — a thing to think about later — rather than as the
+fifth application of a rule already solved three times. That is the cost of an
+unwritten pattern: every site is rediscovered from scratch. With it written, the
+fix is a lookup.
+
+**Countermeasure.** A representation must distinguish *no input* from *input,
+empty result*, and the test for it is **distinguishability between two causes**,
+never the presence of a field: two different reasons must produce artifacts a
+reader can tell apart. The form is the one used in
+[`U20`](#u20--a-derivation-that-failed-left-no-record-of-having-failed) — two
+failed derivations whose zero-row files are byte-identical, whose records differ
+as `['car_present']` against `['car_sha256']`. In code the same rule is
+`PerformedPasses`: a gate is unevaluated when its input was never produced, never
+when its input is empty.
+
+**This one is not finished.** The largest application is still ahead:
+`NO ENUMERATION FINDINGS` must be distinguishable, in the sealed artifact, from
+an enumeration that never ran. An enumeration claim resting on an empty set
+nobody can characterise is this pattern at the scale of the whole instrument.
+
 ---
 
 ## 6. Error log
@@ -2394,6 +2639,7 @@ autobiography, not a review record.
 | E19 | The measurement record and the commit body of `4044de7` state that three derived blockhashes were confirmed against two archival RPC providers, "3 slots x 2 providers, all exact", and describe the oracle as obtained before the reader existed. For slot 43,200,000 the answer was already in this repository: the `U6` preflight pinned that slot on 2026-08-22 and `live-runs/preflight-2026-08-22/evidence/shards/preflight-provider-a/raw/000009-provider-a-getBlock.json` carries the blockhash, `parentSlot`, `blockTime` and null `blockHeight` later reported as matching. Six comparisons were counted where four were blind. Verify: `grep -rl HVHEgGRbukDHtRysZFfbfy4ssdWKW1gDY6gsngCycrvf live-runs \| wc -l` → `4`, being both providers of the 08-22 preflight and both of the 08-23 one; the earliest is `live-runs/preflight-2026-08-22/.../000009-provider-a-getBlock.json`. The same search for the other two hashes → nothing. Pinned by `tests/test_published_archive.py::BlindnessOfTheOracleTests`, which scans only runs dated before 2026-08-24 | The commit body is not amended; this row and [`L3`](#l3--the-derivation-rule-is-validated-on-two-blocks-the-flag-that-would-say-so-is-not) are the correction | A sample that contains a value the project already held is stated as such. Counting it is [`P7`](#p7--a-test-named-after-a-claim-becomes-evidence-for-the-claim) with the claim moved into the denominator |
 | E20 | `E19`, a row about a miscount, cited a command result it had not re-run: "→ two 08-22 shards". The command returns four files — both providers of the 08-22 preflight and both of the 08-23 one. Found by the independent reviewer on the documentation branch, not by the author who wrote both the row and, one commit earlier, a commit body asserting that every command quoted in Appendix B had been run and checked | The row above is corrected in place; this one records that it was wrong and who found it. A citation is re-run at the moment it is written into a row, including a row whose subject is a miscount |
 | E21 | The mutation harness for `U16`-`U18` ran the suite against the **unmutated** source and reported a clean sweep of survivors it had never tested. It copied the tree, mutated the copy, and set only `cwd`; this project's virtualenv holds an editable install whose `.pth` names the original `src`, so the copy's tests imported production code. Sixteen mutations, sixteen "survivors", baseline green throughout. Caught by disbelieving the result — a guard removed from a line a test asserts on does not survive — and not by the harness | `cat .venv/lib/python3.12/site-packages/_editable_impl_solana_slot_audit.pth` → the absolute path of this repository's `src`. The corrected harness prints the file it actually imported before it mutates anything: `harness: the copy imports its own source (.../mut1r/tree/src/slot_audit/__init__.py)` | The harness now sets `PYTHONPATH` to the copy and **proves** it: it runs `import slot_audit` inside the copy and refuses to mutate unless `__file__` resolves under the copied tree. The two harness shapes fail in opposite directions and the rule is the same for both — an in-copy harness can test a tree nothing imports, and an in-place harness that restores in `finally` leaves a mutated tree behind when it crashes before the restore. Fourth of this class after [`E10`](#author), [`E15`](#reviewer) and [`E16`](#author): attack tooling is subject to the same suspicion as the code it attacks |
+| E22 | The archive's section count was written as "roughly 206,000,000" in the register of fact, and repeated in four places in the repository and in three review messages before anyone divided it out. It came from an estimate of 513 nodes per block across 402,076 blocks; nothing marked it as unmeasured. The derived figure is about **179,000,000**, and the run-time estimates built on it were correspondingly wrong: the anchor pass is about 89 minutes rather than 104, and 1.55 hours rather than 1.8 | Introduced in `git log -S "206,000,000" --oneline -- REVIEW-LOG.md` → `578168b`. The correction divides two measurements: 62,937,661,471 bytes over the 352 bytes per section observed across a 268 MB window (761,970 sections), at the measured 33,300 nodes per second | Found by the reviewer, who had repeated it and then computed it. Corrected at every site rather than only where it was load-bearing. It is still **derived, not measured** — two measured inputs with a division between them — and every site now says so, which is what [`P8`](#p8--an-estimate-written-in-the-register-of-fact-becomes-a-fact) asks for and what the original figure never did |
 
 ### Reviewer
 
@@ -2453,6 +2699,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | gate status is three-valued | `gate-status-not-evaluated` | — | — | 08-24 | `U19`; a gate whose subject never happened says so in its own word, blocks while mandatory, and is never listed among the gates that failed; the criterion is whether its input was produced, not whether the input is empty; awaiting review | 527 |
 | the derivation record | `the-record-says-what-the-derivation-did` | — | — | 08-24 | `U20`; retention becomes one funnel outside the fourteen early exits, the record carries the trust chain and the census, `derived_row_count` counts what it wrote, the always-true boundary step leaves the chain, and both passes read one descriptor; discharges `L14`; awaiting review | 549 |
 | reachability from the pinned root | `reachability-from-the-pinned-root` | — | — | 08-25 | `U21`; a block the root does not reach is no longer ground truth, the fixture gains the Subset layer the published archive has, and 394,514 real bytes of epoch 99's boundary path join the suite; awaiting review | 566 |
+| anchor before collection | `anchor-before-collection` | — | — | 08-25 | `U22`; the order becomes cost-ascending, an anchor that cannot verify spends nothing, the derivation reports where it has got to, and a zero-call store replays — discharging the second half of `U20`; `P10`, `P11` and `E22` recorded; awaiting review | 583 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test

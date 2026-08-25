@@ -40,7 +40,13 @@ from .config import (
     ResolvedEpochAuditConfig,
     ResolvedProvider,
 )
-from .evidence import SHARDS_DIR, EvidenceStore, sha256_hex, verify_manifest
+from .evidence import (
+    MANIFEST_NAME,
+    SHARDS_DIR,
+    EvidenceStore,
+    sha256_hex,
+    verify_manifest,
+)
 from .groundtruth import (
     PINNED_EPOCH_GROUND_TRUTH,
     ArchivalProbeWindow,
@@ -137,8 +143,16 @@ def load_exchanges(evidence_dir: str | Path) -> tuple[RecordedExchange, ...]:
     root = Path(evidence_dir)
     meta_dir = root / "meta"
     shard_metas = sorted((root / SHARDS_DIR).glob("*/meta/*.json"))
-    if not meta_dir.is_dir() and not shard_metas:
-        raise ReplayError(f"{root} has no meta/ directory; it is not an evidence store")
+    # The question is whether this is an evidence store, not whether it holds
+    # calls. A run whose anchor did not verify asks no provider anything and so
+    # writes no `meta/` at all -- and refusing it here meant the one kind of run
+    # designed to fail cheaply was the one kind that could not be re-performed.
+    # A store is a manifest; zero exchanges is a fact about the run, not a
+    # malformed store.
+    if not (root / MANIFEST_NAME).is_file():
+        raise ReplayError(
+            f"{root} has no {MANIFEST_NAME}; it is not a sealed evidence store"
+        )
     meta_paths = sorted(meta_dir.glob("*.json")) if meta_dir.is_dir() else []
     exchanges: list[RecordedExchange] = []
     for path in [*meta_paths, *shard_metas]:

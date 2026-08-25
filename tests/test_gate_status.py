@@ -181,7 +181,40 @@ class ItBlocksWithoutBeingBlamedTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIs(run.assessment.status, GateStatus.FAIL)
         self.assertIn("ground_truth_provenance_binding", run.conclusion.blocked_by)
-        self.assertEqual(run.conclusion.not_evaluated, ())
+        # The gates that measured nothing are named, and are named separately.
+        # Both lists are non-empty here, which is the case that would expose a
+        # confusion between them.
+        self.assertEqual(
+            set(run.conclusion.not_evaluated),
+            {"request_budget_respected", "finding_evidence_completeness"},
+        )
+        self.assertFalse(
+            set(run.conclusion.blocked_by) & set(run.conclusion.not_evaluated)
+        )
+
+    async def test_a_gate_whose_input_was_produced_still_fails_honestly(self) -> None:
+        """The criterion is per gate, not "did the collection run".
+
+        On the skip path `indeterminate_threshold` has its input: every
+        scheduled position was classified, and with no anchor every one of them
+        is indeterminate. That is a measured 100% and an honest FAIL. A rule that
+        said "collection did not run, so nothing is evaluated" would swallow it
+        and replace a real measurement with a shrug.
+        """
+
+        run = await run_audit(
+            directory=self.tmp_path / "criterion",
+            write_car=False,
+            run_negative_controls=False,
+        )
+        gate = run.assessment.gate("indeterminate_threshold")
+
+        self.assertIs(gate.status, GateStatus.FAIL)
+        self.assertIn("indeterminate_threshold", run.conclusion.blocked_by)
+        self.assertNotIn("indeterminate_threshold", run.conclusion.not_evaluated)
+        self.assertEqual(
+            gate.metrics["numerator"], gate.metrics["denominator"]
+        )
 
     async def test_failed_gate_lists_exclude_the_ones_that_measured_nothing(
         self,
