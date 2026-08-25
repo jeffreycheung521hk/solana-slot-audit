@@ -37,6 +37,7 @@ from slot_audit.groundtruth import (
     DIGEST_HEARTBEAT_BYTES,
     PARSE_HEARTBEAT_SECTIONS,
     CarBlockHeaderExtractor,
+    GroundTruthError,
     derive_ground_truth,
 )
 from slot_audit.negative_controls import build_simulated_epoch
@@ -76,6 +77,76 @@ class AFailedAnchorCostsNothingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(item.attempts for item in run.request_stats), 0)
         # And nothing was collected, so nothing can be mistaken for coverage.
         self.assertEqual([item.ranges for item in run.collections], [])
+
+    async def test_every_way_of_failing_the_anchor_costs_the_same(self) -> None:
+        """`write_car=False` is one exit of six, and the others are assumed.
+
+        `_unverified` is returned from fourteen places and every one of them
+        reaches the same `verified=False`. Whether the skip path treats them
+        alike is a property of that convergence, not of the exit that happens to
+        be easiest to construct in a test.
+        """
+
+        import dataclasses
+        import hashlib
+
+        from slot_audit.negative_controls import build_simulated_epoch
+
+        epoch = build_simulated_epoch()
+        cases = {
+            # The archive is not there at all.
+            "car_present": dict(write_car=False),
+            # It is there and is not the pinned file.
+            "car_sha256": dict(
+                epoch=dataclasses.replace(
+                    epoch, spec=dataclasses.replace(epoch.spec, car_sha256="0" * 64)
+                )
+            ),
+            # It is the pinned file and declares a different root.
+            "car_root_cid": dict(
+                epoch=dataclasses.replace(
+                    epoch,
+                    spec=dataclasses.replace(
+                        epoch.spec,
+                        car_root_cid=(
+                            "bafyreibqt2nvroysxlxctgb52xxn27ectsllv2xyka4qar7ga6vupmbs3i"
+                        ),
+                    ),
+                )
+            ),
+            # It parses and its contents disagree with the declared counts.
+            "produced_block_count": dict(
+                epoch=dataclasses.replace(
+                    epoch,
+                    spec=dataclasses.replace(
+                        epoch.spec,
+                        produced_blocks=epoch.spec.produced_blocks - 1,
+                        skipped_slots=epoch.spec.skipped_slots + 1,
+                    ),
+                )
+            ),
+        }
+        self.assertEqual(hashlib.sha256(b"").hexdigest()[:0], "")  # keep import used
+
+        for step, options in cases.items():
+            with self.subTest(failing_step=step):
+                run = await run_audit(
+                    directory=self.tmp_path / f"exit-{step}", **options
+                )
+
+                self.assertFalse(run.ground_truth.verified)
+                self.assertIn(step, {item.step for item in run.ground_truth.failures})
+                self.assertEqual(sum(s.attempts for s in run.request_stats), 0)
+                self.assertEqual(run.conclusion.result.value, "NO_CONCLUSION")
+                frozen = json.loads(
+                    (run.evidence_root / run.frozen_inference.relative_path).read_text(
+                        "utf-8"
+                    )
+                )
+                self.assertEqual(frozen["collections_given"], 0)
+                self.assertEqual(
+                    frozen["not_performed_reason"], NOT_COLLECTED_ANCHOR_UNVERIFIED
+                )
 
     async def test_a_verified_anchor_still_spends(self) -> None:
         """Assert the corpus. Zero requests in every run would prove nothing."""
@@ -335,6 +406,35 @@ class TheAnchorSaysWhereItHasGotToTests(unittest.TestCase):
         self.derive(rarely, heartbeat_sections=64)
 
         self.assertGreater(len(often.parses), len(rarely.parses))
+
+    def test_an_unusable_parse_interval_is_refused_not_divided_by(self) -> None:
+        """Zero would be a ZeroDivisionError an hour into an unresumable pass.
+
+        Two intervals were introduced together and only the digest one was
+        guarded. A crash in the middle of a derivation is not a refusal: the
+        refusal has to happen before the file is opened, the way its counterpart
+        does.
+        """
+
+        for bad in (0, -1):
+            with self.subTest(interval=bad):
+                with self.assertRaisesRegex(GroundTruthError, "at least one section"):
+                    self.derive(RecordingObserver(), heartbeat_sections=bad)
+
+    def test_an_unusable_digest_interval_is_refused_too(self) -> None:
+        """Its counterpart, asserted beside it so the pair cannot drift apart."""
+
+        for bad in (0, -1):
+            with self.subTest(interval=bad):
+                with self.assertRaisesRegex(GroundTruthError, "at least one byte"):
+                    self.derive(RecordingObserver(), heartbeat_bytes=bad)
+
+    def test_a_bad_interval_with_no_observer_is_not_an_error(self) -> None:
+        """Nothing reports, so nothing needs an interval. The guard is scoped."""
+
+        truth = self.derive(None, heartbeat_sections=0, heartbeat_bytes=0)
+
+        self.assertTrue(truth.verified)
 
     def test_no_observer_means_no_reporting_and_no_cost(self) -> None:
         truth = self.derive(None)

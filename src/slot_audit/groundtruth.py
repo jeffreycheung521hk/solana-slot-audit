@@ -927,12 +927,18 @@ class _StreamCensus:
 def _digest_heartbeat(
     observer: DerivationObserver | None, total: int, interval: int
 ) -> Callable[[int], None] | None:
-    """Report the digest's position once per interval, or not at all."""
+    """Report the digest's position once per interval, or not at all.
+
+    The interval is not re-checked here. It was, and the duplicate made the
+    entry-point guard untestable: removing the check in `derive_ground_truth`
+    changed nothing, because this one still fired with the same message. Two
+    guards for one condition are one guard and one thing that cannot be shown to
+    matter -- and the asymmetry between the two intervals is what produced the
+    original defect, so both are now validated in exactly one place, together.
+    """
 
     if observer is None:
         return None
-    if interval < 1:
-        raise GroundTruthError("the digest heartbeat interval must be at least one byte")
     state = {"next": interval}
 
     def report(read: int) -> None:
@@ -956,6 +962,13 @@ def _census_blocks(
 
     Also where the parse reports its position, because it is the one place that
     sees every section exactly once and is already counting them.
+
+    The interval is validated by the caller before the archive is opened, not
+    here: this is a generator, so a check in its body would not run until the
+    first section is pulled, and `derive_ground_truth` turns a `GroundTruthError`
+    raised during extraction into a failed trust step. A bad interval would
+    therefore be reported as an unverifiable archive, which is a true-sounding
+    statement about entirely the wrong thing.
     """
 
     for block in blocks:
@@ -1223,6 +1236,22 @@ def derive_ground_truth(
     that deleting the retention is a single mutation every failure-path test
     sees at once.
     """
+
+    # Refused before anything is opened. Two intervals were introduced together
+    # and only the digest one was guarded: `census.blocks % 0` is a
+    # ZeroDivisionError raised in the middle of a derivation -- a crash rather
+    # than a refusal, potentially an hour into a pass that cannot be resumed --
+    # and a negative value reports on a schedule nobody asked for. Scoped to a
+    # run that reports, because an interval nothing consults is not a setting.
+    if observer is not None:
+        if heartbeat_sections < 1:
+            raise GroundTruthError(
+                "the parse heartbeat interval must be at least one section"
+            )
+        if heartbeat_bytes < 1:
+            raise GroundTruthError(
+                "the digest heartbeat interval must be at least one byte"
+            )
 
     name = artifact_name or f"ground-truth-epoch-{spec.epoch}.jsonl"
     facts = _DerivationFacts(artifact_name=name)
