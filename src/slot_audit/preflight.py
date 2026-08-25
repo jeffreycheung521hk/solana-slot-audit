@@ -388,11 +388,25 @@ class PreflightAssessment:
 
     @property
     def failed_mandatory_gates(self) -> tuple[Gate, ...]:
-        return tuple(gate for gate in self.gates if gate.mandatory and not gate.passed)
+        """Evaluated and failed. The same distinction the audit's gates make."""
+
+        return tuple(
+            gate
+            for gate in self.gates
+            if gate.mandatory and gate.evaluated and not gate.passed
+        )
+
+    @property
+    def not_evaluated_mandatory_gates(self) -> tuple[Gate, ...]:
+        return tuple(gate for gate in self.gates if gate.mandatory and not gate.evaluated)
 
     @property
     def status(self) -> GateStatus:
-        return GateStatus.FAIL if self.failed_mandatory_gates else GateStatus.PASS
+        if self.failed_mandatory_gates:
+            return GateStatus.FAIL
+        if self.not_evaluated_mandatory_gates:
+            return GateStatus.NOT_EVALUATED
+        return GateStatus.PASS
 
     @property
     def passed(self) -> bool:
@@ -405,6 +419,9 @@ class PreflightAssessment:
             "passed_gates": sum(1 for gate in self.gates if gate.passed),
             "failed_mandatory_gates": [
                 gate.gate_id for gate in self.failed_mandatory_gates
+            ],
+            "not_evaluated_mandatory_gates": [
+                gate.gate_id for gate in self.not_evaluated_mandatory_gates
             ],
             "gates": [gate.to_payload() for gate in self.gates],
         }

@@ -25,9 +25,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .assessment import (
+    ALL_PASSES_PERFORMED,
     CombinedInferenceAgreement,
     Gate,
     InstrumentAssessment,
+    PerformedPasses,
     ProviderAgreement,
     RunConclusion,
     at_least,
@@ -1276,6 +1278,10 @@ async def run_epoch_audit(
         denominator_policy=model.thresholds.denominator_policy,
     )
     assessment = build_assessment(
+        # Collection and finding construction both ran; whether the hash-link
+        # pass had an anchor to validate against is the anchor's answer, not a
+        # count of the links it produced.
+        performed=PerformedPasses(hash_link_validation=ground_truth.verified),
         resolved=resolved,
         spec=chosen_spec,
         ground_truth=ground_truth,
@@ -1306,6 +1312,7 @@ async def run_epoch_audit(
         build_event(
             "run_completed",
             gates_passed=sum(1 for gate in assessment.gates if gate.passed),
+            gates_not_evaluated=len(assessment.not_evaluated_gates),
             gates_total=len(assessment.gates),
             findings=len(findings),
         )
@@ -1695,8 +1702,15 @@ def build_assessment(
     evidence: EvidenceStore,
     provenance: ToolProvenance,
     frozen_inference: EvidenceRef,
+    performed: PerformedPasses = ALL_PASSES_PERFORMED,
 ) -> InstrumentAssessment:
-    """Build the one assessment object the conclusion and summary both consume."""
+    """Build the one assessment object the conclusion and summary both consume.
+
+    ``performed`` says which passes produced input. Gates whose input was never
+    produced report ``NOT_EVALUATED`` rather than guessing from an empty
+    sequence -- see :class:`~slot_audit.assessment.PerformedPasses` for why the
+    two tests give opposite answers on a clean run.
+    """
 
     thresholds = resolved.config.thresholds
     gates: list[Gate] = []
@@ -1939,11 +1953,15 @@ def build_assessment(
         build_gate(
             "request_budget_respected",
             "No provider's configured request budget was exhausted",
-            passed=not starved,
+            passed=not starved and performed.collection,
+            evaluated=performed.collection,
             detail=(
                 f"{len(starved)} provider(s) exhausted the configured budget"
                 if starved
                 else "every provider completed its collection inside the budget"
+                if performed.collection
+                else "not evaluated: no collection pass was performed, so no "
+                "request was issued and no budget could be spent"
             ),
             metrics={
                 "exhausted": ", ".join(starved) or "none",
@@ -2006,15 +2024,23 @@ def build_assessment(
         if not (finding.blockhash and finding.previous_blockhash and finding.source)
     ]
     evidence_ok = not incomplete and not null_fields
+    # Zero findings is a PASS when the pass that produces findings ran: it is
+    # the answer "nothing diverged". It is NOT_EVALUATED only when that pass did
+    # not run. Deciding this from `len(findings) == 0` would mark a clean
+    # complete enumeration unevaluated and block it on its own success.
     gates.append(
         build_gate(
             "finding_evidence_completeness",
             "Every conclusive finding carries the evidence needed to re-perform it",
-            passed=evidence_ok,
+            passed=evidence_ok and performed.findings,
+            evaluated=performed.findings,
             detail=(
                 f"{len(findings)} conclusive finding(s); "
                 f"{len(incomplete)} missing required evidence; "
                 f"{len(null_fields)} with a null header field"
+                if performed.findings
+                else "not evaluated: no finding-construction pass was performed, "
+                "so there is no finding whose evidence could be incomplete"
             ),
             metrics={
                 "findings": str(len(findings)),
@@ -2115,11 +2141,19 @@ def build_assessment(
     ]
     vacuous = [result for result in continuity if result.vacuous]
     checked = sum(result.checked for result in continuity)
+    # Zero links checked was a PASS, with a detail saying "this gate establishes
+    # nothing" -- a gate approving of a measurement it admitted it had not made.
+    # The condition is read off the pass, not off the link count: a link has
+    # nothing to be consistent with until an anchor exists, and when one does
+    # exist the anchor's own chain is always validated, so the two are the same
+    # fact stated at different distances from the cause. This gate is advisory,
+    # so nothing about what blocks a run changes here.
     gates.append(
         build_gate(
             "hash_link_continuity",
             "Validated hash links are consistent with the anchor",
-            passed=not chain_failures,
+            passed=not chain_failures and performed.hash_link_validation,
+            evaluated=performed.hash_link_validation,
             detail=(
                 "; ".join(
                     f"{result.population}: {sorted(result.outcomes)}"
@@ -2127,8 +2161,9 @@ def build_assessment(
                 )
                 or (
                     f"all {checked} validated link(s) matched"
-                    if checked
-                    else "NO links were validated; this gate establishes nothing"
+                    if performed.hash_link_validation
+                    else "not evaluated: the anchor never verified, so no link "
+                    "had anything to be consistent or inconsistent with"
                 )
             ),
             mandatory=False,

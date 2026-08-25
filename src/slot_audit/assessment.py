@@ -23,8 +23,27 @@ from .evidence import EvidenceRef
 
 
 class GateStatus(StrEnum):
+    """What a gate did, which is three things and not two.
+
+    ``FAIL`` and ``NOT_EVALUATED`` are kept apart because they mean opposite
+    things to an operator, and because the difference reaches a permanent
+    record. :attr:`RunConclusion.blocked_by` lists failed mandatory gates by id
+    and is serialized into ``conclusion.json`` as ``blocked_by_failed_gates``:
+    a gate that failed *because it measured nothing* would be written into a
+    sealed artifact as the reason the run stopped, when the real reason lies
+    elsewhere. That is a misattribution in the record, not a display problem --
+    the field says ``failed``.
+
+    So a gate whose subject never happened says so in its own word. It still
+    blocks a run when it is mandatory (a gate that could be quietly downgraded
+    to "not evaluated" and stop blocking would be a mandatory gate wearing an
+    advisory one's clothes), but it is reported separately from the gates that
+    were evaluated and failed.
+    """
+
     PASS = "PASS"
     FAIL = "FAIL"
+    NOT_EVALUATED = "NOT_EVALUATED"
 
 
 class RunResult(StrEnum):
@@ -197,6 +216,44 @@ def at_least(rate: Fraction | None, threshold: Decimal) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class PerformedPasses:
+    """Which passes produced input, so a gate can be asked the right question.
+
+    **A gate is unevaluated when its input was never produced, never when its
+    input is empty.** Those are not the same test and confusing them inverts the
+    result on the case that matters most.
+
+    Zero conclusive findings after a complete epoch enumeration is a *result* --
+    it is the answer "no divergence", which is the whole point of running the
+    thing. Zero conclusive findings because no enumeration happened is not a
+    result at all. Both reach ``finding_evidence_completeness`` as an empty
+    sequence. A gate deciding by emptiness would mark the successful run
+    unevaluated and, since the gate is mandatory, block every clean enumeration
+    on its own success.
+
+    So the orchestration says which passes ran, and the gates read that rather
+    than counting their own inputs. Everything defaults to performed: a caller
+    that forgets to say gets the behaviour it had before this type existed.
+    """
+
+    #: The provider enumeration pass -- ``getBlocks`` across the epoch.
+    collection: bool = True
+    #: The per-block header pass and the chain validation built on it. False
+    #: when the anchor never verified, because a link has nothing to be
+    #: consistent with until there is an anchor to be consistent with.
+    hash_link_validation: bool = True
+    #: Finding construction from the classified candidates.
+    findings: bool = True
+
+
+#: Every pass performed, which is what an ordinary run does. A module-level
+#: singleton rather than a default constructed at each call site: the value is
+#: immutable and a caller that omits it gets exactly the behaviour that existed
+#: before this type did.
+ALL_PASSES_PERFORMED = PerformedPasses()
+
+
+@dataclass(frozen=True, slots=True)
 class Gate:
     """One mandatory or advisory validation gate and the evidence behind it."""
 
@@ -210,7 +267,18 @@ class Gate:
 
     @property
     def passed(self) -> bool:
+        """True only for a gate that was evaluated and passed.
+
+        A ``NOT_EVALUATED`` gate is not passed. Every caller that reads this to
+        mean "nothing is wrong here" would otherwise read a gate that measured
+        nothing as one that measured something and approved of it.
+        """
+
         return self.status is GateStatus.PASS
+
+    @property
+    def evaluated(self) -> bool:
+        return self.status is not GateStatus.NOT_EVALUATED
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -369,26 +437,65 @@ class InstrumentAssessment:
 
     @property
     def failed_gates(self) -> tuple[Gate, ...]:
-        return tuple(gate for gate in self.gates if not gate.passed)
+        """Gates that were evaluated and did not pass. Not the same as "not passed"."""
+
+        return tuple(gate for gate in self.gates if gate.evaluated and not gate.passed)
 
     @property
     def failed_mandatory_gates(self) -> tuple[Gate, ...]:
-        return tuple(gate for gate in self.gates if gate.mandatory and not gate.passed)
+        return tuple(
+            gate
+            for gate in self.gates
+            if gate.mandatory and gate.evaluated and not gate.passed
+        )
+
+    @property
+    def not_evaluated_mandatory_gates(self) -> tuple[Gate, ...]:
+        """Mandatory gates whose subject never happened.
+
+        These block the run exactly as a failure does -- otherwise "not
+        evaluated" would be a way to make a mandatory gate stop mattering --
+        but they are a separate list, because the reason the run stopped is not
+        that these gates found something wrong.
+        """
+
+        return tuple(gate for gate in self.gates if gate.mandatory and not gate.evaluated)
 
     @property
     def status(self) -> GateStatus:
-        return GateStatus.FAIL if self.failed_mandatory_gates else GateStatus.PASS
+        if self.failed_mandatory_gates:
+            return GateStatus.FAIL
+        if self.not_evaluated_mandatory_gates:
+            return GateStatus.NOT_EVALUATED
+        return GateStatus.PASS
 
     @property
     def passed(self) -> bool:
         return self.status is GateStatus.PASS
 
+    @property
+    def not_evaluated_gates(self) -> tuple[Gate, ...]:
+        return tuple(gate for gate in self.gates if not gate.evaluated)
+
     def to_payload(self) -> dict[str, object]:
+        # Three counts, and they sum to gate_count. With two, a reader of
+        # "passed_gates": 10 of 12 cannot tell two failures from two gates that
+        # measured nothing -- the second number would silently absorb the third
+        # state, in a payload that is sealed and cannot be re-asked later.
+        passed = sum(1 for gate in self.gates if gate.passed)
+        failed = len(self.failed_gates)
+        not_evaluated = len(self.not_evaluated_gates)
+        assert passed + failed + not_evaluated == len(self.gates)
         return {
             "status": self.status.value,
             "gate_count": len(self.gates),
-            "passed_gates": sum(1 for gate in self.gates if gate.passed),
+            "passed_gates": passed,
+            "failed_gates": failed,
+            "not_evaluated_gates": not_evaluated,
             "failed_mandatory_gates": [gate.gate_id for gate in self.failed_mandatory_gates],
+            "not_evaluated_mandatory_gates": [
+                gate.gate_id for gate in self.not_evaluated_mandatory_gates
+            ],
             "gates": [gate.to_payload() for gate in self.gates],
         }
 
@@ -410,13 +517,30 @@ class RunConclusion:
 
     @property
     def blocked_by(self) -> tuple[str, ...]:
+        """Mandatory gates that were evaluated and failed.
+
+        Only those. A gate that measured nothing is not a gate that found
+        something wrong, and this list is written into ``conclusion.json`` under
+        a key that says ``failed`` -- so putting one there would seal a wrong
+        answer to "why did this run stop".
+        """
+
         return tuple(gate.gate_id for gate in self.assessment.failed_mandatory_gates)
+
+    @property
+    def not_evaluated(self) -> tuple[str, ...]:
+        """Mandatory gates whose subject never happened. They block too."""
+
+        return tuple(
+            gate.gate_id for gate in self.assessment.not_evaluated_mandatory_gates
+        )
 
     def to_payload(self) -> dict[str, object]:
         return {
             "result": self.result.value,
             "instrument_validation_status": self.assessment.status.value,
             "blocked_by_failed_gates": list(self.blocked_by),
+            "blocked_by_not_evaluated_gates": list(self.not_evaluated),
             "finding_count": self.finding_count,
             "indeterminate_count": self.indeterminate_count,
             "reasons": list(self.reasons),
@@ -434,6 +558,7 @@ def build_gate_in(
     evidence: Sequence[EvidenceRef] = (),
     metrics: Mapping[str, str] | None = None,
     registry_name: str = "GATE_REGISTRY",
+    evaluated: bool = True,
 ) -> Gate:
     """Construct a gate against a declared registry, and only against one.
 
@@ -460,10 +585,19 @@ def build_gate_in(
             f"{'mandatory' if spec.mandatory else 'advisory'} and cannot be "
             "constructed as the opposite"
         )
+    if not evaluated and passed:
+        raise ValueError(
+            f"gate {gate_id!r} cannot be both not evaluated and passed; a gate "
+            "that measured nothing has nothing to have passed"
+        )
     return Gate(
         gate_id=gate_id,
         title=title,
-        status=GateStatus.PASS if passed else GateStatus.FAIL,
+        status=(
+            GateStatus.NOT_EVALUATED
+            if not evaluated
+            else GateStatus.PASS if passed else GateStatus.FAIL
+        ),
         detail=detail,
         mandatory=spec.mandatory,
         evidence=tuple(evidence),
@@ -480,6 +614,7 @@ def build_gate(
     mandatory: bool | None = None,
     evidence: Sequence[EvidenceRef] = (),
     metrics: Mapping[str, str] | None = None,
+    evaluated: bool = True,
 ) -> Gate:
     """Construct one of the audit's own gates. See :func:`build_gate_in`."""
 
@@ -492,10 +627,13 @@ def build_gate(
         mandatory=mandatory,
         evidence=evidence,
         metrics=metrics,
+        evaluated=evaluated,
     )
 
 
 __all__ = [
+    "ALL_PASSES_PERFORMED",
+    "PerformedPasses",
     "GATE_REGISTRY",
     "GATE_SPECS",
     "MANDATORY_GATES",

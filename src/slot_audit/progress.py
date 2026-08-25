@@ -137,7 +137,9 @@ EVENT_REGISTRY: tuple[EventSpec, ...] = (
     EventSpec(
         "run_completed",
         "The audit finished and assessed itself",
-        frozenset({"gates_passed", "gates_total", "findings"}),
+        frozenset(
+            {"gates_passed", "gates_not_evaluated", "gates_total", "findings"}
+        ),
         "the run's own verdict, said once, so the terminal shows the same thing "
         "the report does rather than requiring the operator to go and look",
     ),
