@@ -2072,17 +2072,37 @@ anyway; the case these guards uniquely defend is a second *genuinely named* node
 where step 8 is silent because both are reachable and the bundle establishes not
 one path but a choice of paths.
 
-- **Four cannot be reached at all.** Subset arity, entry kind, meta arity and
-  entries-emptiness cannot fire, because step 1 pins the root to a published CID
-  and every link is content-verified on the way down, so every node the walk
-  reaches is genuine published bytes and none of them is malformed. They are
-  defence against a break in content addressing itself. They are **not** deleted
-  under the `u02` and `w02` precedent
+- **Four cannot be reached *from this root*.** Subset arity, entry kind, meta
+  arity and entries-emptiness cannot fire while the walk is anchored at epoch
+  99's published root: every node reached below it is content-verified, so it is
+  the genuine published bytes of an artifact this repository has already
+  inspected. No cryptographic assumption is doing that work — the bytes are
+  simply known.
+
+  It would be wrong to call them defence against a break in content addressing,
+  and equally wrong to say a user-supplied bundle reaches them:
+  `walk_boundary_bundle`'s `expected_root_cid` is never passed by the shipped
+  command (`grep -c "expected_root_cid" src/slot_audit/cli.py` → `0`), so a bundle
+  at an operator-chosen *path* is still walked against the same pinned root. A
+  different file is not a different DAG.
+
+  What reaches them is a caller supplying a **different root**, and that is what a
+  future epoch is. Epoch 101's boundary would pin epoch 100's root — an artifact
+  nobody here has held — and these four are then the only runtime test of an
+  assumption [`L2`](#l2--the-epoch-100-constants-are-unverified) already names:
+  the pinned `source_commit` describes the *producer* Old Faithful states, so
+  "published bytes match the pinned schema" is a claim about that producer rather
+  than something this repository has checked. Measured, against an artifact walked
+  from its own root: a five-element subset raises `subset node … has 5 elements,
+  not the 4 of the pinned schema`, and a malformed `meta` raises `block node at
+  slot 7 has a malformed meta tuple` — clean refusals naming the node, where the
+  alternative is an `IndexError` out of a tuple unpack.
+
+  They are therefore **not** deleted under the `u02` and `w02` precedent
   ([`U23`](#u23--the-boundary-bundle-was-locked-with-a-digest-nobody-publishes)),
-  because that
-  precedent covers a *duplicated* guard and these are not duplicates: removing an
-  arity check converts a clean refusal into an `IndexError` if the invariant ever
-  breaks. Recorded here rather than decided silently.
+  which covers a *duplicated* guard. These are not duplicates and not paranoia:
+  they are the schema check for artifacts this build has not inspected,
+  unreachable only for the one artifact it has.
 
 The score is therefore **19 of 23 killed**, and the four are named above rather
 than folded into a ratio. *Counted, not recalled:*

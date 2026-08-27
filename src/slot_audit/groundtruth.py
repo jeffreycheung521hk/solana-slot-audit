@@ -755,6 +755,18 @@ def walk_boundary_bundle(
     were swapped for a genuine block from another slot would pass every CID check
     and fail here, because the subset still names the CID of the block that was
     replaced.
+
+    **The shape checks are for artifacts nobody here has held.** Walked from epoch
+    99's root, the arity and kind assertions below cannot fire: every node reached
+    is content-verified, so it is the published bytes this repository has already
+    inspected. They are not defence against a break in content addressing. They
+    matter when ``expected_root_cid`` names a *different* archive -- which is what
+    a later epoch is -- because a pinned ``source_commit`` records the producer
+    Old Faithful states rather than anything checked here, so "published bytes
+    match the pinned schema" is an assumption about that producer. These are the
+    only place at runtime where it is tested, and the difference they make is a
+    refusal naming the malformed node instead of an ``IndexError`` out of a tuple
+    unpack.
     """
 
     path = Path(car_path)
