@@ -885,7 +885,13 @@ def walk_boundary_bundle(
             f"{_node_kind(entry_node)}, not an entry node"
         )
 
-    # 8. Nothing in the file that the root does not reach.
+    # 8. Nothing in the file that the root does not reach -- a TOTAL claim over
+    #    every section, which is the one `_reachability_failure` deliberately does
+    #    not make about the 62.9 GB archive. There it is scoped to blocks, because
+    #    a section that produces no header cannot corrupt the anchor and the census
+    #    counts it anyway. Here the file is four nodes and the question is whether
+    #    it establishes a path *plus something else*, so the claim is total and the
+    #    set it rests on must be too.
     #
     # **This is the step the path itself cannot supply.** Every check above
     # follows a link and succeeds or fails on that link; none of them looks at
@@ -1553,6 +1559,21 @@ def _reachability_failure(
     archive contains but does not claim; a named block the derivation never read
     is a hole in the pass. Reporting either as a pass would mean the anchor is
     whatever bytes happened to be in the file.
+
+    **This check is scoped to BLOCKS, and deliberately so.** It is not the total
+    claim `walk_boundary_bundle`'s step 8 makes -- "no section of this artifact is
+    unreached" -- and the two must not be read as the same guarantee under the
+    same word. A section that does not decode, or decodes to something unkinded,
+    never produces a header, so it cannot reach the anchor and nothing is lost by
+    its absence from this comparison. Nor is it invisible: `census.non_dag_cbor`
+    and `census.unkinded` count it, and the census is held against the file.
+
+    The scopes differ because the artifacts do. A total claim over roughly
+    179,000,000 sections would need the reachability set `CarStructure` explicitly
+    trades away -- about 30 MB held for one pass rather than reading 62.9 GB
+    twice. A bundle is four nodes, where the total claim is free and is the whole
+    point, because there the question is whether the file establishes a path
+    *plus something else*.
     """
 
     subsets = structure.epoch_subsets.get(expected_root)
