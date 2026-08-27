@@ -2570,6 +2570,32 @@ findings over 432,000 positions and zero findings over 431,600 with 400 unanswer
 are the same sentence and different audits, and the sealed artifact has to make
 them different bytes.
 
+**Agreement may be combined across providers; coverage may not.** The naive
+statement of the rule — every coverage metric is provider-prefixed — goes red, and
+why it goes red is the distinction the entry turns on. Five keys are unprefixed
+and correctly so: `combined_inference_agreement`, `combined_inference_numerator`,
+`combined_inference_denominator`, `denominator_policy` and
+`minimum_provider_agreement`. Combining *agreement* is what a two-provider audit
+is for — "do these two independently say the same thing" has no per-provider
+answer. Combining *coverage* answers a different question, "how much of the epoch
+was examined", and a union there attributes one provider's answers to another.
+
+**A cross-provider denominator already exists**, which is where the enumeration
+will be tempted to launder rather than at any new key.
+`combined_inference_denominator` comes from `combined_agreement` and is governed by
+a declared `denominator_policy`. When enumeration coverage lands, "over how many
+positions did we combine" is the question that key already answers, so a coverage
+figure fed into it without per-provider decomposition would appear wearing an
+existing key's name and an existing policy's authority. That is the least visible
+place this defect could surface, and therefore the first place to design against
+rather than the last.
+
+Today the combined inference is safe by construction: a position counts as
+`ABSENT` only when **every** provider covered it (`all_covered`), so no provider's
+silence is filled by another's answer. That property is currently a consequence of
+how the loop is written and not something asserted; asserting it is this branch's
+work.
+
 **First carrier, on `enumeration-claim`, unreviewed.** `ProviderCollection` refuses
 at construction to hold a `RangeResponse` another endpoint answered, so a patched
 hole cannot be filed under the audited provider even by accident. Every
@@ -2577,7 +2603,11 @@ hole cannot be filed under the audited provider even by accident. Every
 closes is the gap between intending not to mix and being unable to. Pinned by
 `tests/test_provider_identity.py`, including the case that keeps it honest in the
 other direction: a provider's *own* failed batch is not a foreign answer, because
-a rule that discarded those would push a run toward hiding its own gaps.
+a rule that discarded those would push a run toward hiding its own gaps. The union
+clause is pinned there too, correctly scoped: no metric key naming coverage exists
+without a provider prefix, `provider_coverage` holds exactly one entry per
+resolved provider, and the five unprefixed combined keys are enumerated by name so
+that a sixth is a decision rather than a drift.
 
 **Open until the enumeration itself exists.** The refusal covers assembly; the
 denominator rule and the separate corroboration record are the rest of this
@@ -3064,6 +3094,21 @@ when its input is empty.
 an enumeration that never ran. An enumeration claim resting on an empty set
 nobody can characterise is this pattern at the scale of the whole instrument.
 
+**Fifth site, and it is in the tooling rather than the instrument.** `commit.py`
+substitutes a counted test total for a token in a commit message. `REVIEW-LOG`'s
+`E31` then *named* that token in a sentence describing the mechanism, and the
+substitution rewrote the documentation into a number — a field to fill and a field
+being discussed are the same bytes. The fix fails closed: more than one occurrence
+is refused, because several means one is prose and guessing which would be worse
+than stopping.
+
+The generalisation is a property of the mechanism, not of this token: **in-band
+substitution cannot be discussed in the channel it substitutes in.** Every token
+added later inherits it, which is why it is recorded here rather than only in the
+`E` row — the next one gets the occurrence check at design time.
+
+---
+
 ### P12 — A guard that fails into another guard is untested by a test that only asks whether it failed
 
 Weaken a guard and the run usually still refuses. Something downstream catches
@@ -3275,7 +3320,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | 2c corrected again | `anchor-before-collection` | — | — | 08-25 | the digest interval's clamp is load-bearing where the guard is observer-scoped, and was untested; the comment claiming both intervals are consulted only when observed is corrected | 592 |
 | the lock on a CAR | `the-lock-on-a-car-is-its-root-cid` | — | — | 08-25 | `U23`; the boundary bundle's required field becomes the officially published root CID, the archive digest becomes optional with its provenance as a field, and the bundle file's own digest is named as a third thing; `L13` reworded to "recorded, not walked", which has a discharge condition; the boundary hash is asserted to have been known before it was derived; `E23` records a harness display limit that had reached the retained record; awaiting review | 602 |
 | the boundary path is walked | `continuity-and-boundary` | — | — | 08-26 | `U24`; `boundary_bundle_path` becomes `packaged` and the bundle ships inside the package, resolved through the loader rather than a path; the run walks it from epoch 99's published root through membership at every level and derives the hash from `entries[-1]`; a missing bundle reaches the gate as `FAIL` rather than `NOT_EVALUATED`; the derived record names which artifact supplied slot 43,200,000's `previousBlockhash`; `L11` and `L13` discharged, the latter by two walks; awaiting review | 630 |
-| provider identity | `enumeration-claim` | — | — | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L14` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 634 |
+| provider identity | `enumeration-claim` | — | — | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L14` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 638 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
