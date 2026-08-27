@@ -559,3 +559,89 @@ class NothingTheRootDoesNotReachTests(TheWalkTestCase):
         walk = walk_boundary_bundle(self.rebuild("clean", self.blocks))
 
         self.assertEqual(walk.slot, EPOCH_99_LAST_SLOT)
+
+
+class ExactlyOneOfEachOnThePathTests(TheWalkTestCase):
+    """Steps 3 and 4 must find *one*, and the stray check cannot cover for them.
+
+    Every other control here carries one foreign node, and step 8 refuses it for
+    being unreached. That is why relaxing `!= 1` to `< 1` survived a full sweep:
+    with one stray the outcome never changes, because the stray was never
+    reachable in the first place.
+
+    The case these two guards uniquely defend is a *second genuinely named* node.
+    The epoch names 18 subsets and the covering subset names 9,345 blocks, so a
+    bundle can carry two of either and step 8 stays silent -- both are reachable,
+    and nothing is unaccounted for. What such a bundle establishes is not one path
+    but a choice of paths, and a walker taking `[0]` from a list of two is
+    picking, not following.
+
+    **The siblings are published bytes, and their sibling-hood is asserted rather
+    than assumed.** `tests/data/epoch-99-named-siblings.car` holds subset
+    `[42,768,000 .. 42,792,510]` and the block at slot 43,198,168, fetched from
+    the publisher's CDN by one range request over the archive's last 268 MB. Each
+    is checked here against the link array of the *shipped bundle's own* node --
+    not against a constant in this repository, and not against the file they came
+    from. A node is a sibling because the artifact under test names it.
+    """
+
+    SIBLINGS = Path(__file__).parent / "data" / "epoch-99-named-siblings.car"
+
+    def siblings(self) -> dict[int, CarBlock]:
+        with self.SIBLINGS.open("rb") as stream:
+            read_car_header(stream)
+            found = {}
+            for block in iter_car_blocks(stream, verify=True):
+                node = block.decode()
+                found[node[0]] = block
+        return found
+
+    def node_of_kind(self, kind: int) -> CarBlock:
+        return next(
+            block
+            for block in self.blocks
+            if isinstance(block.decode(), list)
+            and block.decode()
+            and block.decode()[0] == kind
+        )
+
+    def test_the_siblings_are_named_by_the_bundle_that_ships(self) -> None:
+        """Assert the corpus. Both controls below are vacuous if this is false."""
+
+        found = self.siblings()
+        epoch = self.node_of_kind(EPOCH_NODE_KIND).decode()
+        subset = self.node_of_kind(SUBSET_NODE_KIND).decode()
+
+        self.assertIn(found[SUBSET_NODE_KIND].cid, epoch[2])
+        self.assertIn(found[BLOCK_NODE_KIND].cid, subset[3])
+        # And they are not the nodes already on the path.
+        self.assertNotEqual(found[SUBSET_NODE_KIND].cid, self.node_of_kind(SUBSET_NODE_KIND).cid)
+        self.assertNotEqual(found[BLOCK_NODE_KIND].cid, self.node_of_kind(BLOCK_NODE_KIND).cid)
+
+    def test_a_second_named_subset_is_refused_as_a_count(self) -> None:
+        path = self.rebuild("two_subsets", [*self.blocks, self.siblings()[SUBSET_NODE_KIND]])
+
+        with self.assertRaises(GroundTruthError) as caught:
+            walk_boundary_bundle(path)
+
+        message = str(caught.exception)
+        # Discriminating: refused for being two, not for being unreached, and not
+        # downstream at the block level once the wrong subset was picked.
+        self.assertIn("contains 2 of them", message)
+        self.assertIn("names 18 subsets", message)
+        self.assertNotIn("reaches nothing of", message)
+
+    def test_a_second_named_block_is_refused_as_a_count(self) -> None:
+        path = self.rebuild("two_blocks", [*self.blocks, self.siblings()[BLOCK_NODE_KIND]])
+
+        with self.assertRaises(GroundTruthError) as caught:
+            walk_boundary_bundle(path)
+
+        message = str(caught.exception)
+        self.assertIn("contains 2 of them", message)
+        self.assertIn("names 9345 blocks", message)
+        # Not the slot refusal: a walker that took [0] and fell through to step 5
+        # would raise there instead, and that is the mutation this control exists
+        # to catch rather than to be satisfied by.
+        self.assertNotIn("this walk was asked for", message)
+        self.assertNotIn("reaches nothing of", message)
