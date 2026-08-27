@@ -317,9 +317,46 @@ class TheDeclaredRootMustBeThePinnedOneTests(TheWalkTestCase):
         self.assertIn("not the pinned", message)
         self.assertIn(EPOCH_99_ROOT_CID, message)
 
+    def test_a_bundle_declaring_a_second_root_is_refused_even_when_one_is_pinned(
+        self,
+    ) -> None:
+        """The count and the identity are two conditions, and this separates them.
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
+        A distinctness detector found the two mutations on this guard -- removing
+        it entirely, and keeping only the count -- killed by exactly the same two
+        tests, so nineteen mutants were proving eighteen things. That is `E24`'s
+        rule arriving as a *missing test* rather than as a retracted claim: a
+        nameable separating state that does not exist is a gap identified for
+        free, and writing it makes the score true by work.
+
+        The second root here is genuine -- this archive's own subset node -- so
+        the bundle is refused for declaring *two* roots and not for declaring a
+        foreign one, which is the condition the sibling tests already cover.
+        """
+
+        second = self.node_of_kind(SUBSET_NODE_KIND).cid
+        path = self.rebuild(
+            "two_roots", self.blocks, roots=[*self.header.roots, second]
+        )
+
+        with self.assertRaises(GroundTruthError) as caught:
+            walk_boundary_bundle(path)
+
+        message = str(caught.exception)
+        self.assertIn("declares root(s)", message)
+        self.assertIn(second.encode(), message)
+
+    def node_of_kind(self, kind: int) -> CarBlock:
+        return next(
+            block
+            for block in self.blocks
+            if isinstance(block.decode(), list)
+            and block.decode()
+            and block.decode()[0] == kind
+        )
+
+
+
 
 
 class TheBlockMustBeTheSlotAskedForTests(TheWalkTestCase):
@@ -645,3 +682,5 @@ class ExactlyOneOfEachOnThePathTests(TheWalkTestCase):
         # to catch rather than to be satisfied by.
         self.assertNotIn("this walk was asked for", message)
         self.assertNotIn("reaches nothing of", message)
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

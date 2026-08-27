@@ -2104,8 +2104,34 @@ one path but a choice of paths.
   they are the schema check for artifacts this build has not inspected,
   unreachable only for the one artifact it has.
 
-The score is therefore **19 of 23 killed**, and the four are named above rather
-than folded into a ratio. *Counted, not recalled:*
+The score is therefore **19 of 23 killed, proving 18 conditions**, and the four
+survivors are named above rather than folded into a ratio. The distinctness figure
+is not decoration: `E24` bans reporting a kill count as though it were a count of
+things established, and this branch is the composition most likely to violate it —
+eight sequential guards, in the walk where [`P12`](#p12--a-guard-that-fails-into-another-guard-is-untested-by-a-test-that-only-asks-whether-it-failed)
+was discovered, where a weakened guard falling into a later one is by construction
+two mutations reaching one observable. Run against the branch, the detector found
+two pairs sharing a killing set exactly, and they are different in kind:
+
+- `w01`/`w02` — removing the root check entirely, and keeping only its count half
+  — was a **missing test**. A separating state exists: a bundle declaring the
+  pinned root *and* this archive's own subset node is refused by the count half
+  and walks without it. Written, and the pair is now distinct (`w01` by three
+  tests, `w02` by two). `E24`'s rule arriving as a gap identified for free.
+- `w14`/`w15` — `if False:` and `present - present` — is a **plan defect** and no
+  test can fix it. Both make the stray check never fire, so the mutations are
+  semantically identical and no separating state exists. That is one condition at
+  two spellings, which the harness README already says to ask about at planning
+  time, and which was not asked. Nineteen mutants therefore prove eighteen things,
+  and the honest number is the second one.
+
+**The prediction made before the run was wrong, which is worth recording.**
+`w09`/`w10` were named as the pair most likely to share, because relaxing step 4's
+count sends the walk into step 5's refusal. They are disjoint — and disjoint
+*because* `P12`'s countermeasure was already applied: `w09`'s control asserts the
+count message and `assertNotIn`s the slot refusal, so the mask that would have
+merged them is excluded by name. The pattern written two commits earlier is why
+the expected overlap is absent. *Counted, not recalled:*
 `python -c "import json;print(sum(len(json.load(open(f))) for f in ('plan-branch3.json','plan-branch3b.json')))"`
 → `22`, plus the step-8 regression run by hand → `23`. An earlier revision of this
 entry said "25 of 31"; see [`E26`](#author). `tests/test_boundary_walk.py` holds 19 tests
@@ -2800,6 +2826,28 @@ reasoning; the sourcing rule in section 0 governs both. The
 rule binds the reviewer before the author: the estimate that cost the most here
 came from the side that audits, and was believed for that reason.
 
+**A consistency relation among figures that share an origin is not a check, and
+is worse than no check.** `E26`'s "25 of 31 killed, six survivors named" balanced
+— 25 + 6 = 31 — so it read as arithmetic somebody had done. All three numbers came
+from one uncounted impression of the same sweep, so the relation could not detect
+an error common to all of them, and it converted a miscount into a
+*verified-looking* miscount. That is the harm: it did not merely fail to catch the
+error, it suppressed the suspicion that would have.
+
+The good case has the same arithmetic form and the opposite evidential value.
+`tests/test_published_archive.py` asserts
+`sum(census.by_kind.values()) + census.unkinded + census.non_dag_cbor ==
+census.nodes`, and that is real evidence because `census.nodes` is incremented
+once per block at the top of the extraction loop while `by_kind` is incremented
+from `saw(kind)` after decoding — two counters, separately sourced, over one
+stream. Only the sourcing distinguishes them; the equation cannot.
+
+**So a balancing relation is evidence exactly to the degree its terms were
+measured apart.** Before trusting one, ask where each figure came from — and if
+the answer is one act of counting, the relation is decoration. Recorded here
+rather than as its own pattern, on one specimen and one contrast; if a second
+appears it earns a `P13`.
+
 ### P9 — A diagnostic that swallows its own failures cannot tell absent from unreadable
 
 The conclusion "there are no `Block` nodes in the first 20,000,000 sections of the
@@ -3075,6 +3123,7 @@ autobiography, not a review record.
 | E25 | An ad-hoc mutation was applied with a one-line `str.replace` whose search string did not match the file, so nothing was substituted. The suite ran green against an **unmutated** copy and the result was very nearly recorded as "the new control does not kill the regression" — the same reading error as [`E21`](#author) reached by a different route: `E21` imported the wrong tree, this mutated no tree at all | Reproduced: `grep -c "set(nodes) - reachable"` over the copy → `0`. After correcting the search string the same two controls fail, as they should | **The instrument was not missing, it was bypassed.** `mutate.py` has refused to proceed on a bad anchor since `m01` — `ANCHOR MATCHED {n} TIMES -- not applied` — and that refusal caught `m01` in branch 1 and `w01` in 2d. So the correction is procedural, not a new assertion: a mutation that does not go through the harness does not get the harness's guarantees, and the moment of greatest temptation to hand-roll one is exactly when checking a single quick thing. The import probe answers "am I testing the copy" and the anchor check answers "is the copy different"; the ad-hoc script had the first and skipped the second. Caught only by disbelieving a clean result — the third time that habit rather than the tooling was the detector, after [`E21`](#author) and [`E23`](#author) |
 | E26 | `U24` stated a mutation score of "25 of 31 killed" in `34b5693`. Neither number was counted. The plans hold 22 mutations and one more was run by hand, so the total is 23 and the score is 19 — the ratio was roughly right and both figures were invented, which is worse than a wrong number honestly derived. Written on the same page that defines [`P8`](#p8--an-estimate-written-in-the-register-of-fact-becomes-a-fact), about a quantity sitting in two JSON files a `len()` away | Counted: `python -c "import json;print(sum(len(json.load(open(f))) for f in ('plan-branch3.json','plan-branch3b.json')))"` → `22`, plus the step-8 regression → `23`; survivors `w07`, `w13`, `w17`, `w18` → `19` killed. Corrected in a later commit rather than by amending `34b5693`, because history is forward-only | The test-count column has been counted rather than proof-read since `E1`, and the rule never reached the mutation score in prose. A number in this log is produced by a command or it is marked as an estimate — the sweep summary now carries the command that produces it, the same treatment the chronology column already had |
 | E28 | `P12` in `f50b260` stated that collecting its specimens "found two assertions that could not fail at all". It did not. The first surfaced because `grep -n assertNotIn` printed line 147 beside the lines being quoted and it was read because it looked odd — proximity, not method. The paragraph is an argument that claims must not outrun their evidence, and its own claim outran its evidence, which is [`E20`](#author)'s shape one subject up | Self-corrected in the following commit, forward-only. The general claim — producing a pattern entry forces a targeted re-read, because specimens cannot be collected without one — is retained and **marked as reasoning rather than measurement**, with a discharge condition: at the next pattern entry, record whether collecting its specimens surfaced anything not already known | The author wrote the sentence and the reviewer supplied the framing it generalised from, in a message arguing for checking instances; the error is at least as much the reviewer's and is recorded on both sides. [`E24`](#author)'s rule reaches prose, not only commit messages: a claim asserted with a citation that does not support it is the same defect wherever it is written, and the remedy is the same — say which register it is in, and give it a condition that can discharge it |
+| E29 | A test written to separate two mutations was inserted after `tests/test_boundary_walk.py`'s `if __name__ == "__main__":` guard, at method indentation, so it became a nested `def` inside that block and was **never collected**. `ruff` passed, the suite passed, and the two mutations came back with identical killing sets again. It was caught only because that result was too consistent with the previous run — a test that is never collected passes for the same reason a vacuous assertion does: nothing about a green suite distinguishes it | `pytest --collect-only` listed the class's other two tests and not the new one. Reproduced by reintroducing a `def test_` inside the guard whose body raises unconditionally: the suite stayed green, which proves it never ran | `inert.py` cannot see this — it reads assertions, and the defect is in where the method sits rather than in what it says. `uncollected.py` joins the harness: every `def test_` under `tests/` must appear in the collection, and it refuses if collection comes back empty rather than reporting that nothing is missing. Calibrated in both directions before use. **The suite's own greenness is not evidence a new test ran** — the only proof is that it fails against the mutation it was written for, which is the check that caught this one |
 | E14 | A commit on this branch contained `.env.parked` — a rename of the operator's real `.env`, holding a live API key. `.gitignore` matched the exact name `.env` and nothing else; the file was staged by a `git add -A`, and the commit was made without the diff being read file by file. Never pushed | Removed by amend, then `reflog expire --expire-unreachable=now` and `gc --prune=now`. Verified three ways: the old commit no longer resolves, the blob no longer resolves, and a scan of every object in the repository for the key returns nothing. No reachable commit has ever held a real credential: `git grep -IlE "api-key=[0-9a-f]{8}-[0-9a-f]{4}" $(git rev-list --all)` returns zero files. That command covers *reachable* history only, which is the weaker half of the claim; the complete form is a scan of the whole object database, `git cat-file --batch-all-objects --batch-check` piped through a check of each blob, and the review re-ran it independently — zero hits for the key, the host, the query parameter or the path segment, and no tree object carrying `.env.parked` as an entry | Two rules. `git add -A` is not a safe default in a repository that holds credentials — stage explicitly. And the safety of an ignore rule was *assumed* from the existence of a `.gitignore` entry rather than checked against the filename being staged; `git check-ignore -v <path>` answers that in one command and was not run. The remedy shipped as part of [`U5`](#u5--the-suite-read-a-file-ci-cannot-see-and-started-a-real-collection). This instrument spends considerable effort proving no credential reaches an evidence tree; its operator applied a lower standard to the repository itself |
 | E19 | The measurement record and the commit body of `4044de7` state that three derived blockhashes were confirmed against two archival RPC providers, "3 slots x 2 providers, all exact", and describe the oracle as obtained before the reader existed. For slot 43,200,000 the answer was already in this repository: the `U6` preflight pinned that slot on 2026-08-22 and `live-runs/preflight-2026-08-22/evidence/shards/preflight-provider-a/raw/000009-provider-a-getBlock.json` carries the blockhash, `parentSlot`, `blockTime` and null `blockHeight` later reported as matching. Six comparisons were counted where four were blind. Verify: `grep -rl HVHEgGRbukDHtRysZFfbfy4ssdWKW1gDY6gsngCycrvf live-runs \| wc -l` → `4`, being both providers of the 08-22 preflight and both of the 08-23 one; the earliest is `live-runs/preflight-2026-08-22/.../000009-provider-a-getBlock.json`. The same search for the other two hashes → nothing. Pinned by `tests/test_published_archive.py::BlindnessOfTheOracleTests`, which scans only runs dated before 2026-08-24 | The commit body is not amended; this row and [`L3`](#l3--the-derivation-rule-is-validated-on-two-blocks-the-flag-that-would-say-so-is-not) are the correction | A sample that contains a value the project already held is stated as such. Counting it is [`P7`](#p7--a-test-named-after-a-claim-becomes-evidence-for-the-claim) with the claim moved into the denominator |
 | E20 | `E19`, a row about a miscount, cited a command result it had not re-run: "→ two 08-22 shards". The command returns four files — both providers of the 08-22 preflight and both of the 08-23 one. Found by the independent reviewer on the documentation branch, not by the author who wrote both the row and, one commit earlier, a commit body asserting that every command quoted in Appendix B had been run and checked | The row above is corrected in place; this one records that it was wrong and who found it. A citation is re-run at the moment it is written into a row, including a row whose subject is a miscount |
@@ -3150,7 +3199,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | 2c corrected | `anchor-before-collection` | — | — | 08-25 | reviewer findings on the branch itself: the parse heartbeat interval gained the guard its digest counterpart already had, `load_exchanges`'s new condition gained a test in the module that owns it rather than incidental coverage, and every anchor-failure exit is asserted to cost the same rather than the one that was easiest to construct | 591 |
 | 2c corrected again | `anchor-before-collection` | — | — | 08-25 | the digest interval's clamp is load-bearing where the guard is observer-scoped, and was untested; the comment claiming both intervals are consulted only when observed is corrected | 592 |
 | the lock on a CAR | `the-lock-on-a-car-is-its-root-cid` | — | — | 08-25 | `U23`; the boundary bundle's required field becomes the officially published root CID, the archive digest becomes optional with its provenance as a field, and the bundle file's own digest is named as a third thing; `L13` reworded to "recorded, not walked", which has a discharge condition; the boundary hash is asserted to have been known before it was derived; `E23` records a harness display limit that had reached the retained record; awaiting review | 602 |
-| the boundary path is walked | `continuity-and-boundary` | — | — | 08-26 | `U24`; `boundary_bundle_path` becomes `packaged` and the bundle ships inside the package, resolved through the loader rather than a path; the run walks it from epoch 99's published root through membership at every level and derives the hash from `entries[-1]`; a missing bundle reaches the gate as `FAIL` rather than `NOT_EVALUATED`; the derived record names which artifact supplied slot 43,200,000's `previousBlockhash`; `L11` and `L13` discharged, the latter by two walks; awaiting review | 629 |
+| the boundary path is walked | `continuity-and-boundary` | — | — | 08-26 | `U24`; `boundary_bundle_path` becomes `packaged` and the bundle ships inside the package, resolved through the loader rather than a path; the run walks it from epoch 99's published root through membership at every level and derives the hash from `entries[-1]`; a missing bundle reaches the gate as `FAIL` rather than `NOT_EVALUATED`; the derived record names which artifact supplied slot 43,200,000's `previousBlockhash`; `L11` and `L13` discharged, the latter by two walks; awaiting review | 630 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
