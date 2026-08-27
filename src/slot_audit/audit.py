@@ -156,7 +156,30 @@ class RangeResponse:
 
 @dataclass(frozen=True, slots=True)
 class ProviderCollection:
-    """Everything one provider said about the epoch, plus where it is stored."""
+    """Everything ONE provider said about the epoch, plus where it is stored.
+
+    **One provider, and the type refuses to hold two.** This audit's entire claim
+    is about what *named* providers reported, so a collection assembled from more
+    than one endpoint is not a weaker version of that claim -- it is a false
+    statement about whichever provider it is filed under.
+
+    The pressure toward assembling one is real and it does not feel like cheating.
+    Covering 432,000 positions takes about 72,000 ``getBlocks`` calls at the
+    narrower endpoint's ceiling of 6, and any rate-limited or failed batch leaves a
+    hole. Filling that hole from a public endpoint makes coverage read complete,
+    and the alternative is reporting incomplete coverage after two hours of
+    spending. Diligence and laundering look identical from inside the run.
+
+    A public endpoint may corroborate a sample as a *third party*; that is a
+    separate record which is never a `ProviderCollection` and can never raise a
+    coverage figure. What it may not do is answer for an audited provider.
+
+    Structurally this is `P11`: a position filled from elsewhere and a position
+    that was never missing are the same bytes in a coverage record, unless the
+    record carries per-provider provenance. Every ``RangeResponse`` already names
+    the provider that answered it, so the check below costs nothing and closes the
+    gap between "we intend not to mix" and "this cannot be mixed".
+    """
 
     provider: str
     endpoint_fingerprint: str
@@ -165,6 +188,19 @@ class ProviderCollection:
     version_evidence: EvidenceRef | None
     version_text: str | None
     errors: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        foreign = sorted({
+            item.provider for item in self.ranges if item.provider != self.provider
+        })
+        if foreign:
+            raise AuditError(
+                f"a collection filed under {self.provider!r} holds "
+                f"{len(foreign)} range(s) answered by "
+                f"{', '.join(repr(name) for name in foreign)}. Coverage is a claim "
+                "about one named provider; a union reported as that provider's "
+                "coverage is a false statement about it, not a rounded one"
+            )
 
     def covers(self, slot: int) -> bool:
         return any(item.succeeded and item.covers(slot) for item in self.ranges)
