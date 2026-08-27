@@ -144,7 +144,7 @@ class ItFollowsTheLinkTests(TheWalkTestCase):
 
         self.assertTrue(foreign.cid.matches(foreign.data))
         self.assertEqual(node[1], 43_200_000)
-        self.assertNotIn(foreign.cid, set(self.blocks and []))
+        self.assertNotIn(foreign.cid, {block.cid for block in self.blocks})
 
 
 class ItRejectsUnreachableContentTests(TheWalkTestCase):

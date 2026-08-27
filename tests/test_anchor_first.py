@@ -88,7 +88,6 @@ class AFailedAnchorCostsNothingTests(unittest.IsolatedAsyncioTestCase):
         """
 
         import dataclasses
-        import hashlib
 
         from slot_audit.negative_controls import build_simulated_epoch
 
@@ -126,7 +125,6 @@ class AFailedAnchorCostsNothingTests(unittest.IsolatedAsyncioTestCase):
                 )
             ),
         }
-        self.assertEqual(hashlib.sha256(b"").hexdigest()[:0], "")  # keep import used
 
         for step, options in cases.items():
             with self.subTest(failing_step=step):

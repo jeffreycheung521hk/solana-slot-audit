@@ -2943,6 +2943,69 @@ when its input is empty.
 an enumeration that never ran. An enumeration claim resting on an empty set
 nobody can characterise is this pattern at the scale of the whole instrument.
 
+### P12 — A guard that fails into another guard is untested by a test that only asks whether it failed
+
+Weaken a guard and the run usually still refuses. Something downstream catches
+the same input, or an unrelated early exit reaches the same terminal state, and
+the test — which asked only whether the thing was refused — stays green. The
+guard is now doing nothing and nothing says so.
+
+**The test must name the guard**: by its step, its message, or its recorded
+failure. And where a weakened guard would be *masked* by a later one, the mask's
+absence must be asserted too, because a positive assertion on the right message
+is not enough when the wrong message also contains it.
+
+Four sites. The first three are one shape; the fourth is why this entry is not
+about that shape.
+
+1. **The stray subset, step 3.** Relaxing membership to presence makes the walk
+   refuse a *second* subset as a count rather than as an unreached node. Both
+   refuse. `test_an_unnamed_subset_is_refused_as_unreachable_not_as_a_second_subset`
+   asserts `reaches nothing of` **and** `assertNotIn("contains 2 of them")`.
+2. **The exactly-one counts, steps 3 and 4.** Relaxing `!= 1` to `< 1` does not
+   sail through: `present_blocks[0]` becomes the *earlier* block, so the walk
+   falls to step 5 and raises a slot mismatch — a real refusal for the wrong
+   reason, and one a loose test accepts.
+   `test_a_second_named_block_is_refused_as_a_count` asserts the count message and
+   `assertNotIn` on both maskers.
+3. **The slot check, step 5.** Nothing else in the walk compares slots, so this
+   one discriminates by naming both sides — the slot reached and the slot asked
+   for — rather than by excluding a mask.
+
+4. **Four ways of failing the anchor, `78c1d9f`.** `car_present`, `car_sha256`,
+   `car_root_cid` and `produced_block_count` are *independent early exits* with no
+   fall-through between them, and all four converge on `verified=False`,
+   `NO_CONCLUSION` and zero requests. A test asserting any of those three is
+   satisfied by all four inputs. The discriminating line is
+   `assertIn(step, {item.step for item in run.ground_truth.failures})`, and the
+   commit that added it is titled "try every way of failing" — the defect was
+   being fixed a branch before it had a name.
+
+**The fourth is what makes this general.** Three instances inside one sequential
+walk are defensibly just that walk: eight guards in a row will do this to you. An
+independent-exit convergence in another branch shows the shape is not an artifact
+of walking. So the thing to look for is not a staircase — it is **any place where
+more than one guard can produce one visible outcome**, and there a test asserting
+the outcome does not identify the guard.
+
+**Where this lands next is enumeration**, which is why it is written now rather
+than after branch 4. A gap, an overlap, an out-of-range position, a failed batch
+and a provider hole all converge on "the enumeration did not cover the epoch" —
+five guards, one observable, no fall-through. `P11`'s largest outstanding
+application, `NO_FINDINGS` being indistinguishable from an enumeration that never
+ran, is in the same code. Named on the way in, or rediscovered three times and
+written up the third time as a residual, which
+[`P11`](#p11--nothing-measured-and-nothing-found-are-the-same-bytes) records as
+the cost of an unwritten pattern.
+
+**On when a pattern is ready.** `P10` was written at three specimens and `P11` at
+four, so three was already sufficient by this log's own precedent; holding out for
+a fourth was stricter than the standard rather than safer. What justified waiting
+here was not the count but the *kind* — three instances of one structure is a
+description, and the fourth made it a rule.
+
+---
+
 ---
 
 ## 6. Error log
