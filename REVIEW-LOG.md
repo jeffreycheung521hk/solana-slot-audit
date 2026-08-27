@@ -3004,6 +3004,29 @@ a fourth was stricter than the standard rather than safer. What justified waitin
 here was not the count but the *kind* — three instances of one structure is a
 description, and the fourth made it a rule.
 
+**Writing the entry was itself an audit pass, and that is the stronger argument
+for writing patterns early.** Collecting these specimens meant re-reading old
+assertions with one question in hand — *what does this discriminate* — which
+nothing else prompts, and it found two assertions that could not fail at all:
+`assertNotIn(foreign.cid, set(self.blocks and []))`, whose container is empty
+whenever `self.blocks` is truthy, and `assertEqual(sha256(b"").hexdigest()[:0],
+"")`, which asserts `"" == ""` and existed to keep an import used that nothing
+else used. Both are in `3b7ae70`.
+
+**No mutation sweep could have found either.** A sweep changes production code; an
+inert assertion is in the test, and the live assertions beside it hold the test
+green. The class is invisible to the instrument this project has leaned on hardest.
+An AST pass for the shapes now lives beside the harness as `inert.py` — both
+arguments constant, a provably empty `assertIn` container, two identical
+arguments, a `[:0]` slice — calibrated against those two cases recovered from
+`3b7ae70^` before its clean sweep of the other 29 files was believed, because a
+clean result from an uncalibrated instrument is [`E21`](#author)'s shape one level
+up. It sees shape and not runtime, so it cannot find an assertion made inert by a
+computed value.
+
+So deferring a pattern entry defers the re-read as well as the name. That is a
+cost the count-based habit does not price.
+
 ---
 
 ---
@@ -3052,6 +3075,7 @@ The second pair is worth stating precisely rather than dramatically. Both mutant
 | E15 | An attack harness wrapped `pytest` in `timeout`, which does not exist on macOS: the shell reports `command not found` and exits 127. Stacked with two other maskings — `$?` after a pipeline measures the last command, and a failure-mode filter matching none of the one line that carried the evidence — the runs printed nothing and read as a clean result when they had never happened | The corrected harness carries its own timeout, captures the exit code before the pipe, and writes full output to a file that is then read whole. It was re-validated against a known-green baseline before being trusted. Same class as the author's [`E10`](#author); recorded on both sides because a ledger of one side's tooling failures is not a ledger | Attack tooling is subject to the same suspicion as the code it attacks. Silence from a harness is not a result |
 | E17 | A cost estimate was written in the register of fact from architecture alone: that deriving blockhashes would need a CID-to-hash table of tens of gigabytes and random access into a 62.9 GB archive, and that this was "not a few lines of index access, it is a redesign". Measurement showed one forward pass with a buffer of one slot's entries — 265, 254 and 238 at the three blocks read, tens of kilobytes — and upstream's own `multiepoch-getBlock-car.go` reads one contiguous byte range from the parent `Block` node to the child's. The estimate closed off the correct design for a full round | A cost figure is a measurement or it is marked as a guess. There is no third register; see [`P8`](#p8--an-estimate-written-in-the-register-of-fact-becomes-a-fact) |
 | E18 | Snapshot storage was asserted at about $0.2 per week. No price list was consulted and no artifact records the figure; at $0.06 per GiB-month and roughly 59 GiB the number is about four times that | A quantity about a third party's service is cited to that party or it is not written |
+| E27 | The AST instrument written to find assertions that cannot fail flagged two that can: `assertIn("not signed", evidence_module.__doc__ or "")`. Any `BoolOp` with an empty operand was treated as an empty container, conflating `X and []` — which yields `[]` whenever `X` is truthy, and is genuinely vacuous — with `X or ""`, a fallback that is empty only if `X` is falsy and that fails safe. Self-caught before the sweep was reported | The two idioms are opposite: `and` returns its **last** operand when the first is truthy, `or` returns the first truthy one. Fixed to check the last operand for `and` and every operand for `or`. Verified both directions: the corrected pass reports both known-real cases recovered from `3b7ae70^` and does not report `tests/test_evidence.py:230` Same class as the defect the instrument exists to find, one level up. **An instrument that reports sound code as a finding teaches its reader to discount it**, which costs more than the finding is worth — the reviewer's own [`E15`](#reviewer) and the author's [`E10`](#author) are the mirror case, tooling that reports success it has not observed. Calibration is now part of the procedure rather than an option: the harness README carries the corpus and the command, because a clean sweep from an unproven instrument is silence reading as a result |
 
 ---
 
