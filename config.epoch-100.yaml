@@ -62,10 +62,17 @@ ground_truth:
   # Optional. If set, it must not resolve to either audited provider.
   endpoint_env: null
   # The block before slot 43200000 is in epoch 99 and cannot be in this archive.
-  # With no bundle here the run reports the boundary unavailable and refuses to
-  # conclude, because it still claims every hash link of the epoch. It may NOT be
-  # filled from an audited provider's answer: see BoundaryEvidence.
-  boundary_bundle_path: null
+  # "packaged" is the carved path this package ships: four nodes copied verbatim
+  # out of the published epoch-99 archive with their original CIDs. It is not
+  # read as a claim -- the run walks it from epoch 99's OFFICIALLY PUBLISHED root,
+  # pinned in groundtruth.py rather than in the file, and derives the blockhash
+  # from the last entry of the block that walk reaches.
+  #
+  # It may NOT be filled from an audited provider's answer, and both of them do
+  # answer with this hash: see BoundaryEvidence, which refuses that origin by
+  # name. Set to null and the run reports the boundary unavailable and refuses to
+  # conclude, because it still claims every hash link of the epoch.
+  boundary_bundle_path: packaged
 
 providers:
   # max_getblocks_positions is a measured capability of the endpoint, not a

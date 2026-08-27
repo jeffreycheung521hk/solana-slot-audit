@@ -1715,7 +1715,17 @@ def _parent_hash_for(
         return header.previous_blockhash, source
     boundary = ground_truth.boundary
     if boundary is not None and boundary.slot == header.parent_slot:
-        return boundary.blockhash, f"{source}+boundary_evidence:{boundary.origin}"
+        # **Which archive, not merely which category.** This value is derived
+        # either way -- but derived from a *different* archive, and a record that
+        # cannot separate "derived from epoch 99's bytes" from "derived from this
+        # one" is the conflation the boundary machinery exists to prevent,
+        # arriving in the one artifact that outlives the run. The archive is
+        # named by the root its publisher published, which is what the walk was
+        # anchored at.
+        return boundary.blockhash, (
+            f"{source}+boundary_evidence:{boundary.origin}"
+            f":{boundary.artifact_name}@{boundary.artifact_root_cid}"
+        )
     return None, source
 
 
@@ -1981,11 +1991,31 @@ def build_assessment(
             "The hash of the block before the epoch comes from evidence outside it",
             passed=boundary_ok,
             detail=boundary_detail,
+            # **A missing bundle is a FAIL and never NOT_EVALUATED**, and this
+            # is the first place the third status could be misapplied.
+            # NOT_EVALUATED is for a gate whose input was never produced because
+            # an earlier decision made producing it moot -- the budget gate on a
+            # run that issued no requests. An absent boundary is not that: the
+            # input was *required* and is missing, and the run claims a hash link
+            # at every produced block including the first. A gate that went
+            # unevaluated here would let a run conclude having never examined the
+            # boundary, which is the vacuity `03d1b52` closed, reopened in a new
+            # gate.
+            evaluated=True,
             evidence=ground_truth.evidence_refs,
             metrics={
                 "boundary_available": str(boundary is not None),
                 "boundary_slot": str(spec.predecessor_boundary_slot),
                 "boundary_origin": "none" if boundary is None else boundary.origin,
+                "boundary_artifact": (
+                    "none" if boundary is None else boundary.artifact_name
+                ),
+                "boundary_artifact_root_cid": (
+                    "none" if boundary is None else boundary.artifact_root_cid
+                ),
+                "boundary_bundle_sha256": (
+                    "none" if boundary is None else str(boundary.bundle_sha256)
+                ),
             },
         )
     )

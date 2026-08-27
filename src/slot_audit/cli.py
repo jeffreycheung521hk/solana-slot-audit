@@ -243,9 +243,25 @@ async def run_epoch_audit_command(
     boundary = None
     bundle_path = resolved.config.ground_truth.boundary_bundle_path
     if bundle_path:
-        from .groundtruth import load_boundary_evidence
+        from .groundtruth import (
+            PACKAGED_BOUNDARY_BUNDLE,
+            CarBlockHeaderExtractor,
+            boundary_from_walk,
+            packaged_boundary_bundle,
+            pinned_spec,
+        )
 
-        boundary = load_boundary_evidence(bundle_path)
+        identity = CarBlockHeaderExtractor(
+            source_commit=pinned_spec(model.scope.epoch).source_commit
+        ).identity
+        # The evidence is built by walking the artifact, never by reading a
+        # document that says what the artifact would have shown. A bundle that
+        # states its own root would be checked against itself.
+        if bundle_path == PACKAGED_BOUNDARY_BUNDLE:
+            with packaged_boundary_bundle() as artifact:
+                boundary = boundary_from_walk(artifact, extractor=identity)
+        else:
+            boundary = boundary_from_walk(bundle_path, extractor=identity)
 
     run = await run_epoch_audit(
         resolved,

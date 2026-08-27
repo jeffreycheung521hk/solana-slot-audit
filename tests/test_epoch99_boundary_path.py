@@ -33,6 +33,8 @@ hundred million. It establishes the shape and one path. It does not verify epoch
 from __future__ import annotations
 
 import unittest
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from slot_audit.base58 import base58_encode
@@ -47,9 +49,22 @@ from slot_audit.groundtruth import (
     EPOCH_NODE_KIND,
     SUBSET_NODE_FIELDS,
     SUBSET_NODE_KIND,
+    packaged_boundary_bundle,
 )
 
-FIXTURE = Path(__file__).parent / "data" / "epoch-99-boundary-path.car"
+
+#: Resolved through the package, never through the repository.
+#:
+#: A repo-relative path would read the ORIGINAL tree from inside the mutation
+#: harness's copy -- `E21` with a different noun, failing the same silent way:
+#: green tests proving nothing about the code under test. Because this derives
+#: from the module's own location, `E21`'s existing assertion that the copy
+#: imports its own `slot_audit` covers the data file for free, and the bundle
+#: travels with the code the harness controls.
+@contextmanager
+def fixture() -> Iterator[Path]:
+    with packaged_boundary_bundle() as path:
+        yield path
 
 #: Published by Old Faithful, decoded from the base64 `originalCarHeader` in
 #: epoch 99's metadata.yaml on 2026-08-24. Not computed here.
@@ -65,7 +80,7 @@ BOUNDARY_SLOT = 43_199_999
 
 
 def walk() -> dict[object, object]:
-    with FIXTURE.open("rb") as stream:
+    with fixture() as path, path.open("rb") as stream:
         header = read_car_header(stream)
         nodes = {block.cid: block.decode() for block in iter_car_blocks(stream, verify=True)}
     return {"roots": header.roots, "nodes": nodes}
@@ -75,8 +90,9 @@ class TheFixtureIsTheBytesItClaimsTests(unittest.TestCase):
     def test_the_file_hashes_to_the_recorded_digest(self) -> None:
         """A change detector on the artifact itself, as `epoch-100-head.car` has."""
 
-        self.assertEqual(sha256_file(FIXTURE), FIXTURE_SHA256)
-        self.assertEqual(FIXTURE.stat().st_size, 394_514)
+        with fixture() as path:
+            self.assertEqual(sha256_file(path), FIXTURE_SHA256)
+            self.assertEqual(path.stat().st_size, 394_514)
 
     def test_its_declared_root_is_the_officially_published_one(self) -> None:
         """The pin is external: this string came from Old Faithful, not from here."""
