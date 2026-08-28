@@ -118,7 +118,7 @@ class OneProviderPerCollectionTests(unittest.TestCase):
 
 
 class CoverageIsNeverCombinedButAgreementMayBeTests(unittest.IsolatedAsyncioTestCase):
-    """The distinction `L14` turns on, pinned before the enumeration is built.
+    """The distinction `L15` turns on, pinned before the enumeration is built.
 
     The naive form of this assertion -- *every* coverage metric key is
     provider-prefixed -- goes red, and the reason it goes red is the point.
@@ -131,9 +131,9 @@ class CoverageIsNeverCombinedButAgreementMayBeTests(unittest.IsolatedAsyncioTest
     independently say the same thing" has no per-provider answer. Combining
     coverage answers a different question -- "how much of the epoch was examined"
     -- and a union there attributes one provider's answers to another, which is
-    the laundering `L14` forbids.
+    the laundering `L15` forbids.
 
-    This pins a property the code already has rather than adding one, so `L14`'s
+    This pins a property the code already has rather than adding one, so `L15`'s
     union clause stops being prose before there is an enumeration to violate it.
     """
 
@@ -206,7 +206,7 @@ class CoverageIsNeverCombinedButAgreementMayBeTests(unittest.IsolatedAsyncioTest
 class SilenceIsNeverFilledByAnotherProviderTests(unittest.IsolatedAsyncioTestCase):
     """The combined inference's safety is a property, not a coincidence of the loop.
 
-    `L14` names `combined_inference_denominator` as the least visible place the
+    `L15` names `combined_inference_denominator` as the least visible place the
     laundering could appear: it is an existing key, with an existing declared
     policy, answering the question "over how many positions did we combine". A
     coverage figure fed into it without per-provider decomposition would arrive
@@ -271,7 +271,7 @@ class SilenceIsNeverFilledByAnotherProviderTests(unittest.IsolatedAsyncioTestCas
 class OnlyAuditedProvidersReachTheClassificationTests(unittest.TestCase):
     """A separate type is a label until something checks it.
 
-    `L14`'s corroboration record needs to be structurally incapable of raising a
+    `L15`'s corroboration record needs to be structurally incapable of raising a
     coverage figure. The obvious construction -- its own class, no `covers()` --
     is enforced by nothing: `classify_epoch` is annotated
     `Sequence[ProviderCollection]`, Python checks annotations at no point, and
@@ -351,3 +351,140 @@ class OnlyAuditedProvidersReachTheClassificationTests(unittest.TestCase):
         )
 
         self.assertEqual(set(tally.provider_coverage), {"provider-a", "provider-b"})
+
+
+class TheToolAskedAboutEveryPositionTests(unittest.TestCase):
+    """Tiling: a control against a defect in *this tool*, not in a provider.
+
+    `L15`'s sixth producer of "the enumeration did not cover the epoch" is a
+    chunking bug here. It is the only one of the six that is not a fact about the
+    world, and the only one whose failure mode is a *false finding that looks well
+    evidenced* -- every other producer yields a refusal or an indeterminate.
+
+    The assertion walks every range whether or not it succeeded, because that is
+    what separates the two questions. `covers` and `covered_count` consider only
+    succeeded ranges and answer "did the provider answer what it was asked";
+    tiling answers "did we ask about everything". Computing both from the same
+    subset would collapse a tool defect and a provider hole into one observable,
+    which is `P12` at exactly the place `P12` was raised for.
+    """
+
+    def _collection(self, ranges):
+        return _collection("provider-a", ranges)
+
+    def test_a_clean_tiling_reports_no_defects(self) -> None:
+        """Assert the corpus. Every case below would pass on a check that never fires."""
+
+        collection = self._collection(
+            (_range("provider-a", 100, 105), _range("provider-a", 106, 111))
+        )
+
+        self.assertEqual(
+            collection.tiling_defects(first_slot=100, last_slot=111), ()
+        )
+
+    def test_a_failed_batch_still_counts_as_having_been_asked(self) -> None:
+        """The distinction the whole check turns on.
+
+        A rate-limited batch is a coverage gap and must stay one. It is *not* a
+        tiling defect: the tool asked, the provider did not answer. Folding it in
+        here would make a provider hole indistinguishable from a chunking bug,
+        which is the confusion this control exists to prevent.
+        """
+
+        collection = self._collection(
+            (
+                _range("provider-a", 100, 105),
+                _range("provider-a", 106, 111, succeeded=False),
+            )
+        )
+
+        self.assertEqual(collection.tiling_defects(first_slot=100, last_slot=111), ())
+        # ... and it is still absent from coverage, which is the other half.
+        self.assertFalse(collection.covers(108))
+        self.assertEqual(collection.covered_count, 6)
+
+    def test_an_off_by_one_at_a_batch_edge_is_named_as_a_gap(self) -> None:
+        """The chunking bug itself: one position nobody asked about."""
+
+        collection = self._collection(
+            (_range("provider-a", 100, 105), _range("provider-a", 107, 111))
+        )
+
+        defects = collection.tiling_defects(first_slot=100, last_slot=111)
+        self.assertEqual(len(defects), 1)
+        self.assertIn("106-106 were never asked about", defects[0])
+
+    def test_a_batch_edge_that_overlaps_is_named_as_an_overlap(self) -> None:
+        """The other direction of the same off-by-one, and it must not read as a gap."""
+
+        collection = self._collection(
+            (_range("provider-a", 100, 105), _range("provider-a", 105, 111))
+        )
+
+        defects = collection.tiling_defects(first_slot=100, last_slot=111)
+        self.assertEqual(len(defects), 1)
+        self.assertIn("asked about more than once", defects[0])
+
+    def test_a_range_outside_the_scheduled_span_is_named(self) -> None:
+        collection = self._collection((_range("provider-a", 100, 120),))
+
+        defects = collection.tiling_defects(first_slot=100, last_slot=111)
+        self.assertTrue(any("outside the scheduled span" in item for item in defects))
+
+    def test_a_short_final_batch_leaves_the_tail_unasked(self) -> None:
+        collection = self._collection((_range("provider-a", 100, 105),))
+
+        defects = collection.tiling_defects(first_slot=100, last_slot=111)
+        self.assertIn("106-111 were never asked about", defects[-1])
+
+    def test_the_production_chunker_tiles_the_epoch_exactly(self) -> None:
+        """The real chunk sizes, at the real ceilings, over the real span."""
+
+        from slot_audit.audit import _chunks
+
+        first, last = 43_200_000, 43_631_999
+        for size in (6, 5_000):
+            ranges = tuple(
+                _range("provider-a", start, end) for start, end in _chunks(first, last, size)
+            )
+            collection = _collection("provider-a", ranges)
+            self.assertEqual(
+                collection.tiling_defects(first_slot=first, last_slot=last),
+                (),
+                f"chunk size {size} does not tile the epoch",
+            )
+
+
+class AFindingCitesAnAnswerNotAnAttemptTests(unittest.TestCase):
+    """`range_response_for` decides what a provider is recorded as having said."""
+
+    def test_a_succeeded_range_is_preferred_over_a_failed_one(self) -> None:
+        """The state a re-request creates: two ranges over one slot, one useless."""
+
+        collection = _collection(
+            "provider-a",
+            (
+                _range("provider-a", 100, 105, succeeded=False),
+                _range("provider-a", 100, 105),
+            ),
+        )
+
+        cited = collection.range_response_for(103)
+
+        self.assertIsNotNone(cited)
+        self.assertTrue(cited.succeeded)
+
+    def test_two_successful_answers_for_one_slot_are_refused_not_ordered(self) -> None:
+        with self.assertRaises(AuditError) as caught:
+            _collection(
+                "provider-a",
+                (_range("provider-a", 100, 105), _range("provider-a", 103, 108)),
+            ).range_response_for(104)
+
+        self.assertIn("not a decision anyone made", str(caught.exception))
+
+    def test_a_slot_nobody_asked_about_cites_nothing(self) -> None:
+        collection = _collection("provider-a", (_range("provider-a", 100, 105),))
+
+        self.assertIsNone(collection.range_response_for(200))

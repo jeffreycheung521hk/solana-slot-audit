@@ -206,10 +206,83 @@ class ProviderCollection:
         return any(item.succeeded and item.covers(slot) for item in self.ranges)
 
     def range_response_for(self, slot: int) -> RangeResponse | None:
-        for item in self.ranges:
-            if item.covers(slot):
-                return item
-        return None
+        """The answer to cite for this slot, preferring one that succeeded.
+
+        Both call sites build findings, where this becomes the evidence a slot's
+        verdict rests on. Today at most one range covers a position -- retries
+        happen inside a request cycle, not as a second ``RangeResponse`` -- so
+        returning the first match was correct. It stops being correct the moment
+        a failed batch is re-requested as a new batch, and then a finding could
+        cite the *failed attempt* as the provider's answer.
+
+        Latent rather than open, and fixed here because the re-request is the
+        thing that opens it: a succeeded range wins, and two succeeded ranges
+        disagreeing about one position is refused rather than resolved by order.
+        """
+
+        covering = [item for item in self.ranges if item.covers(slot)]
+        if not covering:
+            return None
+        answered = [item for item in covering if item.succeeded]
+        if len(answered) > 1:
+            raise AuditError(
+                f"{len(answered)} successful ranges of {self.provider!r} cover "
+                f"slot {slot}. Which one a finding cites would decide what the "
+                "provider is recorded as having said, and picking by position in "
+                "a list is not a decision anyone made"
+            )
+        return answered[0] if answered else covering[0]
+
+    def tiling_defects(self, *, first_slot: int, last_slot: int) -> tuple[str, ...]:
+        """Did this tool ask about every scheduled position exactly once?
+
+        **A different question from coverage, and the distinction is the point.**
+        ``covers`` and ``covered_count`` consider only ranges that *succeeded*, so
+        they answer "did the provider answer everything it was asked". This walks
+        every range whether it succeeded or not, so it answers "did we ask about
+        everything". A failed batch keeps its ``start_slot`` and ``end_slot``, so
+        both questions are computable from the same objects -- and computing them
+        from the same *subset* would collapse two causes into one observable.
+
+        The cause this exists to isolate is a chunking bug **in this tool**. The
+        audited endpoints accept six and five thousand positions per ``getBlocks``,
+        so their batch boundaries never align, and a systematic off-by-one at a
+        batch edge scatters single-position disagreements that read exactly like
+        provider holes. Every other producer of "the enumeration did not cover the
+        epoch" is a fact about the world and yields a refusal or an indeterminate.
+        This one is a fact about the reader, and it yields a false finding that
+        looks well evidenced -- the only outcome that damages someone other than
+        the operator.
+
+        Checked against the *scheduled set*, never against the other provider:
+        comparing providers is what folds this cause into the provider-hole cause.
+        """
+
+        ordered = sorted(self.ranges, key=lambda item: (item.start_slot, item.end_slot))
+        defects: list[str] = []
+        for item in ordered:
+            if item.start_slot < first_slot or item.end_slot > last_slot:
+                defects.append(
+                    f"range {item.start_slot}-{item.end_slot} falls outside the "
+                    f"scheduled span {first_slot}-{last_slot}"
+                )
+            if item.end_slot < item.start_slot:
+                defects.append(f"range {item.start_slot}-{item.end_slot} is inverted")
+        cursor = first_slot
+        for item in ordered:
+            if item.start_slot > cursor:
+                defects.append(
+                    f"positions {cursor}-{item.start_slot - 1} were never asked about"
+                )
+            elif item.start_slot < cursor:
+                defects.append(
+                    f"positions {item.start_slot}-{min(cursor, item.end_slot + 1) - 1} "
+                    "were asked about more than once"
+                )
+            cursor = max(cursor, item.end_slot + 1)
+        if cursor <= last_slot:
+            defects.append(f"positions {cursor}-{last_slot} were never asked about")
+        return tuple(defects)
 
     def state_at(self, slot: int) -> ProviderSlotState:
         if not self.covers(slot):
@@ -544,7 +617,7 @@ def classify_epoch(
     provider, credited with 32 covered positions, and drove every position to
     `EXISTS`.
 
-    That matters because `L14`'s corroboration record is exactly such an object.
+    That matters because `L15`'s corroboration record is exactly such an object.
     Giving it its own class and withholding `covers()` would be a *label*, and this
     project's ledger says every rule left as a label has been bypassed while every
     rule wired into a refusal has held. So the refusal is here, where the union
