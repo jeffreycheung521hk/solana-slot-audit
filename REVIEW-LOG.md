@@ -3157,19 +3157,39 @@ being invented here — `continuity.py`'s link chain, `audit.py`'s provider stat
 `groundtruth.py`'s trust chain. A bare quantifier over something that can empty
 therefore has a house style to be held against rather than a reviewer's taste.
 
-**But the discriminating question is not "can it be empty".** Two uses look
-identical and need opposite treatment. One *asserts* something about the members —
-"every provider covered this slot", which over no providers is an affirmative claim
-drawn from silence, and is false. The other *excludes* a failure mode —
-`EvidenceVerification.ok` requires `all(shard.ok for shard in self.shards)`, and a
-store with no shards genuinely has no bad shard, so vacuous truth is the right
-answer and a guard would refuse a valid store. A rule that flagged every bare
-quantifier would fire on most of the 27 sites in `src/`, which is [`E27`](#reviewer)
-in the instrument rather than in a finding.
+**But the discriminating question is not "can it be empty".** It is:
+
+> Would a reader of the **sealed artifact** be misled by the vacuous `True`?
+
+`verified: true` from zero steps misleads — nothing was checked. `ok: true` from
+zero shards does not: a shardless store genuinely has no bad shard, which is what
+the field says. So `evidence.py`'s bare `all(shard.ok ...)` must *stay* bare
+rather than merely being permitted to, because guarding it would make a valid
+store report not-ok.
+
+An earlier form of this rule asked whether the quantifier *asserts about members*
+or *excludes a failure mode*. That discriminates correctly and is unusable by the
+next reader: it is a fact about intent, and intent is not at the call site —
+`all(shard.ok ...)` and `all(step.passed ...)` are syntactically identical. The
+artifact form needs no guess about what the author meant, which is what an
+advisory scan requires, since its output is read by people who were not here.
+
+A rule that flagged every bare quantifier would fire on most of the 27 sites in
+`src/`, which is [`E27`](#reviewer) in the instrument rather than in a finding.
 
 So this is a periodic grep and deliberately not a test: `quantifiers.py` beside
 `inert.py` and `uncollected.py`, three cheap scans whose output needs judgement and
-none of which gate anything. `replay.py`'s `all(step.passed for step in steps)` is
+none of which gate anything.
+
+**Which settles a question this project kept answering by instinct.** The line
+between a check that gates and one that advises is not importance — it is whether
+the predicate is *exact*. `mutate.py`'s anchor check, `check_plan`, the receipt
+gate and `commit.py` are exact and all gate. `inert.py`, `uncollected.py` and
+`quantifiers.py` are heuristic and all advise. A heuristic that gates becomes
+[`E27`](#reviewer) and teaches its reader to route around it; an exact check that
+only advises is a prose rule wearing an instrument's clothes, which is the other
+half of [`E31`](#author)'s ledger. Importance is what makes a heuristic tempting
+to gate, and it is the wrong input. `replay.py`'s `all(step.passed for step in steps)` is
 the near-miss it found — the twin of `groundtruth.py`'s guarded chain, written
 without the guard. **Not a defect:** `steps` is a list literal with four
 unconditional entries. It becomes one the day those entries become conditional,
