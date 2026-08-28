@@ -130,6 +130,14 @@ GATE_REGISTRY: tuple[GateSpec, ...] = (
         "defect this tool has",
     ),
     GateSpec(
+        "findings_denominator_stated",
+        "Every provider's findings are stated against a counted denominator",
+        True,
+        "NO_FINDINGS is the only good outcome this instrument produces, so a "
+        "defect here makes the audit look successful rather than making it stop, "
+        "and nobody investigates a clean bill",
+    ),
+    GateSpec(
         "indeterminate_threshold",
         "Indeterminate positions stay within the configured threshold",
         True,

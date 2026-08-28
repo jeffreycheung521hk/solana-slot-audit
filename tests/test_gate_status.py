@@ -193,6 +193,9 @@ class ItBlocksWithoutBeingBlamedTests(unittest.IsolatedAsyncioTestCase):
                 # check for gaps. "This tool tiled the epoch correctly" is not
                 # true, false, or a shrug here -- it was never asked.
                 "enumeration_tiling",
+                # No provider was asked anything, so nothing states what "no
+                # findings" would have been measured over.
+                "findings_denominator_stated",
             },
         )
         self.assertFalse(

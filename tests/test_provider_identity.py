@@ -594,3 +594,197 @@ class ATilingDefectStopsFindingsBeingBuiltTests(unittest.IsolatedAsyncioTestCase
                 any(key.startswith(f"{name}.") for name in names),
                 f"{key} is a tiling figure with no provider in its name",
             )
+
+
+class TheGoodNewsSentenceStatesItsDenominatorTests(unittest.IsolatedAsyncioTestCase):
+    """The one sentence a reader meets on the good path, and it had no assertion.
+
+    `report.py` is well covered -- `test_epoch_audit.py` reads the summary at ten
+    sites. But `grep -rn "No conclusive findings" tests/` returned nothing: that
+    specific sentence could be removed, changed or inverted and nothing went red.
+
+    It is on the *good-news* path, which is the asymmetry that matters here.
+    Everything this instrument does when it refuses is asserted somewhere;
+    the sentence it prints when it succeeds was not. `NO_FINDINGS` is the only
+    outcome nobody investigates, so it is the one that most needs its denominator
+    attached where a reader will actually meet it.
+    """
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+
+    async def test_a_clean_run_states_what_no_findings_was_measured_over(self) -> None:
+        from slot_audit.negative_controls import build_simulated_epoch
+        from slot_audit.report import render_summary
+        from tests.epoch_support import run_audit
+
+        directory = self.tmp_path / "clean"
+        run = await run_audit(directory=directory, epoch=build_simulated_epoch())
+        summary = render_summary(run, results_dir=directory)
+
+        self.assertEqual(run.findings, ())
+        self.assertIn("No conclusive findings were produced. Measured over:", summary)
+        # Per provider, by name, with all three numbers a reader needs.
+        for agreement in run.provider_agreements:
+            self.assertIn(f"`{agreement.provider}`:", summary)
+        self.assertIn("scheduled positions answered", summary)
+        self.assertIn("unanswered", summary)
+
+    async def test_a_run_with_findings_says_something_else(self) -> None:
+        """The control. Without it the assertion above passes on any run whose
+        sentence is absent for an unrelated reason."""
+
+        from slot_audit.negative_controls import LedgerDefects, build_simulated_epoch
+        from slot_audit.report import render_summary
+        from tests.epoch_support import run_audit
+
+        epoch = build_simulated_epoch()
+        target = epoch.produced_slots[len(epoch.produced_slots) // 2]
+        directory = self.tmp_path / "findings"
+        run = await run_audit(
+            directory=directory,
+            epoch=epoch,
+            defects={"control-a": LedgerDefects(dropped_slots=frozenset({target}))},
+        )
+        summary = render_summary(run, results_dir=directory)
+
+        self.assertTrue(run.findings)
+        self.assertNotIn("No conclusive findings were produced", summary)
+        self.assertIn(f"### Slot {target}", summary)
+
+    async def test_the_stated_numbers_are_the_sealed_ones(self) -> None:
+        """The summary is not allowed to compute its own version of the figure."""
+
+        from slot_audit.negative_controls import build_simulated_epoch
+        from slot_audit.report import render_summary
+        from tests.epoch_support import run_audit
+
+        directory = self.tmp_path / "match"
+        run = await run_audit(directory=directory, epoch=build_simulated_epoch())
+        summary = render_summary(run, results_dir=directory)
+        metrics = run.assessment.gate("findings_denominator_stated").metrics
+
+        for agreement in run.provider_agreements:
+            name = agreement.provider
+            answered = metrics[f"{name}.findings_answered"]
+            scheduled = metrics[f"{name}.findings_scheduled"]
+            unanswered = metrics[f"{name}.findings_unanswered"]
+            self.assertIn(
+                f"`{name}`: {answered} of {scheduled} scheduled positions "
+                f"answered, {unanswered} unanswered",
+                summary,
+            )
+
+
+class TheDenominatorsTwoCountsDisagreeWhenBookkeepingIsWrongTests(unittest.TestCase):
+    """`answered + unanswered == scheduled` is evidence only if the terms differ.
+
+    A first version counted both in one loop over `covers(slot)`, incrementing one
+    counter or the other. That partitions by construction: the sum was `scheduled`
+    whatever `covers` did, the gate clause checking it was dead, and a mutation
+    replacing the whole function with `scheduled - answered` survived the suite --
+    there was nothing to distinguish. Avoiding *stored* subtraction was necessary
+    and not sufficient; one loop is one origin, which is `P8` reached by a second
+    route.
+
+    `answered` is now a sum of succeeded range widths clipped to the span;
+    `unanswered` is a walk of the scheduled positions. Two computations, so their
+    agreement is a cross-check on the range bookkeeping rather than an identity.
+    """
+
+    def test_a_well_formed_collection_is_consistent(self) -> None:
+        """Assert the corpus, or the disagreement below proves nothing."""
+
+        from slot_audit.audit import findings_denominator
+
+        collection = _collection(
+            "provider-a", (_range("provider-a", 100, 105), _range("provider-a", 106, 111))
+        )
+        record = findings_denominator(
+            collection, first_slot=100, last_slot=111, asked_in_full=True, indeterminate_positions=0
+        )
+
+        self.assertTrue(record.consistent)
+        self.assertEqual(record.answered_positions, 12)
+        self.assertEqual(record.unanswered_positions, 0)
+
+    def test_overlapping_succeeded_ranges_make_the_two_counts_disagree(self) -> None:
+        """The bookkeeping error the relation exists to catch.
+
+        A width sum double-counts the overlap; a position walk cannot. The record
+        is therefore inconsistent and the gate refuses -- which is what a
+        consistency relation is *for*, and what it cannot do when both terms come
+        from one loop.
+        """
+
+        from slot_audit.audit import findings_denominator
+
+        collection = _collection(
+            "provider-a", (_range("provider-a", 100, 105), _range("provider-a", 104, 111))
+        )
+        record = findings_denominator(
+            collection, first_slot=100, last_slot=111, asked_in_full=True, indeterminate_positions=0
+        )
+
+        self.assertFalse(record.consistent)
+        self.assertEqual(record.answered_positions, 14)  # 6 + 8, overlap counted twice
+        self.assertEqual(record.unanswered_positions, 0)
+        self.assertEqual(record.scheduled_positions, 12)
+
+    def test_a_failed_batch_shows_up_as_unanswered_in_both_counts(self) -> None:
+        from slot_audit.audit import findings_denominator
+
+        collection = _collection(
+            "provider-a",
+            (
+                _range("provider-a", 100, 105),
+                _range("provider-a", 106, 111, succeeded=False),
+            ),
+        )
+        record = findings_denominator(
+            collection, first_slot=100, last_slot=111, asked_in_full=True, indeterminate_positions=0
+        )
+
+        self.assertTrue(record.consistent)
+        self.assertEqual(record.answered_positions, 6)
+        self.assertEqual(record.unanswered_positions, 6)
+
+
+class TheBasisIsAClosedVocabularyTests(unittest.TestCase):
+    """An unvalidated string drifts, and by this project's ledger a label is
+    what gets bypassed."""
+
+    def test_an_unknown_basis_is_refused(self) -> None:
+        from slot_audit.audit import FindingsDenominator
+
+        with self.assertRaises(AuditError) as caught:
+            FindingsDenominator(
+                provider="provider-a",
+                scheduled_positions=12,
+                answered_positions=12,
+                unanswered_positions=0,
+                indeterminate_positions=0,
+                asked_in_full=True,
+                basis="all_scheduled_positions",
+            )
+
+        message = str(caught.exception)
+        self.assertIn("all_scheduled_positions", message)
+        self.assertIn("positions_this_provider_answered", message)
+
+    def test_the_declared_basis_is_accepted(self) -> None:
+        from slot_audit.audit import FINDINGS_BASIS_ANSWERED, FindingsDenominator
+
+        record = FindingsDenominator(
+            provider="provider-a",
+            scheduled_positions=12,
+            answered_positions=12,
+            unanswered_positions=0,
+            indeterminate_positions=0,
+            asked_in_full=True,
+            basis=FINDINGS_BASIS_ANSWERED,
+        )
+
+        self.assertEqual(record.basis, FINDINGS_BASIS_ANSWERED)

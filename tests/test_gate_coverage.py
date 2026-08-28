@@ -183,6 +183,52 @@ async def _a_chunking_gap(directory: Path) -> InstrumentAssessment:
     return run.assessment
 
 
+async def _a_provider_that_produced_no_record(directory: Path) -> InstrumentAssessment:
+    """A configured provider with no collection, so "no findings" covers nothing.
+
+    There is no natural path to this today -- `collect_provider` either returns a
+    collection or raises the whole run -- so the scenario rebuilds the assessment
+    from a real run with one collection dropped. That is exactly the state the
+    gate's pass condition is written against: it iterates the RESOLVED providers
+    rather than the records, so a provider that contributed nothing FAILS by
+    absence instead of passing by silence.
+
+    **The trigger is named rather than the state being called impossible.** A
+    "continue on total provider failure" path in `collect_provider` opens it, and
+    on a two-hour run issuing 72,000 calls that is a change someone will
+    reasonably want -- not losing the whole pass because one endpoint died. The
+    day it lands, a configured provider reaches the assessment with no record and
+    the run reports `NO_FINDINGS` measured over one provider while naming two.
+    Written as "defends a state that cannot occur", this guard looks like
+    something to delete during a cleanup.
+    """
+
+    from slot_audit.audit import build_assessment
+    from slot_audit.evidence import EvidenceStore
+
+    sink: list = []
+    run = await run_audit(
+        directory=directory, epoch=build_simulated_epoch(), resolved_sink=sink
+    )
+    resolved = sink[0]
+    return build_assessment(
+        resolved=resolved,
+        spec=run.spec,
+        ground_truth=run.ground_truth,
+        tally=run.tally,
+        findings=run.findings,
+        continuity=run.continuity,
+        request_stats=run.request_stats,
+        collections=run.collections[:1],
+        controls=run.negative_controls,
+        provider_agreements=run.provider_agreements,
+        combined_agreement=run.combined_agreement,
+        evidence=EvidenceStore(directory / "again"),
+        provenance=run.provenance,
+        frozen_inference=run.frozen_inference,
+    )
+
+
 async def _unverified_constants(directory: Path) -> InstrumentAssessment:
     epoch = build_simulated_epoch()
     unverified = dataclasses.replace(
@@ -281,6 +327,13 @@ SCENARIOS: tuple[GateFailScenario, ...] = (
         "orchestration",
         "same run, same omission",
         _no_controls,
+    ),
+    GateFailScenario(
+        "findings_denominator_stated",
+        "orchestration",
+        "a configured provider that produced no collection, so nothing states "
+        "what 'no findings' was measured over for it",
+        _a_provider_that_produced_no_record,
     ),
     GateFailScenario(
         "enumeration_tiling",
@@ -384,7 +437,7 @@ class GateCoverageMetaTests(unittest.TestCase):
             MANDATORY_GATES,
             tuple(spec.gate_id for spec in GATE_REGISTRY if spec.mandatory),
         )
-        self.assertEqual(len(MANDATORY_GATES), 13)
+        self.assertEqual(len(MANDATORY_GATES), 14)
 
     def test_every_registered_gate_states_why_it_exists(self) -> None:
         for spec in GATE_REGISTRY:

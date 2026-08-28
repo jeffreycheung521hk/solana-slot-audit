@@ -310,6 +310,156 @@ class ProviderCollection:
         }
 
 
+#: What a findings denominator is a denominator *of*. A closed vocabulary rather
+#: than a free string, following `ACCEPTED_BOUNDARY_ORIGINS`: an unvalidated label
+#: drifts, and by this project's own ledger a label is what gets bypassed.
+#:
+#: Deliberately NOT `denominator_policy`'s vocabulary. That policy governs
+#: `combined_inference_denominator` and answers whether unclassifiable positions
+#: count toward an *agreement score* -- a scoring choice. This is a statement of
+#: fact about which positions a provider answered. Two incomparable figures under
+#: near-identical labels in one artifact is how a reader comes to compare them.
+FINDINGS_BASIS_ANSWERED = "positions_this_provider_answered"
+ACCEPTED_FINDINGS_BASES = (FINDINGS_BASIS_ANSWERED,)
+
+
+@dataclass(frozen=True, slots=True)
+class FindingsDenominator:
+    """What "no findings" was measured over, for ONE provider.
+
+    **`NO_FINDINGS` is the only good outcome this instrument produces**, and
+    everything else in this branch fails toward a refusal that stops the audit
+    conspicuously. A defect here does the opposite: it makes the audit look
+    successful, and nobody investigates a clean bill. That asymmetry is why the
+    denominator is sealed as a record rather than reported as a rate.
+
+    Zero findings over 432,000 answered positions and zero over 431,600 with 400
+    unanswered are the same sentence and different audits. `unanswered_positions`
+    is therefore **counted independently** -- by walking the scheduled set and
+    counting positions no succeeded range covers -- and not stored as
+    `scheduled - answered`. Stored by subtraction, the arithmetic below would hold
+    by construction and detect nothing: one count wearing two fields, which is the
+    consistency relation `P8` warns about, where terms sharing an origin cannot
+    catch an error common to both.
+
+    `asked_in_full` records this provider's tiling verdict. It is a *field* and not
+    part of any pass condition: `enumeration_tiling` already skips finding
+    construction on a defect, so every run reaching here has it true by
+    construction, and requiring it again would be a second guard on one condition
+    with the second unobservable. It is kept because a reader six months on cannot
+    otherwise know the tool proved it asked about everything -- which is what makes
+    the denominator mean "positions this provider answered, out of a scheduled set
+    the tool provably asked about in full" rather than merely "positions answered".
+    """
+
+    provider: str
+    scheduled_positions: int
+    answered_positions: int
+    unanswered_positions: int
+    #: Positions this provider answered where the run reached no verdict. A
+    #: divergence seen and abandoned -- a conflict, an unconfirmed hole -- becomes
+    #: an `IndeterminateMatter` and is counted here, and it sits INSIDE
+    #: `answered_positions` by construction: the provider did answer.
+    #:
+    #: Stored as a fourth number rather than subtracted out of `answered_positions`,
+    #: because those are different facts and a reader needs both. "Answered" is
+    #: what the provider said; "answered and adjudicated" is what this run could
+    #: conclude from it, and collapsing them would make a run that abandoned four
+    #: thousand conflicts read exactly like one that had none to abandon.
+    indeterminate_positions: int
+    asked_in_full: bool
+    basis: str = FINDINGS_BASIS_ANSWERED
+
+    def __post_init__(self) -> None:
+        if self.basis not in ACCEPTED_FINDINGS_BASES:
+            raise AuditError(
+                f"findings denominator basis {self.basis!r} is not one of "
+                f"{', '.join(ACCEPTED_FINDINGS_BASES)}"
+            )
+        if self.indeterminate_positions > self.answered_positions:
+            raise AuditError(
+                f"{self.provider}: {self.indeterminate_positions} indeterminate "
+                f"positions exceeds {self.answered_positions} answered; an "
+                "indeterminate position is one the provider answered"
+            )
+        for name in (
+            "scheduled_positions",
+            "answered_positions",
+            "unanswered_positions",
+            "indeterminate_positions",
+        ):
+            if getattr(self, name) < 0:
+                raise AuditError(f"{name} cannot be negative")
+
+    @property
+    def adjudicated_positions(self) -> int:
+        """What the run could actually conclude over -- derived, and labelled so."""
+
+        return self.answered_positions - self.indeterminate_positions
+
+    @property
+    def consistent(self) -> bool:
+        """Two independently derived counts held against each other."""
+
+        return self.answered_positions + self.unanswered_positions == self.scheduled_positions
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "provider": self.provider,
+            "scheduled_positions": self.scheduled_positions,
+            "answered_positions": self.answered_positions,
+            "unanswered_positions": self.unanswered_positions,
+            "indeterminate_positions": self.indeterminate_positions,
+            "adjudicated_positions": self.adjudicated_positions,
+            "asked_in_full": self.asked_in_full,
+            "basis": self.basis,
+        }
+
+
+def findings_denominator(
+    collection: ProviderCollection,
+    *,
+    first_slot: int,
+    last_slot: int,
+    asked_in_full: bool,
+    indeterminate_positions: int,
+) -> FindingsDenominator:
+    """Derive the two counts from genuinely different computations.
+
+    **Not storing `unanswered` as `scheduled - answered` is necessary and was not
+    sufficient.** A first version counted both in one loop over one predicate --
+    `covers(slot)` incrementing one counter or the other -- which partitions by
+    construction, so their sum was `scheduled` whatever `covers` did. The relation
+    could not fail, the gate clause checking it was dead, and a mutation replacing
+    the whole thing with subtraction survived the suite because there was nothing
+    to distinguish. One loop is one origin, which is `P8`'s rule reached by a
+    second route.
+
+    So `answered` is **range arithmetic** -- the widths of the succeeded ranges,
+    clipped to the scheduled span -- and `unanswered` is a **walk of the scheduled
+    positions** counting those no succeeded range covers. A sum of widths and a set
+    walk disagree when the range bookkeeping is wrong: overlapping succeeded
+    ranges inflate the first and not the second, and the gate sees it.
+    """
+
+    answered = sum(
+        min(item.end_slot, last_slot) - max(item.start_slot, first_slot) + 1
+        for item in collection.ranges
+        if item.succeeded and item.end_slot >= first_slot and item.start_slot <= last_slot
+    )
+    unanswered = sum(
+        1 for slot in range(first_slot, last_slot + 1) if not collection.covers(slot)
+    )
+    return FindingsDenominator(
+        provider=collection.provider,
+        scheduled_positions=last_slot - first_slot + 1,
+        answered_positions=answered,
+        unanswered_positions=unanswered,
+        indeterminate_positions=indeterminate_positions,
+        asked_in_full=asked_in_full,
+    )
+
+
 def _chunks(first: int, last: int, size: int) -> list[tuple[int, int]]:
     if size < 1:
         raise AuditError("getBlocks chunk size must be at least one")
@@ -575,6 +725,10 @@ class ClassificationTally:
     conflicts: tuple[SlotOutcome, ...]
     indeterminate_outcomes: tuple[SlotOutcome, ...]
     provider_coverage: Mapping[str, int]
+    #: Per provider: positions it answered that the run could not adjudicate.
+    #: A strict subset of `provider_coverage`, unlike the raw INDETERMINATE
+    #: verdict count, which also counts positions the provider never covered.
+    provider_indeterminate_covered: Mapping[str, int]
     provider_classification: Mapping[str, tuple[int, int]]
     combined_agreement: tuple[int, int]
 
@@ -645,6 +799,7 @@ def classify_epoch(
     }
     inference_counts = {value.value: 0 for value in ExistenceInference}
     covered_positions = {name: 0 for name in names}
+    indeterminate_covered = {name: 0 for name in names}
     classification_hits = {name: 0 for name in names}
     classification_total = {name: 0 for name in names}
     combined_hits = 0
@@ -708,6 +863,15 @@ def classify_epoch(
                 position_indeterminate = True
             if outcome.covered:
                 covered_positions[name] += 1
+                # **Answered but not adjudicated**, which is a different number
+                # from this provider's indeterminate verdicts. An UNCOVERED
+                # position also classifies INDETERMINATE, so the raw verdict count
+                # includes positions the provider never answered -- measured at 20
+                # against 12 answered on a starved run. What a findings
+                # denominator needs is the subset the provider did answer and the
+                # run still could not conclude over.
+                if not outcome.determinate:
+                    indeterminate_covered[name] += 1
             if outcome.agrees_with_anchor is not None:
                 classification_total[name] += 1
                 if outcome.agrees_with_anchor:
@@ -753,6 +917,7 @@ def classify_epoch(
         conflicts=tuple(conflicts),
         indeterminate_outcomes=tuple(indeterminate_outcomes),
         provider_coverage=dict(covered_positions),
+        provider_indeterminate_covered=dict(indeterminate_covered),
         provider_classification={
             name: (classification_hits[name], classification_total[name]) for name in names
         },
@@ -964,6 +1129,11 @@ class AuditRun:
     spec: EpochGroundTruthSpec
     ground_truth: GroundTruth
     collections: tuple[ProviderCollection, ...]
+    #: What "no findings" was measured over, per provider. On `AuditRun` rather
+    #: than only in gate metrics because the summary must render the sealed
+    #: figures, not reverse-parse a flat namespace on "." -- a provider name may
+    #: legally contain one.
+    findings_denominators: tuple[FindingsDenominator, ...]
     frozen_inference: EvidenceRef
     tally: ClassificationTally
     findings: tuple[BlockFinding, ...]
@@ -989,6 +1159,12 @@ class AuditRun:
             "provenance": self.provenance.to_payload(),
             "ground_truth": self.ground_truth.to_payload(),
             "providers": [item.to_payload() for item in self.collections],
+            # `to_payload` on the record had no caller: the three numbers survived
+            # only as stringified gate metrics, which is not a home in the sealed
+            # artifact for the thing "no findings" was measured over.
+            "findings_denominators": [
+                item.to_payload() for item in self.findings_denominators
+            ],
             "frozen_provider_only_inference": self.frozen_inference.to_payload(),
             "classification": self.tally.to_payload(),
             "agreement": {
@@ -1562,6 +1738,13 @@ async def run_epoch_audit(
         collections=collections,
         denominator_policy=model.thresholds.denominator_policy,
     )
+    findings_denominators, _ = build_findings_denominators(
+        resolved=resolved,
+        spec=chosen_spec,
+        collections=collections,
+        tally=tally,
+        tiling_by_provider=tiling_defects,
+    )
     assessment = build_assessment(
         # Per gate, not per run. `indeterminate_threshold` is deliberately absent
         # from this record: its input *was* produced -- every scheduled position
@@ -1618,6 +1801,7 @@ async def run_epoch_audit(
         spec=chosen_spec,
         ground_truth=ground_truth,
         collections=tuple(collections),
+        findings_denominators=findings_denominators,
         frozen_inference=frozen,
         tally=tally,
         findings=findings,
@@ -1991,6 +2175,72 @@ def _build_agreements(
     return tuple(agreements), combined
 
 
+def build_findings_denominators(
+    *,
+    resolved: ResolvedEpochAuditConfig,
+    spec: EpochGroundTruthSpec,
+    collections: Sequence[ProviderCollection],
+    tally: ClassificationTally,
+    tiling_by_provider: Mapping[str, tuple[str, ...]],
+) -> tuple[tuple[FindingsDenominator, ...], tuple[str, ...]]:
+    """The records and their defects, built once so both the assessment and the
+    run's own payload read the same figures rather than each deriving them."""
+
+    by_provider = {item.provider: item for item in collections}
+    denominators: list[FindingsDenominator] = []
+    denominator_defects: list[str] = []
+    # Iterating the RESOLVED providers, not the records. Quantifying over records
+    # would let a provider that produced no collection pass by absence -- it
+    # contributes no inconsistency because it contributes nothing -- and a vacuous
+    # pass here is an affirmative claim about a provider nobody heard from.
+    #
+    # **No path reaches that state today, and the change that opens it is
+    # nameable.** `collect_provider` either returns a collection or raises the
+    # whole run, so a configured provider always has a record. The trigger is a
+    # "continue on total provider failure" path: on a two-hour run issuing 72,000
+    # calls, not losing the entire pass because one endpoint died is exactly the
+    # change someone will reasonably want. The day it lands, a configured provider
+    # can reach this gate with no record, and the run would report NO_FINDINGS
+    # measured over one provider while naming two. This loop is what stands
+    # between that change and that artifact -- which is why it is written as a
+    # named trigger rather than as defence against something that cannot happen.
+    for provider in resolved.providers:
+        collection = by_provider.get(provider.name)
+        if collection is None:
+            denominator_defects.append(
+                f"{provider.name}: configured but produced no collection, so "
+                "there is nothing 'no findings' was measured over"
+            )
+            continue
+        record = findings_denominator(
+            collection,
+            first_slot=spec.first_slot,
+            last_slot=spec.last_slot,
+            asked_in_full=not tiling_by_provider.get(provider.name, ()),
+            indeterminate_positions=tally.provider_indeterminate_covered.get(
+                provider.name, 0
+            ),
+        )
+        denominators.append(record)
+        # A third, independently accumulated figure: `classify_epoch` counted
+        # covered positions one at a time while walking the epoch. Holding the
+        # clipped width sum against it turns a duplicate into a cross-check, and
+        # is what `basis` is asserting when it says these are answered positions.
+        counted = tally.provider_coverage.get(provider.name)
+        if counted is not None and counted != record.answered_positions:
+            denominator_defects.append(
+                f"{provider.name}: {record.answered_positions} answered by range "
+                f"arithmetic but {counted} counted position by position"
+            )
+        if not record.consistent:
+            denominator_defects.append(
+                f"{provider.name}: {record.answered_positions} answered + "
+                f"{record.unanswered_positions} unanswered != "
+                f"{record.scheduled_positions} scheduled"
+            )
+    return tuple(denominators), tuple(denominator_defects)
+
+
 def build_assessment(
     *,
     resolved: ResolvedEpochAuditConfig,
@@ -2293,6 +2543,66 @@ def build_assessment(
         )
     )
 
+    # **What "no findings" was measured over.** `NO_FINDINGS` is the only good
+    # outcome this instrument produces; everything else fails toward a refusal that
+    # stops the audit conspicuously. A defect here makes the audit look successful,
+    # and nobody investigates a clean bill.
+    denominators, denominator_defects = build_findings_denominators(
+        resolved=resolved,
+        spec=spec,
+        collections=collections,
+        tally=tally,
+        tiling_by_provider=tiling_by_provider,
+    )
+    denominator_metrics: dict[str, str] = {}
+    for record in denominators:
+        # Provider-prefixed, and there is deliberately no aggregate key: a single
+        # figure across providers would be the cross-provider union `L15` forbids,
+        # in the gate that exists to make coverage legible.
+        name = record.provider
+        denominator_metrics[f"{name}.findings_scheduled"] = str(record.scheduled_positions)
+        denominator_metrics[f"{name}.findings_answered"] = str(record.answered_positions)
+        denominator_metrics[f"{name}.findings_unanswered"] = str(record.unanswered_positions)
+        denominator_metrics[f"{name}.findings_indeterminate"] = str(
+            record.indeterminate_positions
+        )
+        denominator_metrics[f"{name}.findings_adjudicated"] = str(
+            record.adjudicated_positions
+        )
+        denominator_metrics[f"{name}.findings_asked_in_full"] = str(record.asked_in_full)
+        denominator_metrics[f"{name}.findings_basis"] = record.basis
+    gates.append(
+        build_gate(
+            "findings_denominator_stated",
+            "Every provider's findings are stated against a counted denominator",
+            # `asked_in_full` is deliberately NOT in this predicate.
+            # `enumeration_tiling` already skips finding construction on a defect,
+            # so it is true by construction here; requiring it again would be a
+            # second guard on one condition with the second unobservable.
+            # `bool(denominators)` is the house form, as at `classify_epoch`'s
+            # `bool(states) and all(...)`. Without it a run with no configured
+            # provider PASSES with the detail "no provider was configured" --
+            # walking around the same principle `build_gate_in` enforces, that a
+            # gate which measured nothing has nothing to have passed.
+            passed=performed.collection
+            and bool(denominators)
+            and not denominator_defects,
+            evaluated=performed.collection,
+            detail=(
+                "; ".join(denominator_defects)
+                or "; ".join(
+                    f"{item.provider}: {item.answered_positions} answered, "
+                    f"{item.unanswered_positions} unanswered of "
+                    f"{item.scheduled_positions}"
+                    for item in denominators
+                )
+                or "no provider was configured"
+            ),
+            evidence=(frozen_inference,),
+            metrics=denominator_metrics,
+        )
+    )
+
     indeterminate_rate = exact_rate(
         tally.indeterminate_positions, spec.scheduled_slot_positions
     )
@@ -2499,13 +2809,29 @@ def build_assessment(
             detail=(
                 "; ".join(material_reasons)
                 if material_reasons
-                else f"nothing observed exceeds the materiality threshold {materiality}"
+                else (
+                    f"nothing observed exceeds the materiality threshold "
+                    f"{materiality}; weighed against "
+                    f"{spec.scheduled_slot_positions} SCHEDULED positions, which "
+                    "is not any provider's answered coverage -- see "
+                    "findings_denominator_stated for what each provider actually "
+                    "answered"
+                )
             ),
             mandatory=False,
             metrics={
                 "materiality_threshold": str(materiality),
                 "finding_count": str(len(findings)),
                 "finding_rate": format_rate(finding_rate),
+                # **Named, because this rate has an epoch-wide denominator and
+                # every other coverage figure in this artifact is per provider.**
+                # It is not an `L15` violation -- it does not union anyone's
+                # coverage, it divides by the epoch's own scheduled count -- but a
+                # reader meeting a bare percentage beside per-provider
+                # denominators would reasonably assume they share a basis. Saying
+                # which denominator was used is the whole remedy; switching it
+                # silently to a coverage figure would be the defect.
+                "finding_rate_denominator": "scheduled_slot_positions",
                 "material": str(bool(material_reasons)),
             },
         )

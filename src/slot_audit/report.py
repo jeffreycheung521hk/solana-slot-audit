@@ -281,8 +281,49 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
 
     add("## Findings")
     add("")
-    if not run.findings:
-        add("No conclusive findings were produced.")
+    # **Branch on whether the pass ran, not on whether its output is empty.**
+    # `not run.findings` is the emptiness test `PerformedPasses` exists to forbid:
+    # a run whose finding construction was skipped -- by a tiling defect, say --
+    # has no findings, and printing a quantified clean bill there states a
+    # confident number about work nobody did. Measured doing exactly that before
+    # this branch existed, which made the sentence *more* misleading than the
+    # undenominated one it replaced.
+    if run.assessment.gate("finding_evidence_completeness").status is GateStatus.NOT_EVALUATED:
+        add(
+            "No finding-construction pass was performed, so this run reports "
+            "neither findings nor their absence. See the failing gates above."
+        )
+        add("")
+    elif not run.findings:
+        # **The sentence a reader meets first, and it used to carry no
+        # denominator.** "No conclusive findings were produced" is the only good
+        # news this instrument prints, and it read the same whether the run
+        # examined every scheduled position or missed four hundred of them.
+        # `NO_FINDINGS` over 432,000 answered and `NO_FINDINGS` over 431,600 with
+        # 400 unanswered are the same sentence and different audits; the
+        # denominators are per provider because a merged one would be the
+        # cross-provider union `L15` forbids.
+        # Rendered from the sealed records rather than by reverse-parsing a flat
+        # metric namespace on ".". A provider name may legally contain a dot, and
+        # the split turned both bad-news figures into "?" for `helius.rpc`.
+        add("No conclusive findings were produced. Measured over:")
+        add("")
+        for record in run.findings_denominators:
+            add(
+                f"- `{record.provider}`: {record.answered_positions} of "
+                f"{record.scheduled_positions} scheduled positions answered, "
+                f"{record.unanswered_positions} unanswered"
+            )
+        if not run.findings_denominators:
+            add("- no provider stated a denominator, so this says nothing")
+        add("")
+        # The same never-merged sentence the agreement table carries, for the same
+        # reason: this is the section that hands a reader both operands.
+        add(
+            "These denominators are per provider and are not addable. A position "
+            "one provider answered is not a position the other answered, and no "
+            "figure in this report combines them."
+        )
         add("")
     for finding in run.findings:
         add(f"### Slot {finding.slot} — `{finding.verdict.value}` at `{finding.provider}`")
