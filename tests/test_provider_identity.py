@@ -266,3 +266,88 @@ class SilenceIsNeverFilledByAnotherProviderTests(unittest.IsolatedAsyncioTestCas
             item for item in run.tally.indeterminate_outcomes if item.slot == target
         )
         self.assertIs(outcome.combined_inference, ExistenceInference.INDETERMINATE)
+
+
+class OnlyAuditedProvidersReachTheClassificationTests(unittest.TestCase):
+    """A separate type is a label until something checks it.
+
+    `L14`'s corroboration record needs to be structurally incapable of raising a
+    coverage figure. The obvious construction -- its own class, no `covers()` --
+    is enforced by nothing: `classify_epoch` is annotated
+    `Sequence[ProviderCollection]`, Python checks annotations at no point, and
+    everything the classifier reaches for is `provider` and `state_at`.
+
+    Measured before the refusal existed: a record for
+    `api.mainnet-beta.solana.com` was accepted, appeared in `provider_coverage`
+    with 32 covered positions, and drove every position to `EXISTS`. It would have
+    been a label on a ledger where every label has been bypassed.
+    """
+
+    def _tally(self, collections):
+        from slot_audit.audit import classify_epoch
+        from slot_audit.negative_controls import build_simulated_epoch
+
+        epoch = build_simulated_epoch()
+        produced = set(epoch.produced_slots)
+
+        class GroundTruthStub:
+            verified = True
+            headers: dict[int, object] = {}
+
+            def is_produced(self, slot: int) -> bool:
+                return slot in produced
+
+        return classify_epoch(
+            spec=epoch.spec,
+            ground_truth=GroundTruthStub(),
+            collections=collections,
+            denominator_policy="all_scheduled_positions",
+        )
+
+    def test_a_duck_typed_corroboration_record_is_refused(self) -> None:
+        from slot_audit.audit import ProviderSlotState
+
+        class CorroborationRecord:
+            """Has exactly what the classifier reaches for, and nothing else."""
+
+            provider = "api.mainnet-beta.solana.com"
+
+            def state_at(self, slot: int) -> ProviderSlotState:
+                return ProviderSlotState.PRESENT
+
+        with self.assertRaises(AuditError) as caught:
+            self._tally([CorroborationRecord()])
+
+        message = str(caught.exception)
+        self.assertIn("CorroborationRecord", message)
+        self.assertIn("nobody audited", message)
+
+    def test_a_foreign_record_beside_real_collections_is_refused(self) -> None:
+        """The dangerous shape: not instead of the providers, but alongside them."""
+
+        from slot_audit.audit import ProviderSlotState
+
+        class CorroborationRecord:
+            provider = "api.mainnet-beta.solana.com"
+
+            def state_at(self, slot: int) -> ProviderSlotState:
+                return ProviderSlotState.PRESENT
+
+        real = _collection("provider-a", (_range("provider-a", 100, 105),))
+
+        with self.assertRaises(AuditError) as caught:
+            self._tally([real, CorroborationRecord()])
+
+        self.assertIn("alongside 1 provider collection", str(caught.exception))
+
+    def test_real_collections_alone_still_classify(self) -> None:
+        """Assert the corpus: the refusal is not refusing everything."""
+
+        tally = self._tally(
+            [
+                _collection("provider-a", (_range("provider-a", 100, 105),)),
+                _collection("provider-b", (_range("provider-b", 100, 105),)),
+            ]
+        )
+
+        self.assertEqual(set(tally.provider_coverage), {"provider-a", "provider-b"})

@@ -534,7 +534,37 @@ def classify_epoch(
 
     Counters are accumulated rather than materialized: an epoch has 432,000
     positions and only a handful of them are ever individually interesting.
+
+    **The element type is checked at runtime, because the annotation checks
+    nothing.** `Sequence[ProviderCollection]` is a hint; Python enforces it at no
+    point, and everything this function needs from an element is `provider` and
+    `state_at`. Anything with those two participates fully -- in `provider_coverage`,
+    in `all_covered`, in the combined inference -- and was measured doing so: a
+    third-party record for `api.mainnet-beta.solana.com` was accepted as a
+    provider, credited with 32 covered positions, and drove every position to
+    `EXISTS`.
+
+    That matters because `L14`'s corroboration record is exactly such an object.
+    Giving it its own class and withholding `covers()` would be a *label*, and this
+    project's ledger says every rule left as a label has been bypassed while every
+    rule wired into a refusal has held. So the refusal is here, where the union
+    would actually be formed, rather than in the naming of a type.
     """
+
+    foreign = sorted({
+        type(item).__name__
+        for item in collections
+        if not isinstance(item, ProviderCollection)
+    })
+    if foreign:
+        raise AuditError(
+            f"classify_epoch was given {', '.join(foreign)} alongside "
+            f"{len(collections) - len(foreign)} provider collection(s). Only an "
+            "audited provider's own answers may reach the classification: a "
+            "corroborating record that gets this far is counted as coverage, and "
+            "the epoch's inference is then partly a claim about an endpoint "
+            "nobody audited"
+        )
 
     names = [collection.provider for collection in collections]
     verdict_counts: dict[str, dict[str, int]] = {

@@ -2554,11 +2554,24 @@ enumeration after two hours of spending. From inside the run, diligence and
 laundering look identical. The instrument therefore has to decide once, in
 advance, somewhere that cannot be talked out of it at hour two.
 
-**The design rule is stronger than "do not mix": never compute a cross-provider
-coverage union at all.** Each provider's coverage is its own claim with its own
-denominator. Corroboration is a separate record, separately labelled, and can
-never raise a coverage figure. *If the enumeration ever needs a union to state its
-result, the result is stated wrong.*
+**The design rule is stronger than "do not mix": never compute a
+**cross-provider** coverage union at all.** Each provider's coverage is its own
+claim with its own denominator. Corroboration is a separate record that can never
+raise a coverage figure. *If the enumeration ever needs a cross-provider union to
+state its result, the result is stated wrong.*
+
+**"Cross-provider" is load-bearing and is not a hedge.** One union must exist, and
+it is not written yet because the enumeration loop is not written yet: a single
+provider's own requested ranges, unioned, must tile all 432,000 scheduled
+positions exactly — no gap, no overlap, nothing out of range. That is a
+*per-provider* union and it is required, not tolerated. An earlier phrasing of
+this entry said "never compute a coverage union at all", which reads against it.
+
+The order is what makes that dangerous rather than untidy. By the time anyone
+writes the tiling assertion this entry will be older, committed and quoted, and a
+rule that predates the code it appears to forbid wins arguments it should lose.
+The natural resolution — drop the tiling check for compliance — would delete the
+only control against the failure below.
 
 **Structurally this is [`P11`](#p11--nothing-measured-and-nothing-found-are-the-same-bytes)
 again**, which is what makes it designable rather than merely forbidden: a position
@@ -2596,6 +2609,32 @@ silence is filled by another's answer. That property is currently a consequence 
 how the loop is written and not something asserted; asserting it is this branch's
 work.
 
+**There is a sixth producer of "the enumeration did not cover the epoch", and it
+is categorically unlike the other five.** The `P12` mapping for this branch is
+gap, overlap, out-of-range position, failed batch, provider hole — five guards
+converging on one observable. The sixth is **a chunking bug in this tool**.
+
+The two audited endpoints have incompatible ceilings: one accepts six positions
+per `getBlocks`, the other five thousand. Their batch boundaries never align, so a
+systematic off-by-one at a batch edge in one provider's chunking produces
+*scattered single-position disagreements* rather than a clean contiguous block —
+which is precisely what a provider hole looks like. The tool would report a
+divergence, cite evidence for it, and seal a finding accusing a provider of a
+defect the tool has.
+
+**That is the worst failure this instrument can produce.** Every other guard
+failing yields a refusal or an indeterminate — the run says less than it wanted
+to. This one yields a *false finding that looks well-evidenced*, which is the only
+outcome that damages someone other than the operator. It is also the only one of
+the six that is not a fact about the world: the other five are things that
+happened to a run, and this one is a thing wrong with the reader.
+
+So it needs a control that runs **before any divergence is interpreted**, and the
+control is the per-provider tiling assertion — each provider's own requested
+ranges checked against the *scheduled set*, never against the other provider.
+Checking one provider's coverage against the other's would fold the sixth cause
+into the fifth, which is the confusion the whole entry exists to prevent.
+
 **First carrier, on `enumeration-claim`, unreviewed.** `ProviderCollection` refuses
 at construction to hold a `RangeResponse` another endpoint answered, so a patched
 hole cannot be filed under the audited provider even by accident. Every
@@ -2609,9 +2648,21 @@ without a provider prefix, `provider_coverage` holds exactly one entry per
 resolved provider, and the five unprefixed combined keys are enumerated by name so
 that a sixth is a decision rather than a drift.
 
-**Open until the enumeration itself exists.** The refusal covers assembly; the
-denominator rule and the separate corroboration record are the rest of this
-branch, and this entry is not discharged by the constructor alone.
+**A separate type is a label until something checks it.** `classify_epoch` is
+annotated `Sequence[ProviderCollection]`, and Python enforces that at no point.
+Everything the classifier needs from an element is `provider` and `state_at`, so
+any object with those two participates fully — measured, not reasoned: a
+third-party record for `api.mainnet-beta.solana.com` was accepted, credited with
+32 covered positions in `provider_coverage`, and drove every position to `EXISTS`.
+Giving the corroboration record its own class and withholding `covers()` would
+therefore be the fourth label on a ledger where every label has been bypassed and
+every refusal has held. `classify_epoch` now refuses a non-`ProviderCollection` at
+the point the union is actually formed.
+
+**Open until the enumeration itself exists.** The refusals cover assembly and
+classification; the per-provider tiling assertion, the denominator rule and the
+corroboration record are the rest of this branch, and this entry is not discharged
+by any of them alone.
 
 ---
 
@@ -3320,7 +3371,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | 2c corrected again | `anchor-before-collection` | — | — | 08-25 | the digest interval's clamp is load-bearing where the guard is observer-scoped, and was untested; the comment claiming both intervals are consulted only when observed is corrected | 592 |
 | the lock on a CAR | `the-lock-on-a-car-is-its-root-cid` | — | — | 08-25 | `U23`; the boundary bundle's required field becomes the officially published root CID, the archive digest becomes optional with its provenance as a field, and the bundle file's own digest is named as a third thing; `L13` reworded to "recorded, not walked", which has a discharge condition; the boundary hash is asserted to have been known before it was derived; `E23` records a harness display limit that had reached the retained record; awaiting review | 602 |
 | the boundary path is walked | `continuity-and-boundary` | — | — | 08-26 | `U24`; `boundary_bundle_path` becomes `packaged` and the bundle ships inside the package, resolved through the loader rather than a path; the run walks it from epoch 99's published root through membership at every level and derives the hash from `entries[-1]`; a missing bundle reaches the gate as `FAIL` rather than `NOT_EVALUATED`; the derived record names which artifact supplied slot 43,200,000's `previousBlockhash`; `L11` and `L13` discharged, the latter by two walks; awaiting review | 630 |
-| provider identity | `enumeration-claim` | — | — | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L14` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 638 |
+| provider identity | `enumeration-claim` | — | — | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L14` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 641 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
