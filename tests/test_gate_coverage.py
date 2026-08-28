@@ -154,6 +154,35 @@ async def _archive_without_the_boundary(directory: Path) -> InstrumentAssessment
     return run.assessment
 
 
+async def _a_chunking_gap(directory: Path) -> InstrumentAssessment:
+    """A defect in THIS TOOL, which is why the scenario has to inject one.
+
+    Every other mandatory gate fails on a fact about the world -- an absent
+    archive, a provider that disagreed, controls that never ran. This one fails
+    only when the enumerator itself is wrong, and `_chunks` tiles correctly, so
+    the scenario patches it to drop one position at a batch edge. That is the
+    real defect shape: an off-by-one that scatters single-position gaps rather
+    than a contiguous block, which is what makes it read as provider holes.
+    """
+
+    from unittest.mock import patch
+
+    from slot_audit import audit as audit_module
+
+    real_chunks = audit_module._chunks
+
+    def chunks_with_an_off_by_one(first: int, last: int, size: int):
+        tiles = real_chunks(first, last, size)
+        if len(tiles) < 2:
+            return tiles
+        start, end = tiles[1]
+        return [tiles[0], (start + 1, end), *tiles[2:]]
+
+    with patch.object(audit_module, "_chunks", chunks_with_an_off_by_one):
+        run = await run_audit(directory=directory, epoch=build_simulated_epoch())
+    return run.assessment
+
+
 async def _unverified_constants(directory: Path) -> InstrumentAssessment:
     epoch = build_simulated_epoch()
     unverified = dataclasses.replace(
@@ -254,6 +283,13 @@ SCENARIOS: tuple[GateFailScenario, ...] = (
         _no_controls,
     ),
     GateFailScenario(
+        "enumeration_tiling",
+        "orchestration",
+        "an off-by-one at a batch edge, which is a defect in this tool rather "
+        "than a fact about the world",
+        _a_chunking_gap,
+    ),
+    GateFailScenario(
         "ground_truth_constants_provenance",
         "orchestration",
         "constants with no stated provenance, which is epoch 100's real state",
@@ -348,7 +384,7 @@ class GateCoverageMetaTests(unittest.TestCase):
             MANDATORY_GATES,
             tuple(spec.gate_id for spec in GATE_REGISTRY if spec.mandatory),
         )
-        self.assertEqual(len(MANDATORY_GATES), 12)
+        self.assertEqual(len(MANDATORY_GATES), 13)
 
     def test_every_registered_gate_states_why_it_exists(self) -> None:
         for spec in GATE_REGISTRY:

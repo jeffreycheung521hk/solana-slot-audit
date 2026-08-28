@@ -3145,6 +3145,36 @@ when its input is empty.
 an enumeration that never ran. An enumeration claim resting on an empty set
 nobody can characterise is this pattern at the scale of the whole instrument.
 
+**The quantifier form of this has a house convention, and it is worth naming as
+one.** `all([])` is `True` and `any([])` is `False`, so a quantifier used as a
+*verdict* over a collection that can empty reports an answer about a measurement
+that never happened. It has bitten twice: `classify_epoch` inferred `ABSENT`
+everywhere with nobody asked, and `enumeration_tiling` would have reported a
+*pass* on a run that enumerated nothing, which `build_gate_in` refused outright.
+
+The convention is `bool(xs) and all(...)`, and it has three precedents rather than
+being invented here — `continuity.py`'s link chain, `audit.py`'s provider states,
+`groundtruth.py`'s trust chain. A bare quantifier over something that can empty
+therefore has a house style to be held against rather than a reviewer's taste.
+
+**But the discriminating question is not "can it be empty".** Two uses look
+identical and need opposite treatment. One *asserts* something about the members —
+"every provider covered this slot", which over no providers is an affirmative claim
+drawn from silence, and is false. The other *excludes* a failure mode —
+`EvidenceVerification.ok` requires `all(shard.ok for shard in self.shards)`, and a
+store with no shards genuinely has no bad shard, so vacuous truth is the right
+answer and a guard would refuse a valid store. A rule that flagged every bare
+quantifier would fire on most of the 27 sites in `src/`, which is [`E27`](#reviewer)
+in the instrument rather than in a finding.
+
+So this is a periodic grep and deliberately not a test: `quantifiers.py` beside
+`inert.py` and `uncollected.py`, three cheap scans whose output needs judgement and
+none of which gate anything. `replay.py`'s `all(step.passed for step in steps)` is
+the near-miss it found — the twin of `groundtruth.py`'s guarded chain, written
+without the guard. **Not a defect:** `steps` is a list literal with four
+unconditional entries. It becomes one the day those entries become conditional,
+which is a named trigger rather than a worry.
+
 **Fifth site, and it is in the tooling rather than the instrument.** `commit.py`
 substitutes a counted test total for a token in a commit message. `REVIEW-LOG`'s
 `E31` then *named* that token in a sentence describing the mechanism, and the
@@ -3372,7 +3402,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | 2c corrected again | `anchor-before-collection` | — | — | 08-25 | the digest interval's clamp is load-bearing where the guard is observer-scoped, and was untested; the comment claiming both intervals are consulted only when observed is corrected | 592 |
 | the lock on a CAR | `the-lock-on-a-car-is-its-root-cid` | — | — | 08-25 | `U23`; the boundary bundle's required field becomes the officially published root CID, the archive digest becomes optional with its provenance as a field, and the bundle file's own digest is named as a third thing; `L13` reworded to "recorded, not walked", which has a discharge condition; the boundary hash is asserted to have been known before it was derived; `E23` records a harness display limit that had reached the retained record; awaiting review | 602 |
 | the boundary path is walked | `continuity-and-boundary` | — | — | 08-26 | `U24`; `boundary_bundle_path` becomes `packaged` and the bundle ships inside the package, resolved through the loader rather than a path; the run walks it from epoch 99's published root through membership at every level and derives the hash from `entries[-1]`; a missing bundle reaches the gate as `FAIL` rather than `NOT_EVALUATED`; the derived record names which artifact supplied slot 43,200,000's `previousBlockhash`; `L11` and `L13` discharged, the latter by two walks; awaiting review | 630 |
-| provider identity | `enumeration-claim` | — | — | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L15` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 653 |
+| provider identity | `enumeration-claim` | — | — | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L15` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 657 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test

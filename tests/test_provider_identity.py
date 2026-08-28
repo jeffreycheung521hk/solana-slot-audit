@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from slot_audit.assessment import GateStatus
 from slot_audit.audit import AuditError, ProviderCollection, RangeResponse
 from slot_audit.evidence import EvidenceRef
 
@@ -488,3 +489,108 @@ class AFindingCitesAnAnswerNotAnAttemptTests(unittest.TestCase):
         collection = _collection("provider-a", (_range("provider-a", 100, 105),))
 
         self.assertIsNone(collection.range_response_for(200))
+
+
+class ATilingDefectStopsFindingsBeingBuiltTests(unittest.IsolatedAsyncioTestCase):
+    """A gate that FAILs at assessment time would be too late.
+
+    By then the findings exist and are sealed, and the artifact carries
+    divergences accusing providers next to a gate saying this tool's own
+    enumeration was defective. A reader can take the first and skip the second,
+    which is the sixth producer landing exactly as designed: a false finding that
+    looks well evidenced.
+
+    `2c` settled the shape. An unverified anchor does not collect and then fail a
+    gate -- it skips collection, issues zero requests, and seals `NO_CONCLUSION`
+    with the gate failing honestly. A tiling defect gets the same structure for
+    the same reason: everything downstream of it is uninterpretable, so nothing
+    downstream is built.
+    """
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+
+    async def _run_with_a_chunking_gap(self):
+        from unittest.mock import patch
+
+        from slot_audit import audit as audit_module
+        from slot_audit.negative_controls import LedgerDefects, build_simulated_epoch
+        from tests.epoch_support import run_audit
+
+        epoch = build_simulated_epoch()
+        real_chunks = audit_module._chunks
+
+        def chunks_with_an_off_by_one(first, last, size):
+            tiles = real_chunks(first, last, size)
+            if len(tiles) < 2:
+                return tiles
+            start, end = tiles[1]
+            return [tiles[0], (start + 1, end), *tiles[2:]]
+
+        # A real, defensible divergence is ALSO present. Without it this test
+        # would pass on a run that had nothing to report anyway.
+        target = epoch.produced_slots[len(epoch.produced_slots) // 2]
+        with patch.object(audit_module, "_chunks", chunks_with_an_off_by_one):
+            return await run_audit(
+                directory=self.tmp_path / "gap",
+                epoch=epoch,
+                defects={"control-a": LedgerDefects(dropped_slots=frozenset({target}))},
+            )
+
+    async def test_no_finding_is_constructed_when_the_tool_did_not_ask_everything(
+        self,
+    ) -> None:
+        run = await self._run_with_a_chunking_gap()
+
+        self.assertEqual(run.findings, ())
+        gate = run.assessment.gate("enumeration_tiling")
+        self.assertIs(gate.status, GateStatus.FAIL)
+        self.assertIn("enumeration_tiling", run.conclusion.blocked_by)
+
+    async def test_the_same_defect_without_the_gap_does_produce_a_finding(self) -> None:
+        """The control. Otherwise the assertion above holds for the wrong reason."""
+
+        from slot_audit.negative_controls import LedgerDefects, build_simulated_epoch
+        from tests.epoch_support import run_audit
+
+        epoch = build_simulated_epoch()
+        target = epoch.produced_slots[len(epoch.produced_slots) // 2]
+
+        run = await run_audit(
+            directory=self.tmp_path / "clean",
+            epoch=epoch,
+            defects={"control-a": LedgerDefects(dropped_slots=frozenset({target}))},
+        )
+
+        self.assertTrue(run.findings)
+        self.assertIs(
+            run.assessment.gate("enumeration_tiling").status, GateStatus.PASS
+        )
+
+    async def test_the_run_says_findings_were_skipped_rather_than_absent(self) -> None:
+        """`P11`: nothing found and nothing looked at must not be the same bytes."""
+
+        run = await self._run_with_a_chunking_gap()
+
+        # `finding_evidence_completeness` is NOT_EVALUATED rather than PASS: its
+        # input was never produced, so there is nothing for it to have checked.
+        self.assertIs(
+            run.assessment.gate("finding_evidence_completeness").status,
+            GateStatus.NOT_EVALUATED,
+        )
+
+    async def test_the_gate_metrics_are_per_provider_and_not_an_average(self) -> None:
+        """A `tiling_completeness` across providers would be the union `L15` forbids."""
+
+        run = await self._run_with_a_chunking_gap()
+        metrics = run.assessment.gate("enumeration_tiling").metrics
+        names = {agreement.provider for agreement in run.provider_agreements}
+
+        self.assertTrue(names)
+        for key in metrics:
+            self.assertTrue(
+                any(key.startswith(f"{name}.") for name in names),
+                f"{key} is a tiling figure with no provider in its name",
+            )

@@ -571,6 +571,7 @@ class SingleAssessmentTests(EpochAuditTestCase):
                 "ground_truth_full_epoch_coverage",
                 "boundary_parent_verified",
                 "per_provider_agreement",
+                "enumeration_tiling",
                 "indeterminate_threshold",
                 "request_budget_respected",
                 "distinct_endpoints",

@@ -66,7 +66,16 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src" / "slot_audit"
 #: the interval passed in small, rather than asserting that some event appeared.
 #: Listing them here rather than widening the set keeps that reasoning visible.
 _EVENTS_A_CLEAN_FIXTURE_RUN_CANNOT_REACH = frozenset(
-    {"header_decode_failed", "collection_skipped", "anchor_digesting", "anchor_parsing"}
+    {
+        "header_decode_failed",
+        "collection_skipped",
+        "anchor_digesting",
+        "anchor_parsing",
+        # Reachable only when this tool's own chunker is wrong, which a fixture
+        # run cannot be without injecting the defect. Its scenario lives in
+        # `test_gate_coverage.py::_a_chunking_gap`, where `_chunks` is patched.
+        "findings_skipped",
+    }
 )
 
 

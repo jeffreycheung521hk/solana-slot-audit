@@ -1467,8 +1467,38 @@ async def run_epoch_audit(
                 )
             provider_headers[provider.name] = headers
 
+        # **Tiling is checked before findings exist, not at assessment time.**
+        # A gate that merely FAILs is too late here: the findings would already be
+        # constructed and sealed, and the artifact would carry divergences
+        # accusing providers next to a gate saying this tool's own enumeration was
+        # defective. A reader can take the first and skip the second, which is the
+        # sixth producer landing exactly as designed -- a false finding that looks
+        # well evidenced.
+        #
+        # `2c` settled this shape for the anchor: an unverified anchor does not
+        # collect and then fail, it skips collection, issues zero requests, and
+        # seals NO_CONCLUSION with the gate failing honestly. A tiling defect gets
+        # the same treatment for the same reason -- everything downstream of it is
+        # uninterpretable, so nothing downstream is built.
+        tiling_defects = {
+            collection.provider: collection.tiling_defects(
+                first_slot=chosen_spec.first_slot, last_slot=chosen_spec.last_slot
+            )
+            for collection in collections
+        }
+        tiling_ok = not any(tiling_defects.values())
+        if collection_performed and not tiling_ok:
+            progress.emit(
+                build_event(
+                    "findings_skipped",
+                    providers_not_tiling=sum(
+                        1 for item in tiling_defects.values() if item
+                    ),
+                )
+            )
+
         findings: tuple[BlockFinding, ...] = ()
-        if collection_performed:
+        if collection_performed and tiling_ok:
             findings, more_indeterminate = await build_findings(
                 tally=tally,
                 ground_truth=ground_truth,
@@ -1542,7 +1572,10 @@ async def run_epoch_audit(
         performed=PerformedPasses(
             collection=collection_performed,
             hash_link_validation=ground_truth.verified,
-            findings=collection_performed,
+            # Findings are not merely empty when tiling fails -- they were never
+            # built. `NO_FINDINGS` over a run that skipped construction is `P11`
+            # exactly: nothing found and nothing looked at, the same bytes.
+            findings=collection_performed and tiling_ok,
         ),
         resolved=resolved,
         spec=chosen_spec,
@@ -2207,6 +2240,56 @@ def build_assessment(
             ),
             evidence=(frozen_inference,),
             metrics=agreement_metrics,
+        )
+    )
+
+    # **Did this tool ask about every scheduled position?** A separate question
+    # from whether the providers answered, and the only one of the six producers
+    # of "the enumeration did not cover the epoch" that is a defect in the reader
+    # rather than a fact about the world. See `L15`.
+    tiling_by_provider = {
+        collection.provider: collection.tiling_defects(
+            first_slot=spec.first_slot, last_slot=spec.last_slot
+        )
+        for collection in collections
+    }
+    tiling_metrics: dict[str, str] = {}
+    for name, defects in sorted(tiling_by_provider.items()):
+        # Provider-prefixed, following `coverage_completeness`. A single
+        # `tiling_completeness` averaged across providers would be a
+        # cross-provider coverage figure wearing a new name, inside the gate
+        # written to prevent exactly that -- the same move as
+        # `combined_inference_denominator`, where laundering arrives in an
+        # aggregate under an existing pattern's authority.
+        tiling_metrics[f"{name}.tiling_defects"] = str(len(defects))
+        tiling_metrics[f"{name}.tiles_the_epoch"] = str(not defects)
+        if defects:
+            tiling_metrics[f"{name}.first_defect"] = defects[0]
+    gates.append(
+        build_gate(
+            "enumeration_tiling",
+            "This tool asked each provider about every scheduled position exactly once",
+            # ANY provider failing fails the gate. Not a rate and not an average:
+            # one provider's ranges tiling correctly says nothing about another's,
+            # and a figure that let them compensate would be the union `L15`
+            # forbids.
+            #
+            # Conjoined with `performed.collection` because `any([])` is False and
+            # would otherwise report a *pass* on a run that never enumerated
+            # anything -- which `build_gate_in` refuses outright, correctly: a gate
+            # that measured nothing has nothing to have passed.
+            passed=performed.collection and not any(tiling_by_provider.values()),
+            evaluated=performed.collection,
+            detail=(
+                "; ".join(
+                    f"{name}: {len(defects)} defect(s), first: {defects[0]}"
+                    for name, defects in sorted(tiling_by_provider.items())
+                    if defects
+                )
+                or "every provider's requested ranges tile the epoch exactly"
+            ),
+            evidence=(frozen_inference,),
+            metrics=tiling_metrics,
         )
     )
 
