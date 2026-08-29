@@ -55,6 +55,7 @@ from .groundtruth import (
     BLOCK_NODE_KIND,
     ENTRY_NODE_KIND,
     EPOCH_NODE_KIND,
+    SUBSET_NODE_KIND,
     ArchivalProbeWindow,
     CarBlockHeaderExtractor,
     ConstantProvenance,
@@ -210,6 +211,7 @@ def build_simulated_epoch(
         if include_boundary_row
         else tuple(headers[slot] for slot in produced_slots)
     )
+    emitted_slots = [header.slot for header in emitted]
     for header in emitted:
         entry_cids: list[Cid] = []
         for index in range(CONTROL_ENTRIES_PER_BLOCK):
@@ -233,7 +235,30 @@ def build_simulated_epoch(
                 ]
             )
         )
-    root_cid = _emit([EPOCH_NODE_KIND, epoch, child_cids])
+    # **Two subsets, both carrying blocks.** The published archive is
+    # Epoch -> Subset -> Block, and epoch 99 has eighteen subsets of roughly
+    # 24,000 slots each. A fixture with one subset would never exercise the
+    # choice of *which* subset covers a slot: it would only prove that a reader
+    # can follow the single link there is -- the same reason each block here
+    # carries three entries rather than one. Two is the smallest number that
+    # makes picking the wrong one possible.
+    halfway = (len(child_cids) + 1) // 2
+    parts = (
+        list(zip(child_cids, emitted_slots, strict=True))[:halfway],
+        list(zip(child_cids, emitted_slots, strict=True))[halfway:],
+    )
+    subset_cids = [
+        _emit(
+            [
+                SUBSET_NODE_KIND,
+                part[0][1],
+                part[-1][1],
+                [cid for cid, _slot in part],
+            ]
+        )
+        for part in parts
+    ]
+    root_cid = _emit([EPOCH_NODE_KIND, epoch, subset_cids])
     car_bytes = encode_car([root_cid], blocks)
 
     # The fixture's probe window is read off the fixture's own skip pattern, the

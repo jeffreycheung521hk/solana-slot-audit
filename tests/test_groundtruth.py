@@ -28,6 +28,7 @@ from slot_audit.groundtruth import (
     EPOCH_100_GROUND_TRUTH,
     EPOCH_NODE_KIND,
     PINNED_EPOCH_GROUND_TRUTH,
+    SUBSET_NODE_KIND,
     ArchivalProbeWindow,
     CarBlockHeaderExtractor,
     EpochGroundTruthSpec,
@@ -47,8 +48,36 @@ def _hash(label: str) -> str:
     return base58_encode(_digest(label))
 
 
-def build_archive(headers: list[GroundTruthHeader], *, epoch: int) -> tuple[bytes, Cid]:
-    """Build a deterministic CAR carrying exactly the supplied headers."""
+def build_archive(
+    headers: list[GroundTruthHeader],
+    *,
+    epoch: int,
+    subsets: int = 2,
+    orphan_blocks: int = 0,
+    phantom_blocks: int = 0,
+    phantom_subsets: int = 0,
+    malformed_subset: bool = False,
+    root_is_a_block: bool = False,
+) -> tuple[bytes, Cid]:
+    """Build a deterministic CAR carrying exactly the supplied headers.
+
+    ``subsets`` splits the blocks the way the published archive does --
+    Epoch -> Subset -> Block, never Epoch -> Block. Two by default, because one
+    would never exercise the choice of which subset covers a slot.
+
+    ``orphan_blocks`` appends block nodes that no subset names: bytes that are in
+    the file, hash correctly and decode as blocks, while the pinned root reaches
+    nothing of them. That is the case reachability exists to catch, and without
+    it the check cannot be shown to do anything.
+
+    The other three malformations are the directions an orphan does not cover.
+    ``phantom_blocks`` has a subset name block CIDs that are not in the file --
+    the root reaching further than the derivation read. ``phantom_subsets`` has
+    the epoch node name a subset that is not in the file. ``malformed_subset``
+    puts something that is not a list of links where the links belong.
+    ``root_is_a_block`` declares a block node as the archive's root, so the root
+    is present and content-addressed and still names no subsets.
+    """
 
     blocks: list[CarBlock] = []
     child_cids: list[Cid] = []
@@ -80,7 +109,52 @@ def build_archive(headers: list[GroundTruthHeader], *, epoch: int) -> tuple[byte
                 ]
             )
         )
-    root_cid = emit([EPOCH_NODE_KIND, epoch, child_cids])
+    for index in range(orphan_blocks):
+        # A well-formed block that no subset will name. It is emitted after the
+        # real ones so slot ordering stays plausible to the extractor.
+        slot = headers[-1].slot + 1 + index
+        orphan_entries = [
+            emit([ENTRY_NODE_KIND, 12_500, _digest(f"orphan/{slot}"), []]),
+        ]
+        emit(
+            [
+                BLOCK_NODE_KIND,
+                slot,
+                [[0, -1]],
+                orphan_entries,
+                [headers[-1].slot, 1_603_254_141, None],
+                Cid(1, RAW_CODEC, 0x00, b""),
+            ]
+        )
+
+    width = (len(child_cids) + subsets - 1) // subsets
+    groups = [child_cids[start : start + width] for start in range(0, len(child_cids), width)]
+    if phantom_blocks:
+        # CIDs of nodes that were never emitted: the root reaches further than
+        # the file goes.
+        groups[0] = [
+            *groups[0],
+            *(
+                Cid.for_data(cbor_encode([BLOCK_NODE_KIND, -1, index]))
+                for index in range(phantom_blocks)
+            ),
+        ]
+    subset_cids = [
+        emit(
+            [SUBSET_NODE_KIND, 0, 0, "not-a-list-of-links" if malformed_subset else group]
+        )
+        for group in groups
+        if group
+    ]
+    subset_cids += [
+        Cid.for_data(cbor_encode([SUBSET_NODE_KIND, index, index, []]))
+        for index in range(phantom_subsets)
+    ]
+    root_cid = emit([EPOCH_NODE_KIND, epoch, subset_cids])
+    if root_is_a_block:
+        # The declared root is a block node: present, content-addressed, and
+        # naming no subsets at all.
+        root_cid = child_cids[0]
     return encode_car([root_cid], blocks), root_cid
 
 
@@ -330,6 +404,7 @@ class SuccessfulDerivationTests(DerivationTestCase):
                 "car_root_cid",
                 "car_block_integrity",
                 "car_root_block_present",
+                "car_root_reachability",
                 "car_file_stable",
                 "in_range_only",
                 "unique_slots",

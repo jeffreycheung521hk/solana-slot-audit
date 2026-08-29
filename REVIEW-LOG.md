@@ -1644,6 +1644,114 @@ it is checkable.
 
 **Verdict.** `Fixed`.
 
+### U21 — Ground truth was whatever block-shaped bytes the file contained
+
+**Claim.** The archive is bound to the pinned root: the derivation checks that
+the declared root CID matches and that the root block is present. *Source: the
+`car_root_cid` and `car_root_block_present` trust steps in `derive_ground_truth`,
+and trust-chain step 2 of the module docstring of `src/slot_audit/groundtruth.py`.*
+
+**Attacked.** `read`, then `executed` — the real node shape was read off the four
+published nodes of `epoch-99-boundary-path.car`, and an archive carrying a block
+node that nothing links to was put through `derive_ground_truth`.
+
+**Failure.** Two claims were being run together. Content addressing establishes
+that each section is the bytes its CID names; it establishes nothing about
+whether the *root* reaches that section. A CAR is a bag of blocks with a declared
+root, so a block can sit in the file, hash correctly, decode as a `Block`, and be
+named by nothing — and this reader dispatches on node kind alone
+(`git show 03d1b52:src/slot_audit/groundtruth.py | grep -c "elif kind == BLOCK_NODE_KIND:"`
+→ `1`), so it extracts that block as ground truth. What the root check actually
+asked was whether the root block was *present*
+(`grep -c "the declared root block is not in the archive"` → `1`), and the census
+behind it holds one boolean:
+
+    class _StreamCensus:
+        blocks: int = 0
+        root_seen: bool = False
+
+"In the file" and "in the DAG" are different claims and only the second is what a
+pinned root vouches for. The fixture could not have caught it, because the
+fixture did not have the archive's shape: it linked the epoch node straight to
+blocks
+(`git show 03d1b52:src/slot_audit/negative_controls.py | grep -c "EPOCH_NODE_KIND, epoch, child_cids"`
+→ `1`) and this build had no notion of the intervening layer at all
+(`grep -c "SUBSET_NODE_KIND"` → `0`), while the published archive is
+Epoch → Subset → Block. That is
+[`P1`](#p1--tidy-fixtures-hide-the-defects-that-matter) once more, and in the
+same direction as the defect for the third time.
+
+**Fixed.** Not in merged history. On branch `reachability-from-the-pinned-root`,
+which branches from `49d0f74` and is unreviewed. The extractor records the edges
+it passes over — which subsets an epoch node names, which blocks a subset names,
+and which block nodes produced a header — and `car_root_reachability` holds the
+two sets against each other after the pass. Both directions fail: a derived block
+no subset names is a block the archive contains but does not claim, and a named
+block the derivation never read is a hole in the pass. `build_simulated_epoch`
+now writes **two** subsets, both carrying blocks, for the reason each block
+carries three entries: one subset would never exercise the choice of which
+subset covers a slot, only the following of the single link there is.
+`tests/data/epoch-99-boundary-path.car` joins the suite — 394,514 bytes of
+published archive carrying Epoch(99, 18 subsets), Subset[43,190,077..43,199,999]
+with 9,345 block links, the boundary Block and its last Entry, verbatim with
+their original CIDs. Verify: `tests/test_reachability.py` (nine tests), of which
+`test_an_orphan_block_stops_the_derivation` is the one that establishes the check
+does anything — on a correctly linked fixture, "every derived block is reachable"
+holds however the check is written, including not at all — and
+`tests/test_epoch99_boundary_path.py` (eight tests), which pins the artifact's
+digest and asserts its declared root is the string Old Faithful publishes.
+
+**Four of the ways this can fail were claimed before they were tested.** The
+first sweep killed the orphan case and left four alive: a subset naming blocks
+the file does not contain, an epoch node naming a subset that is not there, a
+root that is present and content-addressed and still names no subsets, and a
+subset whose links field is not a list. Each is now a fixture malformation and a
+test. The last of those is why `_links_of` raises instead of returning an empty
+tuple: an empty tuple would make every block under that subset unreachable and
+fail the run as "the archive contains blocks it does not claim", when what
+actually happened is that the pinned schema stopped describing the file.
+
+**Residual.** **The check costs memory, and that is a deliberate trade.** An
+epoch node is written last in both archives measured so far, so a reader checking
+reachability as it went would have to find that node before it could judge the
+block at section #474 — two passes, and roughly 1.7 hours again on a 62.9 GB
+archive. Accumulating the edges and comparing at the end keeps one pass at a cost
+of about 30 MB for a real epoch, every block CID held twice over. That is far
+more than the one-slot entry buffer the derivation is otherwise bounded by, and
+enormously less than reading the file twice. It also does not depend on where the
+epoch node sits: last is an observation about two files, not a guarantee.
+
+**The rule was executed on published bytes of both epochs by the review on
+2026-08-25, and found no orphan.** Not re-derived here; the record and both tools
+are in `~/Downloads/solana-slot-audit-2026-08-24/epoch99-recon/REACHABILITY-ON-REAL-BYTES.md`.
+Over the 268 MB tail of each archive: epoch 99, 809,002 content-addressed
+sections, 18 subsets naming 417,345 blocks; epoch 100, 761,970 sections, 17
+subsets naming 402,076 blocks, every payload hashing to its own CID and nothing
+undecodable. Block nodes in either window named by no subset in it: **zero**.
+Epoch 100's seventeen subsets tile 43,200,000-43,631,999 with no gap and no
+overlap, and the counts they imply — 432,000 positions, 402,076 blocks, 29,924
+skipped — equal the pinned constants, which makes the archive's own DAG a third
+independent source for them after the source literals and `100.slots.txt`.
+
+What that does **not** establish, and the distinction is the one
+[`P7`](#p7--a-test-named-after-a-claim-becomes-evidence-for-the-claim) is about.
+A subset naming 402,076 CIDs is not 402,076 derivable headers: between the two
+sit every block decoding, its last entry being present in the buffer, and the
+parent chain linking. The mandatory `produced_block_count` gate demands exactly
+402,076 derived headers, so its *necessary* condition is now known to hold before
+a run starts — and nothing more than that. Reading "the count matches" as "the
+anchor will pass" would be counting a structural claim as a derivation result.
+
+What remains uncovered is the other 99.5% of each file: those block nodes were
+not individually read. Their CIDs must fall inside the 402,076 now known, which
+is a real constraint and not a check — **a subset naming a CID does not establish
+that the node exists in the file or that it decodes.** That is the neighbour of
+[`L12`](#l12--the-single-pass-derivation-has-not-been-run-over-a-whole-archive),
+and it is what a full pass would close. The new fixture is one path through one
+archive; it establishes shape, not epoch 99.
+
+**Verdict.** `Fixed`.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -1882,6 +1990,17 @@ precede its block is a `GroundTruthError` naming the buffering assumption, so a
 violation stops the derivation rather than producing a wrong blockhash. The cost
 claim is therefore an extrapolation and the correctness claim is not. Delete this
 entry when a full derivation has been run and its census recorded.
+
+**Narrowed on 2026-08-25, not lifted.** The review read the 268 MB tail of both
+published archives and found the structure sound: 761,970 content-addressed
+sections for epoch 100 and 809,002 for epoch 99, nothing undecodable, and every
+block node named by a subset — see
+[`U21`](#u21--ground-truth-was-whatever-block-shaped-bytes-the-file-contained).
+That establishes what the archive *claims* about itself, over roughly half a
+percent of it. It does not derive a single blockhash outside the 1,336-section
+fixture, and the property this entry is about — that a block's entries always
+precede it, so one slot's buffer suffices — is still executed over three blocks
+of 402,076.
 
 ### L13 — A boundary bundle's artifact digest is recorded, not verified
 
@@ -2333,6 +2452,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | transport and provider capabilities | `transport-and-provider-capabilities` | — | — | 08-24 | `U16`, `U17`, `U18`, `E21`; error codes read from non-2xx answers, `getBlocks` batch size becomes a per-provider capability, the preflight window is pinned to the audited epoch; awaiting review | 507 |
 | gate status is three-valued | `gate-status-not-evaluated` | — | — | 08-24 | `U19`; a gate whose subject never happened says so in its own word, blocks while mandatory, and is never listed among the gates that failed; the criterion is whether its input was produced, not whether the input is empty; awaiting review | 527 |
 | the derivation record | `the-record-says-what-the-derivation-did` | — | — | 08-24 | `U20`; retention becomes one funnel outside the fourteen early exits, the record carries the trust chain and the census, `derived_row_count` counts what it wrote, the always-true boundary step leaves the chain, and both passes read one descriptor; discharges `L14`; awaiting review | 549 |
+| reachability from the pinned root | `reachability-from-the-pinned-root` | — | — | 08-25 | `U21`; a block the root does not reach is no longer ground truth, the fixture gains the Subset layer the published archive has, and 394,514 real bytes of epoch 99's boundary path join the suite; awaiting review | 566 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
