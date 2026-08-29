@@ -486,6 +486,59 @@ commits beneath it**, which is the silent-cargo case and the one place the rule
 needs help.
 
 
+## The six original commits — `changes requested`, 2026-08-24
+
+**Reviewed state:** `03d1b52` (`45f7485..03d1b52`, six commits: `1f0c276`,
+`4044de7`, `8a529d6`, `8d3b0ef`, `578168b`, `03d1b52`)
+**Verdict:** `CHANGES REQUESTED`
+**Recorded:** 2026-08-29, transcribed from
+`~/Downloads/solana-slot-audit-2026-08-24/NEXT-SESSION-PROMPT.md`, which was
+written 2026-08-24.
+
+**Provenance, on the same terms as the four above.** Transcribed by the *author*
+from a document outside the repository, so the transcription and the reviewed work
+share an author. The source is a task prompt rather than a review report — it
+records the verdict and the located defects in order to commission the work, which
+is why it survives at all. It is transcribed here so **the exception is citable
+from inside the repository** instead of resting on a file in someone's Downloads
+directory that no reader of `main` can see.
+
+The suite stood at **484 passing, ruff clean** at `03d1b52`.
+
+### The defects located, verbatim in substance
+
+| Where | What |
+| --- | --- |
+| `transport.py:388-392` | JSON-RPC `error.code` read **only from 2xx**. Any non-2xx became `error_message = f"HTTP {status}"` with `error_code = None`, so QuickNode's `-32615` and its explanatory message were recorded as "no RPC error code and no result". `is_retryable()` never saw such codes. The retained bytes still carried them. |
+| `preflight.py:1131` | `validate_window` enforced `MIN_PROBE_WINDOW_SLOTS = 8`; the deterministic archival window is 6 positions, so either the constant changes or the archival probe must not go through `validate_window`. |
+| `audit.py` (chunking) | `chunk_size` a single global, so both providers got one value and QuickNode's limit of 6 would have forced Helius into 72,000 calls too. |
+| `groundtruth.py` (`predecessor_boundary_row`) | Appended `passed=True` unconditionally, reporting a count that may be zero and asserting nothing. Recorded as `L14`. |
+| `derived_row_count` | Over-counts by one row. Marked in the source as *not yet investigated* — to be confirmed rather than taken. |
+| `audit.py:853-869` | `_hash_link_population` already implemented neighbour selection for `findings_and_adjacent`. Marked **do not rewrite**. |
+
+Also recorded there: `recent_range_enumeration` probed *recent* slots while the
+audit reads *historical* ones — testing the wrong epoch's behaviour.
+
+### What this verdict does and does not have
+
+**It has no accounting and no mutation record.** There is no suite figure taken at
+the reviewed state by the reviewer, no toolchain named, no sweep, and no
+provenance assertion. By the standard the four verdicts above meet it is a list of
+located defects and a verdict word.
+
+**It was answered, and that is not the same as discharged.** The correction stack —
+branches 1 through 3 — is the response to it, and every defect in the table has a
+branch that addresses it. That is a good argument that *the stack as a whole*
+answers the verdict. It is **not** an argument that a verdict on branch 1 is a
+verdict on the six commits beneath it, and the merge does not get to claim it is.
+
+So the six enter merged history under branch 1's merge with their chronology rows
+reading `Reviewed = —`, and that merge message says so explicitly. Running suites
+does not fix it: what they lack is a review, not a measurement — the distinction
+that let row 591 be closed by execution and leaves these six where they are.
+
+---
+
 ### What remains an exception, and it is the operator's to price
 
 The six original commits under branch 1 — `1f0c276`, `4044de7`, `8a529d6`,
