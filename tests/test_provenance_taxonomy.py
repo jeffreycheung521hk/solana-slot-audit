@@ -493,3 +493,29 @@ class ThePersonReadingTheReportSeesTheClassesTests(
 
         self.assertNotIn(stale.provenance_class, PROVENANCE_CLASSES)
         self.assertIsNone(PROVENANCE_CLASSES.get(stale.provenance_class))
+
+
+class TheFlipCarriesItsEvidenceTests(unittest.TestCase):
+    """The one change here that fails UNSAFE, so its own guards are tested.
+
+    Every other guard on this branch, when wrong, makes the instrument refuse.
+    A wrong flip of `verified_against_archive` produces a well-evidenced false
+    conclusion instead — so the refusal that stops a bare flip, and the
+    round-trip that keeps the citation attached to a sealed run, both need
+    something asserting them. Neither did: `f01` and `f06` survived the first
+    sweep of this commit.
+    """
+
+    def test_a_flip_that_does_not_say_what_verified_it_is_refused(self) -> None:
+        with self.assertRaises(GroundTruthError) as caught:
+            ConstantProvenance(
+                source="somewhere",
+                verified_against_archive=True,
+                note="",
+                verified_by="   ",
+                constants=(
+                    PinnedConstant("car_sha256", MEASURED_ARTIFACT_FACT, "hashed"),
+                ),
+            )
+
+        self.assertIn("without saying what verified it", str(caught.exception))

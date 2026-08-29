@@ -303,6 +303,12 @@ def build_simulated_epoch(
                 "repository"
             ),
             verified_against_archive=True,
+            verified_by=(
+                "the archive bytes this function had just written, in this "
+                "process. Tautological, and honestly so: the fixture measures "
+                "its own output and says that is what verified it, rather than "
+                "claiming an archive verified it"
+            ),
             note=(
                 "The digest and root CID are computed from the archive bytes that "
                 "were just built, so they describe this archive by construction."

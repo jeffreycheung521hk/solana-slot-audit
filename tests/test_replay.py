@@ -891,6 +891,46 @@ class AnchorReconstructionTests(ReplayTestCase):
         self.assertEqual(spec.epoch, epoch.spec.epoch)
         self.assertIn("not pinned", origin)
 
+    async def test_an_unpinned_epoch_keeps_its_provenance_citation(self) -> None:
+        """A citation that does not survive the trip is not carried by the
+        sealed artifact, which is the only copy anybody reads afterwards.
+
+        `verified_against_archive` is the one flag here that fails unsafe, and
+        `verified_by` is what a reader checks it against. A mutation replacing
+        the read-back with a constant survived until this existed.
+        """
+
+        run, epoch, _target = await self._sealed_run()
+
+        spec, _origin = reconstruct_spec(run.evidence_root)
+
+        self.assertTrue(epoch.spec.provenance.verified_by.strip())
+        self.assertEqual(
+            spec.provenance.verified_by, epoch.spec.provenance.verified_by
+        )
+
+    async def test_a_pinned_epoch_refuses_a_disagreeing_citation(self) -> None:
+        """Editing the citation alone must not replay as though it agreed.
+
+        The pinned-spec equality check covers the whole record, so a run sealed
+        under a different account of what verified it is refused rather than
+        replayed. Separate from the epoch-number case below because it is a
+        different edit: that one claims to be another epoch, this one keeps the
+        epoch and rewrites the evidence.
+        """
+
+        run, _epoch, _target = await self._sealed_run()
+        record_path = next(
+            (run.evidence_root / "artifacts").glob("ground-truth-epoch-*-derivation.json")
+        )
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record["spec"]["epoch"] = 100
+        record["spec"]["provenance"]["verified_by"] = "a much nicer story"
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+
+        with self.assertRaisesRegex(ReplayError, "disagrees"):
+            reconstruct_spec(run.evidence_root)
+
     async def test_a_pinned_epoch_refuses_a_disagreeing_record(self) -> None:
         """An edited derivation record cannot relax a pinned specification."""
 

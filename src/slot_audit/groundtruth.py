@@ -581,6 +581,13 @@ class ConstantProvenance:
     source: str
     verified_against_archive: bool
     note: str
+    #: What makes `verified_against_archive` true, named in a field rather than
+    #: argued in a note. Required non-empty when the flag is set: this is the one
+    #: change on this branch that fails UNSAFE -- every earlier guard, when
+    #: wrong, made the instrument refuse, while a wrong flip here produces a
+    #: well-evidenced false conclusion. A conclusion that flips must say in a
+    #: field what flipped it.
+    verified_by: str = ""
     #: One entry per pinned field of the spec this provenance belongs to, each
     #: naming the class its claim is made under. A spec's constants do not share
     #: one class -- epoch 100's root CID is published, its counts are derived and
@@ -597,6 +604,13 @@ class ConstantProvenance:
                     "record; two classes for one value is no class"
                 )
             seen.add(constant.name)
+        if self.verified_against_archive and not self.verified_by.strip():
+            raise GroundTruthError(
+                "provenance claims verified_against_archive without saying what "
+                "verified it; the flip from refusing to concluding is the one "
+                "change here that fails unsafe, so it carries its evidence in a "
+                "field or it does not happen"
+            )
         if self.verified_against_archive and not self.constants:
             raise GroundTruthError(
                 "provenance claims verified_against_archive with no constants "
@@ -610,6 +624,7 @@ class ConstantProvenance:
             "source": self.source,
             "verified_against_archive": self.verified_against_archive,
             "note": self.note,
+            "verified_by": self.verified_by,
             "constants": [constant.to_payload() for constant in self.constants],
         }
 
@@ -816,7 +831,50 @@ EPOCH_100_GROUND_TRUTH = EpochGroundTruthSpec(
             "has no published counterpart and was measured against a full copy of "
             "the archive on a rented machine on 2026-08-24"
         ),
-        verified_against_archive=False,
+        verified_against_archive=True,
+        verified_by=(
+            "THE PROVENANCE OF THE CONSTANTS, WHICH IS WHAT THIS FLAG IS ABOUT "
+            "-- not the run's chain, which does not carry it. Eleven of the "
+            "twelve pinned fields trace to Old Faithful by a route a reader of "
+            "this repository can re-perform against bytes it ships: the root CID "
+            "decoded from metadata.yaml, the counts and bounds derived from "
+            "100.slots.txt, the probe window read off that list, the slot list's "
+            "own name, and the schema at a69a0d2e. Each carries its class and "
+            "its evidence in constants below, and "
+            "tests/test_published_manifest.py re-performs the reconciliations "
+            "rather than recording them. "
+            "THE TWELFTH IS car_sha256 AND IT DOES NOT TRACE ANYWHERE, because "
+            "Old Faithful publishes no digest -- asserted by a test that fails "
+            "the day one appears. "
+            "AN ARGUMENT THIS FLAG DOES NOT MAKE, recorded because an earlier "
+            "draft of this field made it and it is wrong: that the run's chain "
+            "proves the archive is the publisher's by content addressing. The "
+            "chain does check the archive's header and root node against the "
+            "pinned root CID, which is published -- but that check sits AFTER "
+            "the sha256 check and cannot fire independently of it. If the digest "
+            "matches, the bytes are the copy hashed on 2026-08-24, so the header "
+            "and every block match necessarily. On a spec whose digest and root "
+            "describe the same archive the root check can never fail, and a "
+            "check that cannot fail proves nothing about the archive. "
+            "WHAT THE ROOT CHECK IS ACTUALLY FOR, which is narrower and real. "
+            "It is not evidence about the archive; it is a constraint on the "
+            "PINS. Without it, someone holding archive X edits car_sha256 to X's "
+            "digest -- ONE edit, the run accepts X, and the manifest "
+            "reconciliation still passes because car_root_cid was never touched. "
+            "With it they must edit car_root_cid too, and that second edit is "
+            "the one tests/test_published_manifest.py refuses, because that CID "
+            "is published and reconciled against shipped bytes. The check "
+            "converts one undetected edit into two, the second of which is "
+            "detected. Both halves are true at once: it establishes nothing "
+            "about what it examines, and it still forces an attacker off the "
+            "undetected path. "
+            "WHAT THIS FLAG DOES NOT SAY: that the archive has been fully "
+            "parsed (it has not -- L12), that the SHA-256 was checked against "
+            "any published counterpart (there is none), that the 2026-08-24 "
+            "fetch matches what the CDN serves today, or that a passing run "
+            "establishes anything about the archive beyond its being "
+            "byte-identical to that copy."
+        ),
         note=(
             "THE ORIGINAL NOTE HERE WAS TRUE WHEN WRITTEN AND IS NOW FALSE. It "
             "said no citation existed and that nobody had held the archive, so "

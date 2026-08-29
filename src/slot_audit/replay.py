@@ -276,6 +276,7 @@ def reconstruct_spec(evidence_dir: str | Path) -> tuple[EpochGroundTruthSpec, st
                 provenance_payload.get("verified_against_archive", False)
             ),
             note=str(provenance_payload.get("note", "")),
+            verified_by=str(provenance_payload.get("verified_by", "")),
             # Read back rather than defaulted to empty. The classes are sealed
             # per constant, so a run sealed under a different classification
             # than this build pins fails the equality check below instead of

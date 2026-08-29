@@ -207,8 +207,11 @@ class PublishedEpoch100Tests(unittest.TestCase):
 
         provenance = EPOCH_100_GROUND_TRUTH.provenance
 
-        # Still blocked, and for one reason rather than four.
-        self.assertFalse(provenance.verified_against_archive)
+        # No longer blocked -- and the residual is what this test now guards,
+        # because the flag going true is what makes a stale note dangerous
+        # rather than merely wrong.
+        self.assertTrue(provenance.verified_against_archive)
+        self.assertIn("car_sha256", provenance.verified_by)
 
         # The source names the artefacts, so each reconciliation is re-runnable
         # rather than recorded.

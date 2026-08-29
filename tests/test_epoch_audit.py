@@ -225,16 +225,57 @@ class ConstantProvenanceGateTests(EpochAuditTestCase):
         self.assertIn("ground_truth_constants_provenance", summary)
         self.assertIn("The pinned constants below are unverified", summary)
 
-    def test_the_shipped_epoch_100_constants_are_unverified_today(self) -> None:
-        """Pins the repository's actual state: epoch 100 cannot conclude."""
+    def test_the_shipped_epoch_100_constants_now_trace_to_the_publisher(self) -> None:
+        """The flip, and the four things it must keep saying afterwards.
+
+        This test previously asserted the opposite and said "if this ever passes,
+        the constants were verified -- update the README status block and this
+        test together". That is what happened, and this is the other half.
+
+        The flip is the one change on this branch that fails UNSAFE. Every guard
+        before it, when wrong, made the instrument refuse; a wrong flip here
+        produces a well-evidenced false conclusion. So the assertions below are
+        not that the flag is true -- they are that it still says what it does not
+        cover.
+        """
 
         from slot_audit.groundtruth import EPOCH_100_GROUND_TRUTH
 
-        self.assertFalse(
-            EPOCH_100_GROUND_TRUTH.provenance.verified_against_archive,
-            "if this ever passes, the constants were verified -- update the README "
-            "status block and this test together",
-        )
+        provenance = EPOCH_100_GROUND_TRUTH.provenance
+
+        self.assertTrue(provenance.verified_against_archive)
+
+        # 1. It cites what verified it, in a field rather than in prose.
+        self.assertTrue(provenance.verified_by.strip())
+
+        # 2. It names the constant that traces nowhere, rather than rounding
+        #    eleven of twelve up to twelve.
+        self.assertIn("car_sha256", provenance.verified_by)
+        self.assertIn("DOES NOT TRACE", provenance.verified_by)
+
+        # 3. It names what carries the anchor instead: the published root CID,
+        #    which `derive_ground_truth` requires the archive's header to match.
+        self.assertIn("root CID", provenance.verified_by)
+
+        # 4. It states its own limits -- held is not parsed, no published digest
+        #    exists, and the fetch is a fetch from a day.
+        self.assertIn("WHAT THIS FLAG DOES NOT SAY", provenance.verified_by)
+        self.assertIn("L12", provenance.verified_by)
+
+        # 5. It keeps the argument it does NOT make, so a reader who reasons
+        #    their way to "surely the root chain proves it is the publisher's"
+        #    finds the refutation where they arrive rather than reconstructing
+        #    it. This assertion is a PRESENCE CHECK ON PROSE, not a behavioural
+        #    guard: it proves the refutation is there and cannot prove it is
+        #    true. Recorded as a different kind of evidence from the others
+        #    above, which fail when behaviour changes.
+        self.assertIn("AN ARGUMENT THIS FLAG DOES NOT MAKE", provenance.verified_by)
+
+        # 6. And it keeps the narrower claim that replaced the refuted one: the
+        #    root check constrains the PINS rather than evidencing the archive.
+        #    Also a presence check on prose.
+        self.assertIn("WHAT THE ROOT CHECK IS ACTUALLY FOR", provenance.verified_by)
+        self.assertIn("one undetected edit into two", provenance.verified_by)
 
     def test_a_verified_provenance_passes_the_same_gate(self) -> None:
         """The gate must be capable of passing, or it proves nothing."""
