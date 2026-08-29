@@ -3560,6 +3560,19 @@ autobiography, not a review record.
 
 **The method rule that survives all of it, three times for three:** an identical-set finding is resolved by a code-level argument, never by the set identity itself. `n10`/`n11` and `m12b`/`m12c` by naming the separating state; `r05`/`r06` by finding that `facts.census` has one writer and one reader. The sets were the prompt every time and the proof none of them, which is why no conclusion moves when the figures do. Found by the reviewer reproducing branch 1, where a mutant whose only evidence was three subtest assertions was reported a survivor and was a kill.
 
+**And that remedy turned out to be load-bearing for a later finding's
+verification, which is the first time in this engagement that has happened.**
+Branch 5's fix round answers the reviewer's relabel attack --
+`EPOCH_99_ROOT_CID` from published to measured -- and the test that kills it is a
+`subTest` loop over the constants, one per name. Measured on the sweep's own
+logs: `a01` and `a02` each emit **zero** `FAILED` lines and exactly one
+`SUBFAILED`. Under the parser as it stood before the branch-1 fix, both were
+red-but-unattributed, and `survived` being `status != "killed"` would have
+counted the flagship mutation of the round -- the one criterion 1 names, the one
+the reviewer proposed, the one the whole finding is about -- as a **survivor**.
+The fix round would have read as a failure. That is the concrete answer to
+whether reproducing a months-old sweep was worth the time.
+
 The second pair is worth stating precisely rather than dramatically. Both mutants dying only to an orchestrator-level test means that gate has no direct test. That is not a hole today — mutate the gate and something catches it. It is a hole one refactor away: the day the orchestrator stops routing through that gate, the gate is untested and nothing says so. It is `P6`-shaped and it is not `P6`, because [`t07`](#u22--the-cheapest-way-to-fail-was-the-last-thing-the-run-tried) was a mutation caught by *nothing* and this is one caught only indirectly. Latent, not open.
 
 **Why one sweep overlapped and the other did not is plan composition, not care.** Branch 1 attacked each guard once and produced 15 distinct sets from 15 mutants. `44235c0` deliberately attacked one condition two ways — the two capability replacements are two spellings of "the capability is wrong" by construction — and produced overlap by design. So the overlap rate is a property of how a plan is written and is predictable before any of it runs, which means the check belongs at planning time and not only afterwards. The harness README carried `14/16` and `15/16` side by side without saying they describe different passes; corrected there too |

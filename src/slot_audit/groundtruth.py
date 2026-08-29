@@ -370,9 +370,22 @@ PROVENANCE_CLASSES: Mapping[str, ProvenanceClass] = {
 class PinnedConstant:
     """One pinned value, the class its claim is made under, and its evidence.
 
-    **The class names the strongest route a reader of THIS repository can
-    re-perform.** That rule, not a judgement call per constant, is what decides
-    the hard cases, and it decides them the same way twice.
+    **Two rules, in this order, and neither is sufficient alone.**
+
+    1. *The taxonomy classes CLAIMS, not values.* It says what is being
+       classified.
+    2. *The class names the strongest route a reader of THIS repository can
+       re-perform.* It says which class that thing takes.
+
+    Rule 2 without rule 1 classifies the wrong object. Applied to
+    ``source_commit`` it would classify "``a69a0d2e`` is the commit we chose",
+    which is a value and a choice, and ``POLICY`` would look right. Apply rule 1
+    first and the thing being classified is *the node shapes this reader
+    implements are the ones ``ledger.ipldsch`` declares at ``a69a0d2e``* -- and
+    only then does rule 2 have anything to work on. The ``wrong_breaks`` axis
+    then answers it without anyone weighing anything: being wrong about what the
+    schema declares misreads every conforming archive, where a ``POLICY`` being
+    wrong costs one run.
 
     Take the one that forced it. ``EPOCH_100_ARCHIVE_BYTES`` is
     ``DERIVED_FROM_PUBLISHED`` -- summed from ``metadata.yaml``'s piece sizes,
