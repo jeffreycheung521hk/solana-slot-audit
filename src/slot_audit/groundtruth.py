@@ -135,6 +135,237 @@ class GroundTruthError(ValueError):
     """Ground truth could not be derived in a way that can be defended."""
 
 
+#: How a claim in this build came to be believed. Four values, closed, and every
+#: claim carries one -- not only every constant.
+#:
+#: Introduced here rather than in the branch that will apply it everywhere,
+#: because this branch adds the first externally published constant this
+#: repository has ever pinned, and a label retrofitted later is a documentation
+#: chore where a label written with the constant is a discipline. The remaining
+#: constants are unlabelled until that branch; that is a known gap, not a claim
+#: that they need no label.
+#:
+#: ``PUBLISHED_BY_AUTHORITY``
+#:                         published by an outside authority and citable to it.
+#: ``PINNED_IMPLEMENTATION_INVARIANT``
+#:                         true of the upstream implementation this build reads,
+#:                         pinned at a commit, and not guaranteed by any spec.
+#: ``MEASURED_ARTIFACT_FACT``
+#:                         measured here from bytes, with no published
+#:                         counterpart to check it against.
+#: ``POLICY``              a choice this project made, defensible but not a fact.
+#:
+#: **The first value is deliberately not called a spec guarantee.** Nothing
+#: specifies that epoch 99's root is ``bafyrei...``; Old Faithful published it,
+#: which is a different and weaker thing. The distinction the name protects is
+#: *scope*, and scope is what tells a reader what breaks when a claim is wrong: a
+#: rule of the format being wrong breaks the reader for every archive, while a
+#: published per-file value being wrong makes one pin stale and one run refuse.
+#: Both are citable to an outside authority; only one invalidates the instrument.
+#:
+#: A format-level category is **not** added here on speculation. The first real
+#: instance is a branch away -- ``BLOCK_NODE_FIELDS``, ``SLOT_META_FIELDS`` and
+#: the node-kind numbers are rules of the shape, citable to the pinned upstream
+#: schema -- and it is added when it arrives, in the branch that labels the rest.
+#: What this name does is stop the existing word from covering both, which it
+#: would have done silently once a second constant copied the first as precedent.
+PUBLISHED_BY_AUTHORITY = "published_by_authority"
+PINNED_IMPLEMENTATION_INVARIANT = "pinned_implementation_invariant"
+MEASURED_ARTIFACT_FACT = "measured_artifact_fact"
+POLICY = "policy"
+#: Added on `constants-trace-to-the-published-manifest`, the branch the note
+#: above promised would add it. `BLOCK_NODE_FIELDS`, `SLOT_META_FIELDS` and the
+#: node-kind numbers are rules of the *shape*, citable to the pinned upstream
+#: schema rather than to a file the publisher served.
+FORMAT_GUARANTEE = "format_guarantee"
+#: Also added here. Neither published nor measured: arithmetic over published
+#: artefacts. The epoch-100 length is the sum of three `contentSize` values and
+#: `originalCarHeaderSize` -- Old Faithful states the parts and never the total --
+#: and the counts are a published row count minus the boundary row. Labelling
+#: either `PUBLISHED_BY_AUTHORITY` claims the publisher said something it did not;
+#: labelling either `MEASURED_ARTIFACT_FACT` claims somebody weighed the archive.
+DERIVED_FROM_PUBLISHED = "derived_from_published"
+
+
+#: What established a claim. Five values, because a derivation over published
+#: figures is neither the publisher speaking nor anyone measuring.
+ESTABLISHED_BY = (
+    "the publisher",
+    "the pinned producer",
+    "this project's arithmetic over published values",
+    "this project's measurement of an artefact",
+    "this project's choice",
+)
+
+#: What a wrong claim of this class costs. This is the operator's actual
+#: requirement -- a reader learns what breaks -- and it is the axis the tree's own
+#: note already used: "a rule of the format being wrong breaks the reader for
+#: every archive, while a published per-file value being wrong makes one pin stale
+#: and one run refuse."
+WRONG_BREAKS = (
+    "every conforming archive",
+    "every artefact from that producer",
+    "one artefact",
+    "one run",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ProvenanceClass:
+    """One label, on two axes, because the classes are not totally ordered.
+
+    **The vocabulary is closed and justified, not fixed in size.** Reading it as
+    "exactly four" would have refused both the format-level class this module's
+    own note promised and the register the epoch-100 length and counts occupy, so
+    a constant would carry a label that misdescribes it -- the defect the taxonomy
+    exists to prevent, arriving through the guard written to protect it.
+
+    **Two axes rather than one ordering.** An earlier version of this class asked
+    each entry to place itself as "stronger than X, weaker than Y". That bakes in
+    a total order the classes do not have, and this module's own note is the
+    counter-example: `PUBLISHED_BY_AUTHORITY` and `FORMAT_GUARANTEE` are "both
+    citable to an outside authority; only one invalidates the instrument". Same
+    establisher, different cost. Neither is weaker *simpliciter*.
+
+    The second counter-example is one this repository lived through. Block-local
+    ordering moved from `PINNED_IMPLEMENTATION_INVARIANT` to
+    `MEASURED_ARTIFACT_FACT`: a **narrowing of scope**, from every archive that
+    producer makes to two files, and simultaneously a **strengthening of
+    evidence**, because the measured version was observed where the pinned one was
+    inferred about a producer nothing pins. Call it a downgrade and you have
+    picked the scope axis; call it an upgrade and you have picked the evidence
+    axis. A single "weaker than" field forces one arbitrarily -- and a test
+    asserting it would then make the arbitrary choice authoritative.
+
+    So `established_by` and `wrong_breaks` are separate, each drawn from a
+    declared set, and `scope` carries the prose a reader actually needs.
+    `reason` records why the class was added, in the commit that added it.
+    """
+
+    label: str
+    reason: str
+    scope: str
+    established_by: str
+    wrong_breaks: str
+
+    def __post_init__(self) -> None:
+        for field_name in ("label", "reason", "scope"):
+            if not getattr(self, field_name).strip():
+                raise GroundTruthError(
+                    f"provenance class {self.label!r} has an empty {field_name}; a "
+                    "class that cannot say what its being wrong costs is a synonym"
+                )
+        if self.established_by not in ESTABLISHED_BY:
+            raise GroundTruthError(
+                f"{self.label!r} claims to be established by "
+                f"{self.established_by!r}, which is not one of "
+                f"{', '.join(ESTABLISHED_BY)}"
+            )
+        if self.wrong_breaks not in WRONG_BREAKS:
+            raise GroundTruthError(
+                f"{self.label!r} says a wrong claim breaks {self.wrong_breaks!r}, "
+                f"which is not one of {', '.join(WRONG_BREAKS)}"
+            )
+
+
+#: The closed vocabulary. Every provenance string in this build is one of these
+#: keys, and the completeness test refuses an UNLISTED label rather than a fifth
+#: one -- the distinction is the whole point, because two of these six were added
+#: by the branch the test now guards.
+PROVENANCE_CLASSES: Mapping[str, ProvenanceClass] = {
+    item.label: item
+    for item in (
+        ProvenanceClass(
+            PUBLISHED_BY_AUTHORITY,
+            established_by="the publisher",
+            wrong_breaks="one artefact",
+            reason=(
+                "the publisher stated this value and it is citable to them; no "
+                "specification guarantees it and nothing here measured it"
+            ),
+            scope=(
+                "wrong means the publisher is misquoted, so one pin is stale and one run anchors "
+                "against a value nobody published. The instrument itself is unharmed: every other "
+                "archive still reads correctly"
+            ),
+        ),
+        ProvenanceClass(
+            FORMAT_GUARANTEE,
+            established_by="the publisher",
+            wrong_breaks="every conforming archive",
+            reason=(
+                "a rule of the shape rather than a fact about a file, citable to "
+                "the pinned upstream schema; added on the branch this module's own "
+                "note said would add it"
+            ),
+            scope=(
+                "wrong means the reader misunderstands the format, so every archive it reads is "
+                "misread the same way and no per-file check catches it. Same establisher as "
+                "PUBLISHED_BY_AUTHORITY and a different cost entirely, which is why the two are "
+                "separate names"
+            ),
+        ),
+        ProvenanceClass(
+            PINNED_IMPLEMENTATION_INVARIANT,
+            established_by="the pinned producer",
+            wrong_breaks="every artefact from that producer",
+            reason=(
+                "a property of the producer's implementation at a pinned commit, "
+                "true of what it emits rather than of what any specification requires"
+            ),
+            scope=(
+                "wrong means the producer changed, so a NEW archive is misread while every archive "
+                "already parsed stays correct. The failure arrives with the next file rather than "
+                "on re-reading an old one"
+            ),
+        ),
+        ProvenanceClass(
+            DERIVED_FROM_PUBLISHED,
+            established_by="this project's arithmetic over published values",
+            wrong_breaks="one artefact",
+            reason=(
+                "arithmetic over published artefacts: correct, reproducible from "
+                "them, and stated by nobody. The epoch-100 length and block counts "
+                "are of this kind"
+            ),
+            scope=(
+                "wrong means the arithmetic is wrong rather than the sources, so re-fetching the "
+                "artefacts proves nothing and only redoing the derivation finds it. The published "
+                "inputs stay trustworthy while the figure built from them is not"
+            ),
+        ),
+        ProvenanceClass(
+            MEASURED_ARTIFACT_FACT,
+            established_by="this project's measurement of an artefact",
+            wrong_breaks="one artefact",
+            reason=(
+                "measured here against a copy held at a stated time, with no "
+                "published counterpart to check it against"
+            ),
+            scope=(
+                "wrong means either the measurement was wrong or the copy was not what the "
+                "publisher serves, and NOTHING in this repository can tell those two apart. The "
+                "date is part of the claim for that reason"
+            ),
+        ),
+        ProvenanceClass(
+            POLICY,
+            established_by="this project's choice",
+            wrong_breaks="one run",
+            reason=(
+                "a decision this project made, true because it was chosen rather "
+                "than because anything outside asserts it"
+            ),
+            scope=(
+                "wrong means the choice was poor, not that a fact is false. No external evidence "
+                "can refute it, no re-fetch is relevant, and changing it invalidates no past "
+                "measurement -- only the runs made under it"
+            ),
+        ),
+    )
+}
+
+
 @dataclass(frozen=True, slots=True)
 class ConstantProvenance:
     """Where the pinned constants came from, and whether anyone checked them.
@@ -473,235 +704,6 @@ BOUNDARY_ORIGIN_SEALED_BUNDLE = "sealed_bundle"
 BOUNDARY_ORIGIN_AUDITED_PROVIDER = "audited_provider"
 ACCEPTED_BOUNDARY_ORIGINS = (BOUNDARY_ORIGIN_IN_ARCHIVE, BOUNDARY_ORIGIN_SEALED_BUNDLE)
 
-#: How a claim in this build came to be believed. Four values, closed, and every
-#: claim carries one -- not only every constant.
-#:
-#: Introduced here rather than in the branch that will apply it everywhere,
-#: because this branch adds the first externally published constant this
-#: repository has ever pinned, and a label retrofitted later is a documentation
-#: chore where a label written with the constant is a discipline. The remaining
-#: constants are unlabelled until that branch; that is a known gap, not a claim
-#: that they need no label.
-#:
-#: ``PUBLISHED_BY_AUTHORITY``
-#:                         published by an outside authority and citable to it.
-#: ``PINNED_IMPLEMENTATION_INVARIANT``
-#:                         true of the upstream implementation this build reads,
-#:                         pinned at a commit, and not guaranteed by any spec.
-#: ``MEASURED_ARTIFACT_FACT``
-#:                         measured here from bytes, with no published
-#:                         counterpart to check it against.
-#: ``POLICY``              a choice this project made, defensible but not a fact.
-#:
-#: **The first value is deliberately not called a spec guarantee.** Nothing
-#: specifies that epoch 99's root is ``bafyrei...``; Old Faithful published it,
-#: which is a different and weaker thing. The distinction the name protects is
-#: *scope*, and scope is what tells a reader what breaks when a claim is wrong: a
-#: rule of the format being wrong breaks the reader for every archive, while a
-#: published per-file value being wrong makes one pin stale and one run refuse.
-#: Both are citable to an outside authority; only one invalidates the instrument.
-#:
-#: A format-level category is **not** added here on speculation. The first real
-#: instance is a branch away -- ``BLOCK_NODE_FIELDS``, ``SLOT_META_FIELDS`` and
-#: the node-kind numbers are rules of the shape, citable to the pinned upstream
-#: schema -- and it is added when it arrives, in the branch that labels the rest.
-#: What this name does is stop the existing word from covering both, which it
-#: would have done silently once a second constant copied the first as precedent.
-PUBLISHED_BY_AUTHORITY = "published_by_authority"
-PINNED_IMPLEMENTATION_INVARIANT = "pinned_implementation_invariant"
-MEASURED_ARTIFACT_FACT = "measured_artifact_fact"
-POLICY = "policy"
-#: Added on `constants-trace-to-the-published-manifest`, the branch the note
-#: above promised would add it. `BLOCK_NODE_FIELDS`, `SLOT_META_FIELDS` and the
-#: node-kind numbers are rules of the *shape*, citable to the pinned upstream
-#: schema rather than to a file the publisher served.
-FORMAT_GUARANTEE = "format_guarantee"
-#: Also added here. Neither published nor measured: arithmetic over published
-#: artefacts. The epoch-100 length is the sum of three `contentSize` values and
-#: `originalCarHeaderSize` -- Old Faithful states the parts and never the total --
-#: and the counts are a published row count minus the boundary row. Labelling
-#: either `PUBLISHED_BY_AUTHORITY` claims the publisher said something it did not;
-#: labelling either `MEASURED_ARTIFACT_FACT` claims somebody weighed the archive.
-DERIVED_FROM_PUBLISHED = "derived_from_published"
-
-
-#: What established a claim. Five values, because a derivation over published
-#: figures is neither the publisher speaking nor anyone measuring.
-ESTABLISHED_BY = (
-    "the publisher",
-    "the pinned producer",
-    "this project's arithmetic over published values",
-    "this project's measurement of an artefact",
-    "this project's choice",
-)
-
-#: What a wrong claim of this class costs. This is the operator's actual
-#: requirement -- a reader learns what breaks -- and it is the axis the tree's own
-#: note already used: "a rule of the format being wrong breaks the reader for
-#: every archive, while a published per-file value being wrong makes one pin stale
-#: and one run refuse."
-WRONG_BREAKS = (
-    "every conforming archive",
-    "every artefact from that producer",
-    "one artefact",
-    "one run",
-)
-
-
-@dataclass(frozen=True, slots=True)
-class ProvenanceClass:
-    """One label, on two axes, because the classes are not totally ordered.
-
-    **The vocabulary is closed and justified, not fixed in size.** Reading it as
-    "exactly four" would have refused both the format-level class this module's
-    own note promised and the register the epoch-100 length and counts occupy, so
-    a constant would carry a label that misdescribes it -- the defect the taxonomy
-    exists to prevent, arriving through the guard written to protect it.
-
-    **Two axes rather than one ordering.** An earlier version of this class asked
-    each entry to place itself as "stronger than X, weaker than Y". That bakes in
-    a total order the classes do not have, and this module's own note is the
-    counter-example: `PUBLISHED_BY_AUTHORITY` and `FORMAT_GUARANTEE` are "both
-    citable to an outside authority; only one invalidates the instrument". Same
-    establisher, different cost. Neither is weaker *simpliciter*.
-
-    The second counter-example is one this repository lived through. Block-local
-    ordering moved from `PINNED_IMPLEMENTATION_INVARIANT` to
-    `MEASURED_ARTIFACT_FACT`: a **narrowing of scope**, from every archive that
-    producer makes to two files, and simultaneously a **strengthening of
-    evidence**, because the measured version was observed where the pinned one was
-    inferred about a producer nothing pins. Call it a downgrade and you have
-    picked the scope axis; call it an upgrade and you have picked the evidence
-    axis. A single "weaker than" field forces one arbitrarily -- and a test
-    asserting it would then make the arbitrary choice authoritative.
-
-    So `established_by` and `wrong_breaks` are separate, each drawn from a
-    declared set, and `scope` carries the prose a reader actually needs.
-    `reason` records why the class was added, in the commit that added it.
-    """
-
-    label: str
-    reason: str
-    scope: str
-    established_by: str
-    wrong_breaks: str
-
-    def __post_init__(self) -> None:
-        for field_name in ("label", "reason", "scope"):
-            if not getattr(self, field_name).strip():
-                raise GroundTruthError(
-                    f"provenance class {self.label!r} has an empty {field_name}; a "
-                    "class that cannot say what its being wrong costs is a synonym"
-                )
-        if self.established_by not in ESTABLISHED_BY:
-            raise GroundTruthError(
-                f"{self.label!r} claims to be established by "
-                f"{self.established_by!r}, which is not one of "
-                f"{', '.join(ESTABLISHED_BY)}"
-            )
-        if self.wrong_breaks not in WRONG_BREAKS:
-            raise GroundTruthError(
-                f"{self.label!r} says a wrong claim breaks {self.wrong_breaks!r}, "
-                f"which is not one of {', '.join(WRONG_BREAKS)}"
-            )
-
-
-#: The closed vocabulary. Every provenance string in this build is one of these
-#: keys, and the completeness test refuses an UNLISTED label rather than a fifth
-#: one -- the distinction is the whole point, because two of these six were added
-#: by the branch the test now guards.
-PROVENANCE_CLASSES: Mapping[str, ProvenanceClass] = {
-    item.label: item
-    for item in (
-        ProvenanceClass(
-            PUBLISHED_BY_AUTHORITY,
-            established_by="the publisher",
-            wrong_breaks="one artefact",
-            reason=(
-                "the publisher stated this value and it is citable to them; no "
-                "specification guarantees it and nothing here measured it"
-            ),
-            scope=(
-                "wrong means the publisher is misquoted, so one pin is stale and one run anchors "
-                "against a value nobody published. The instrument itself is unharmed: every other "
-                "archive still reads correctly"
-            ),
-        ),
-        ProvenanceClass(
-            FORMAT_GUARANTEE,
-            established_by="the publisher",
-            wrong_breaks="every conforming archive",
-            reason=(
-                "a rule of the shape rather than a fact about a file, citable to "
-                "the pinned upstream schema; added on the branch this module's own "
-                "note said would add it"
-            ),
-            scope=(
-                "wrong means the reader misunderstands the format, so every archive it reads is "
-                "misread the same way and no per-file check catches it. Same establisher as "
-                "PUBLISHED_BY_AUTHORITY and a different cost entirely, which is why the two are "
-                "separate names"
-            ),
-        ),
-        ProvenanceClass(
-            PINNED_IMPLEMENTATION_INVARIANT,
-            established_by="the pinned producer",
-            wrong_breaks="every artefact from that producer",
-            reason=(
-                "a property of the producer's implementation at a pinned commit, "
-                "true of what it emits rather than of what any specification requires"
-            ),
-            scope=(
-                "wrong means the producer changed, so a NEW archive is misread while every archive "
-                "already parsed stays correct. The failure arrives with the next file rather than "
-                "on re-reading an old one"
-            ),
-        ),
-        ProvenanceClass(
-            DERIVED_FROM_PUBLISHED,
-            established_by="this project's arithmetic over published values",
-            wrong_breaks="one artefact",
-            reason=(
-                "arithmetic over published artefacts: correct, reproducible from "
-                "them, and stated by nobody. The epoch-100 length and block counts "
-                "are of this kind"
-            ),
-            scope=(
-                "wrong means the arithmetic is wrong rather than the sources, so re-fetching the "
-                "artefacts proves nothing and only redoing the derivation finds it. The published "
-                "inputs stay trustworthy while the figure built from them is not"
-            ),
-        ),
-        ProvenanceClass(
-            MEASURED_ARTIFACT_FACT,
-            established_by="this project's measurement of an artefact",
-            wrong_breaks="one artefact",
-            reason=(
-                "measured here against a copy held at a stated time, with no "
-                "published counterpart to check it against"
-            ),
-            scope=(
-                "wrong means either the measurement was wrong or the copy was not what the "
-                "publisher serves, and NOTHING in this repository can tell those two apart. The "
-                "date is part of the claim for that reason"
-            ),
-        ),
-        ProvenanceClass(
-            POLICY,
-            established_by="this project's choice",
-            wrong_breaks="one run",
-            reason=(
-                "a decision this project made, true because it was chosen rather "
-                "than because anything outside asserts it"
-            ),
-            scope=(
-                "wrong means the choice was poor, not that a fact is false. No external evidence "
-                "can refute it, no re-fetch is relevant, and changing it invalidates no past "
-                "measurement -- only the runs made under it"
-            ),
-        ),
-    )
-}
 
 #: Epoch 99's root CID, decoded from the base64 ``originalCarHeader`` in
 #: ``https://files.old-faithful.net/99/metadata.yaml`` on 2026-08-24.
