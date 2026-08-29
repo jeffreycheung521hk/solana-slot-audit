@@ -300,6 +300,17 @@ class EpochGroundTruthSpec:
         }
 
 
+#: The archive's length in bytes. **Derived from the published manifest, not
+#: measured here and not stated by the publisher**: `metadata.yaml` lists three
+#: `contentSize` values and one `originalCarHeaderSize`, and no total. The sum is
+#: this number. The per-piece `headerSize` fields are Filecoin piece framing and
+#: are not part of the original CAR — including them overstates by 78.
+#:
+#: Kept as a constant rather than a comment because it is now checkable:
+#: `tests/test_published_manifest.py` reconciles it against the shipped manifest.
+#: A fact nobody can check is what this log calls a claim.
+EPOCH_100_ARCHIVE_BYTES = 62_937_661_471
+
 EPOCH_100_GROUND_TRUTH = EpochGroundTruthSpec(
     epoch=100,
     first_slot=43_200_000,
@@ -2429,6 +2440,7 @@ __all__ = [
     "SLOT_META_FIELDS",
     "load_boundary_evidence",
     "BLOCK_NODE_SCHEMA",
+    "EPOCH_100_ARCHIVE_BYTES",
     "EPOCH_100_GROUND_TRUTH",
     "PINNED_EPOCH_GROUND_TRUTH",
     "UNVERIFIED_PROVENANCE",
