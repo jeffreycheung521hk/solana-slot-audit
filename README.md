@@ -255,12 +255,31 @@ that an arbitrary file can satisfy answers nothing, so the binding is narrow.
    bless a file.**
 
    > **The epoch-100 constants are not verified, and the run is blocked because
-   > of it.** The values in this build (402,076 produced blocks, 29,924 skipped,
-   > CAR SHA-256 `9f6d63…ec5a`, root CID `bafyrei…mbs3i`, source commit
-   > `a69a0d2e…`) were supplied by the specification that commissioned the tool.
-   > No citation to an Old Faithful release or index came with them, and nobody
-   > here has held the archive, so the digest cannot have been measured. They are
-   > recorded as `verified_against_archive: false`, the mandatory
+   > of it.** One sentence per fact, one provenance class per sentence, because
+   > an earlier version of this block collapsed four different situations into
+   > "nobody here has held the archive" — which is now false and was load-bearing.
+   >
+   > - **Root CID** `bafyrei…mbs3i` — `PUBLISHED_BY_AUTHORITY`. Decoded from
+   >   `originalCarHeader` in the shipped `metadata.yaml`.
+   > - **Archive length** 62,937,661,471 bytes — `DERIVED_FROM_PUBLISHED`. The
+   >   sum of that manifest's three `contentSize` values and
+   >   `originalCarHeaderSize`; the manifest states the parts and never the total.
+   > - **402,076 produced / 29,924 skipped** — `DERIVED_FROM_PUBLISHED`. From the
+   >   shipped `100.slots.txt`, whose first row is epoch 99's boundary block and
+   >   is not an epoch-100 position.
+   > - **CAR SHA-256** `9f6d63…ec5a` — `MEASURED_ARTIFACT_FACT`. The archive
+   >   **was held**: downloaded in full and hashed on a rented machine on
+   >   2026-08-24. Old Faithful publishes no digest for either epoch, so nothing
+   >   in this repository can re-derive it and the date is part of the claim.
+   > - **Source commit** `a69a0d2e…` — `FORMAT_GUARANTEE`, and it pins the
+   >   **schema**, not this archive's producer. That the shapes match
+   >   `ledger.ipldsch` is citable upstream; that this archive came from that
+   >   commit's code is not established anywhere.
+   >
+   > **Held is not parsed.** The archive was downloaded in full and hashed; it
+   > has never been read block by block, which is a separate claim and is `L12`.
+   >
+   > They remain recorded as `verified_against_archive: false`, the mandatory
    > `ground_truth_constants_provenance` gate fails, and **an epoch-100 run
    > concludes nothing today.**
    >

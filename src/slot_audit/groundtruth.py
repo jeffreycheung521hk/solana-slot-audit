@@ -322,6 +322,14 @@ EPOCH_100_GROUND_TRUTH = EpochGroundTruthSpec(
     slots_file_name="100.slots.txt",
     car_root_cid="bafyreibqt2nvroysxlxctgb52xxn27ectsllv2xyka4qar7ga6vupmbs3i",
     car_sha256="9f6d631833a8dfe0a4253ceede8e4af18a63603f0131a71ca5e947ba77eaec5a",
+    #: **Pins the SCHEMA, not the producer of this archive.** `a69a0d2e` is a
+    #: commit of `rpcpool/yellowstone-faithful`, where `ledger.ipldsch` defines
+    #: the node shapes this reader implements. Two different facts were carried
+    #: under one field: that the shapes are as that schema says
+    #: (`FORMAT_GUARANTEE`, citable upstream), and that THIS archive was produced
+    #: by that commit's code (which nothing here establishes -- Old Faithful
+    #: publishes no producer version per epoch, and the manifest carries none).
+    #: Only the first is claimed.
     source_commit="a69a0d2e189006608e3b73b7659a957b00b3567e",
     # Read off 100.slots.txt, the official slot list Old Faithful publishes for
     # this epoch (402,077 lines, sha256 69dd731f...cc10bd, fetched 2026-08-24):
@@ -338,20 +346,31 @@ EPOCH_100_GROUND_TRUTH = EpochGroundTruthSpec(
     ),
     provenance=ConstantProvenance(
         source=(
-            "supplied verbatim by the specification that commissioned this tool; "
-            "no citation to an Old Faithful release, index or announcement was "
-            "provided with them"
+            "root CID decoded from originalCarHeader in metadata.yaml; length "
+            "summed from its three carPieces contentSize values plus "
+            "originalCarHeaderSize; both counts derived from 100.slots.txt. Both "
+            "artefacts fetched 2026-08-24 and shipped at "
+            "tests/data/epoch-100-metadata.yaml and epoch-100-slots.txt.xz, so "
+            "each reconciliation is re-runnable rather than recorded. The SHA-256 "
+            "has no published counterpart and was measured against a full copy of "
+            "the archive on a rented machine on 2026-08-24"
         ),
         verified_against_archive=False,
         note=(
-            "NOT INDEPENDENTLY VERIFIED. Nobody working on this repository has "
-            "held the epoch-100 archive, so the SHA-256 above cannot have been "
-            "measured here, and the block and slot counts have not been checked "
-            "against any authority. Until someone reconciles these values with a "
-            "published Old Faithful source and sets verified_against_archive, the "
-            "anchor is not defensible and the run is blocked from concluding. "
-            "Editing these constants to match a file you already hold does not "
-            "resolve this -- it inverts the check."
+            "THE ORIGINAL NOTE HERE WAS TRUE WHEN WRITTEN AND IS NOW FALSE. It "
+            "said no citation existed and that nobody had held the archive, so "
+            "the SHA-256 could not have been measured. Both halves have since "
+            "been overtaken: three of the four constants each have a published "
+            "source, and the archive WAS downloaded in full and hashed. A note "
+            "that outlives its facts is worse than no note, because a reader "
+            "trusts it. "
+            "What remains true is narrower and is the whole of the residual: the "
+            "SHA-256 is a MEASURED_ARTIFACT_FACT about one copy taken on one day "
+            "and it is not reproducible from anything in this repository, because "
+            "Old Faithful publishes no digest for either epoch. The archive was "
+            "held; it was never fully PARSED, which is a different claim and is "
+            "recorded as L12. Editing these constants to match a file you already "
+            "hold still does not resolve anything -- it inverts the check."
         ),
     ),
 )
@@ -492,6 +511,197 @@ PUBLISHED_BY_AUTHORITY = "published_by_authority"
 PINNED_IMPLEMENTATION_INVARIANT = "pinned_implementation_invariant"
 MEASURED_ARTIFACT_FACT = "measured_artifact_fact"
 POLICY = "policy"
+#: Added on `constants-trace-to-the-published-manifest`, the branch the note
+#: above promised would add it. `BLOCK_NODE_FIELDS`, `SLOT_META_FIELDS` and the
+#: node-kind numbers are rules of the *shape*, citable to the pinned upstream
+#: schema rather than to a file the publisher served.
+FORMAT_GUARANTEE = "format_guarantee"
+#: Also added here. Neither published nor measured: arithmetic over published
+#: artefacts. The epoch-100 length is the sum of three `contentSize` values and
+#: `originalCarHeaderSize` -- Old Faithful states the parts and never the total --
+#: and the counts are a published row count minus the boundary row. Labelling
+#: either `PUBLISHED_BY_AUTHORITY` claims the publisher said something it did not;
+#: labelling either `MEASURED_ARTIFACT_FACT` claims somebody weighed the archive.
+DERIVED_FROM_PUBLISHED = "derived_from_published"
+
+
+#: What established a claim. Five values, because a derivation over published
+#: figures is neither the publisher speaking nor anyone measuring.
+ESTABLISHED_BY = (
+    "the publisher",
+    "the pinned producer",
+    "this project's arithmetic over published values",
+    "this project's measurement of an artefact",
+    "this project's choice",
+)
+
+#: What a wrong claim of this class costs. This is the operator's actual
+#: requirement -- a reader learns what breaks -- and it is the axis the tree's own
+#: note already used: "a rule of the format being wrong breaks the reader for
+#: every archive, while a published per-file value being wrong makes one pin stale
+#: and one run refuse."
+WRONG_BREAKS = (
+    "every conforming archive",
+    "every artefact from that producer",
+    "one artefact",
+    "one run",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ProvenanceClass:
+    """One label, on two axes, because the classes are not totally ordered.
+
+    **The vocabulary is closed and justified, not fixed in size.** Reading it as
+    "exactly four" would have refused both the format-level class this module's
+    own note promised and the register the epoch-100 length and counts occupy, so
+    a constant would carry a label that misdescribes it -- the defect the taxonomy
+    exists to prevent, arriving through the guard written to protect it.
+
+    **Two axes rather than one ordering.** An earlier version of this class asked
+    each entry to place itself as "stronger than X, weaker than Y". That bakes in
+    a total order the classes do not have, and this module's own note is the
+    counter-example: `PUBLISHED_BY_AUTHORITY` and `FORMAT_GUARANTEE` are "both
+    citable to an outside authority; only one invalidates the instrument". Same
+    establisher, different cost. Neither is weaker *simpliciter*.
+
+    The second counter-example is one this repository lived through. Block-local
+    ordering moved from `PINNED_IMPLEMENTATION_INVARIANT` to
+    `MEASURED_ARTIFACT_FACT`: a **narrowing of scope**, from every archive that
+    producer makes to two files, and simultaneously a **strengthening of
+    evidence**, because the measured version was observed where the pinned one was
+    inferred about a producer nothing pins. Call it a downgrade and you have
+    picked the scope axis; call it an upgrade and you have picked the evidence
+    axis. A single "weaker than" field forces one arbitrarily -- and a test
+    asserting it would then make the arbitrary choice authoritative.
+
+    So `established_by` and `wrong_breaks` are separate, each drawn from a
+    declared set, and `scope` carries the prose a reader actually needs.
+    `reason` records why the class was added, in the commit that added it.
+    """
+
+    label: str
+    reason: str
+    scope: str
+    established_by: str
+    wrong_breaks: str
+
+    def __post_init__(self) -> None:
+        for field_name in ("label", "reason", "scope"):
+            if not getattr(self, field_name).strip():
+                raise GroundTruthError(
+                    f"provenance class {self.label!r} has an empty {field_name}; a "
+                    "class that cannot say what its being wrong costs is a synonym"
+                )
+        if self.established_by not in ESTABLISHED_BY:
+            raise GroundTruthError(
+                f"{self.label!r} claims to be established by "
+                f"{self.established_by!r}, which is not one of "
+                f"{', '.join(ESTABLISHED_BY)}"
+            )
+        if self.wrong_breaks not in WRONG_BREAKS:
+            raise GroundTruthError(
+                f"{self.label!r} says a wrong claim breaks {self.wrong_breaks!r}, "
+                f"which is not one of {', '.join(WRONG_BREAKS)}"
+            )
+
+
+#: The closed vocabulary. Every provenance string in this build is one of these
+#: keys, and the completeness test refuses an UNLISTED label rather than a fifth
+#: one -- the distinction is the whole point, because two of these six were added
+#: by the branch the test now guards.
+PROVENANCE_CLASSES: Mapping[str, ProvenanceClass] = {
+    item.label: item
+    for item in (
+        ProvenanceClass(
+            PUBLISHED_BY_AUTHORITY,
+            established_by="the publisher",
+            wrong_breaks="one artefact",
+            reason=(
+                "the publisher stated this value and it is citable to them; no "
+                "specification guarantees it and nothing here measured it"
+            ),
+            scope=(
+                "wrong means the publisher is misquoted, so one pin is stale and one run anchors "
+                "against a value nobody published. The instrument itself is unharmed: every other "
+                "archive still reads correctly"
+            ),
+        ),
+        ProvenanceClass(
+            FORMAT_GUARANTEE,
+            established_by="the publisher",
+            wrong_breaks="every conforming archive",
+            reason=(
+                "a rule of the shape rather than a fact about a file, citable to "
+                "the pinned upstream schema; added on the branch this module's own "
+                "note said would add it"
+            ),
+            scope=(
+                "wrong means the reader misunderstands the format, so every archive it reads is "
+                "misread the same way and no per-file check catches it. Same establisher as "
+                "PUBLISHED_BY_AUTHORITY and a different cost entirely, which is why the two are "
+                "separate names"
+            ),
+        ),
+        ProvenanceClass(
+            PINNED_IMPLEMENTATION_INVARIANT,
+            established_by="the pinned producer",
+            wrong_breaks="every artefact from that producer",
+            reason=(
+                "a property of the producer's implementation at a pinned commit, "
+                "true of what it emits rather than of what any specification requires"
+            ),
+            scope=(
+                "wrong means the producer changed, so a NEW archive is misread while every archive "
+                "already parsed stays correct. The failure arrives with the next file rather than "
+                "on re-reading an old one"
+            ),
+        ),
+        ProvenanceClass(
+            DERIVED_FROM_PUBLISHED,
+            established_by="this project's arithmetic over published values",
+            wrong_breaks="one artefact",
+            reason=(
+                "arithmetic over published artefacts: correct, reproducible from "
+                "them, and stated by nobody. The epoch-100 length and block counts "
+                "are of this kind"
+            ),
+            scope=(
+                "wrong means the arithmetic is wrong rather than the sources, so re-fetching the "
+                "artefacts proves nothing and only redoing the derivation finds it. The published "
+                "inputs stay trustworthy while the figure built from them is not"
+            ),
+        ),
+        ProvenanceClass(
+            MEASURED_ARTIFACT_FACT,
+            established_by="this project's measurement of an artefact",
+            wrong_breaks="one artefact",
+            reason=(
+                "measured here against a copy held at a stated time, with no "
+                "published counterpart to check it against"
+            ),
+            scope=(
+                "wrong means either the measurement was wrong or the copy was not what the "
+                "publisher serves, and NOTHING in this repository can tell those two apart. The "
+                "date is part of the claim for that reason"
+            ),
+        ),
+        ProvenanceClass(
+            POLICY,
+            established_by="this project's choice",
+            wrong_breaks="one run",
+            reason=(
+                "a decision this project made, true because it was chosen rather "
+                "than because anything outside asserts it"
+            ),
+            scope=(
+                "wrong means the choice was poor, not that a fact is false. No external evidence "
+                "can refute it, no re-fetch is relevant, and changing it invalidates no past "
+                "measurement -- only the runs made under it"
+            ),
+        ),
+    )
+}
 
 #: Epoch 99's root CID, decoded from the base64 ``originalCarHeader`` in
 #: ``https://files.old-faithful.net/99/metadata.yaml`` on 2026-08-24.
@@ -1352,6 +1562,20 @@ class CarBlockHeaderExtractor:
                 # The entries this block needed are the only ones any later block
                 # can need, so the buffer goes back to empty here. This is what
                 # keeps a 62.9 GB archive readable in a few hundred kilobytes.
+                #
+                # **That is a `MEASURED_ARTIFACT_FACT`, and it was written as
+                # though it were a rule of the format.** Block-local physical
+                # ordering -- every entry a block references appearing before it,
+                # and no later block reaching back -- was observed on TWO files
+                # from ONE generator. No schema requires it and no publisher
+                # states it. If it is false anywhere in the 62.9 GB, this buffer
+                # discards entries a later block needs and the derivation reports
+                # a missing entry rather than a wrong hash, so the failure is loud
+                # -- but it is a failure, and the assumption is what stands
+                # between the single pass and reading the archive twice.
+                #
+                # Upgradeable only by a full pass. `L12` records that no such
+                # pass has been made.
                 entry_hashes.clear()
                 previous = header
                 structure.block_slots[block.cid] = header.slot

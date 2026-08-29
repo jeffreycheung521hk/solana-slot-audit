@@ -190,14 +190,39 @@ class PublishedEpoch100Tests(unittest.TestCase):
         )
         self.assertEqual(spec.source_commit, "a69a0d2e189006608e3b73b7659a957b00b3567e")
 
-    def test_the_constants_declare_that_nobody_verified_them(self) -> None:
-        """The repository must not present unsourced numbers as established."""
+    def test_the_constants_declare_exactly_what_is_still_unverified(self) -> None:
+        """The repository must not present unsourced numbers as established —
+        and must not keep saying nothing is sourced once three of four are.
+
+        This test previously asserted the note's original wording: that the
+        values came from "the specification that commissioned this tool" and that
+        NOTHING was independently verified. Both were true when written and are
+        now false. Three constants have published sources and the archive was
+        downloaded in full and hashed.
+
+        A note that outlives its facts is worse than no note, because a reader
+        trusts it — so what is asserted here is the *narrower* claim that
+        replaced it, and this test fails again the day that one goes stale too.
+        """
 
         provenance = EPOCH_100_GROUND_TRUTH.provenance
 
+        # Still blocked, and for one reason rather than four.
         self.assertFalse(provenance.verified_against_archive)
-        self.assertIn("commissioned this tool", provenance.source)
-        self.assertIn("NOT INDEPENDENTLY VERIFIED", provenance.note)
+
+        # The source names the artefacts, so each reconciliation is re-runnable
+        # rather than recorded.
+        self.assertIn("metadata.yaml", provenance.source)
+        self.assertIn("100.slots.txt", provenance.source)
+        self.assertIn("2026-08-24", provenance.source)
+
+        # The note says what is still unverified, and says the old claim was
+        # overtaken rather than quietly dropping it.
+        self.assertIn("IS NOW FALSE", provenance.note)
+        self.assertIn("SHA-256", provenance.note)
+        self.assertIn("MEASURED_ARTIFACT_FACT", provenance.note)
+        # Held is not parsed: the distinction the README now carries too.
+        self.assertIn("never fully PARSED", provenance.note)
         self.assertIn("inverts the check", provenance.note)
 
     def test_a_specification_without_stated_provenance_is_unverified(self) -> None:

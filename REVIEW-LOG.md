@@ -2231,6 +2231,31 @@ tree, because flipping it is a change to the code and to the README status block
 in the same commit, and neither has been made. Until then the gate still fails and
 the run still concludes nothing.
 
+**Narrowed on `constants-trace-to-the-published-manifest`, not yet discharged.**
+Three of the four constants no longer rest on that measurement at all. Old
+Faithful's `metadata.yaml` and `100.slots.txt` now ship at
+`tests/data/epoch-100-metadata.yaml` and `epoch-100-slots.txt.xz`, and the root
+CID is **decoded** from the first while the archive length and both block counts
+are **derived** from the pair — so each is re-runnable in the suite rather than
+recorded here. What is left is the SHA-256 alone, which has no published
+counterpart because Old Faithful publishes no digest for either epoch, pinned by
+a test that fails the day one appears.
+
+**The bound on what the shipped artefacts prove, which is narrower than it
+looks.** The reviewer cross-checked both against `epoch99-recon/` — the 2026-08-24
+fetch itself — and found them byte-identical. That establishes **the shipment is
+that fetch**. It does *not* establish that the 2026-08-24 fetch matches what
+`files.old-faithful.net` serves today, and nothing short of re-fetching would. The
+fetch date is therefore part of the claim, and the pins are `MEASURED_ARTIFACT_FACT`
+about a copy taken on a day rather than statements about the publisher's current
+state — the same distinction the 62.9 GB digest carries, one level down.
+
+**Two claims this entry used to make that were true and are now false**, corrected
+rather than dropped: that no citation existed, and that nobody had held the
+archive. The archive **was** held — downloaded in full and hashed. It has never
+been fully *parsed*, which is a different claim and is [`L12`](#l12--the-single-pass-derivation-has-not-been-run-over-a-whole-archive).
+Holding the two apart is the whole of item 4's correction to the README.
+
 ### L3 — The derivation rule is validated on two blocks; the flag that would say so is not
 
 `validated_against_published_car: false`, recorded in the run's own trust chain,
@@ -3567,6 +3592,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | provider identity | `enumeration-claim` | `d75ce88` | `56d6b06` | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L15` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 675 |
 | the composition invariant | `constants-trace-to-the-published-manifest` | — | — | 08-29 | the ordering a merge broke that neither side got wrong: `main` appended a new `L14` at the end of section 3 while `enumeration-claim` renumbered the enumeration entry to `L15` in place, both locally correct, and the composition read `L13, L15, L14`; no review could see it because the defect existed in neither tree, so it is asserted as a test — `U`/`L`/`P` ascending in document order, `E` excluded because its rows are partitioned by authorship and ascend nowhere, and ascending rather than contiguous because the old `L14`'s number was reused and the next retirement opens a gap | 676 |
 | published manifest fixtures | `constants-trace-to-the-published-manifest` | — | — | 08-29 | `100.slots.txt` and `metadata.yaml` ship as published-bytes fixtures on the `epoch-99-boundary-path.car` principle; the DECOMPRESSED sha256 is the load-bearing pin because a digest of the compressed file attests the compression and would be satisfied by a different slot list compressed; three of epoch 100's constants are reconciled against them by the route each provenance register names, and the SHA-256 is pinned as the one that cannot be, by a test that fails the day a digest is published | 684 |
+| the taxonomy in code | `constants-trace-to-the-published-manifest` | — | — | 08-29 | the four-class vocabulary becomes six, closed and justified rather than fixed in size: `FORMAT_GUARANTEE` arrives as the note at `groundtruth.py` promised it would, and `DERIVED_FROM_PUBLISHED` is the register the epoch-100 length and counts actually occupy; every class carries a `reason`, a `scope`, and two axes drawn from declared sets — who **established** it and what its being wrong **breaks** — because the classes are not totally ordered and the neighbour clause the guard first asked for would have written an invented line into a field a test then made authoritative; the test refuses an UNLISTED label rather than a fifth one, and refuses an off-set value on either axis; three mislabels corrected — block-local ordering, the schema pin, and a provenance note that had outlived its facts | 693 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
