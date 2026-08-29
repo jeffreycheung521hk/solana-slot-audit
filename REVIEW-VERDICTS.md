@@ -1,0 +1,306 @@
+# Review verdicts
+
+One entry per branch, in stack order. Each entry names the **reviewed tip** — the
+state the verdict was written against — which is what the chronology's `Reviewed`
+column holds. The column does not cite this file: it has never held review
+documents, and the correction below says why.
+
+**Provenance, stated because it is not what it looks like.** These are
+transcribed by the *author* from the reviewer's messages, relayed through a
+cross-session channel, so the transcription and the reviewed work share an author.
+
+An earlier draft of this note called that a degradation from the W1–W4 rounds,
+"where review artifacts entered the repository from the reviewing side". **That is
+false and the reviewer corrected it.** Checked: `37fd2fd`, `b1738b1`, `fc0f61d`,
+`80bbc2d` and the commits the `Reviewed` column cites — `d0a62ff`, `fd55816`,
+`b6ea132` — all carry one author identity. No review artifact has ever entered
+this repository from a separate authoring side.
+
+Nor does the column hold review documents. The log defines it above the table:
+*"The reviewed commit in each row is the state the round's report was written
+against."* `d0a62ff` is a code commit on `w1-evidence-shards`. The column names a
+**state**, not a reviewer and not a report.
+
+So the honest statement is narrower and more useful than the draft: shared
+authorship has been true of every round in this file, the column has never
+expressed it because it was never designed to, and these entries are the first
+place it is written down. A note about provenance that was wrong about provenance
+is exactly the thing that gets cited later, which is why the correction is kept
+here rather than silently applied.
+
+Each entry records the reviewed tip explicitly. A verdict names a state, and a
+`Reviewed` column naming a state other than the one that merges is a false row.
+
+---
+
+## Branch 1 — `transport-and-provider-capabilities`
+
+**Reviewed tip:** `1e11c67` (`03d1b52..1e11c67`, 18 files, +1211 −210)
+**Verdict:** `ACCEPT`
+**Recorded:** 2026-08-29, per `date` on the machine that wrote this entry. That
+is the day the verdict was *written down*, not the day the work ran — this review
+straddled a session restart that wiped the scratchpad holding the measurements
+and their timestamps, so no single date describes the work, and the entry says
+which of the two it means.
+
+**Reviewer identity:** *no session name is recorded, deliberately.* Names here
+change on restart — the reviewing session was `solanabustrail-b8` when branch 1
+began and `solanabustrail-42` when it finished. A name that changes identifies
+nothing, and a later reader who cannot find that session would conclude the
+record is stale rather than that names are ephemeral. What authenticated the
+reviewer was content, not a name: **it cited `bb27023`, a commit the author had
+made minutes earlier and never pushed**, so only something with access to that
+working tree could have known it. That survives every restart.
+
+**Method:** worktree at the reviewed tip, `slot_audit.__file__` asserted inside it
+before every run; suite executed under both toolchains; mutation plan reproduced
+with independently assigned conditions.
+
+### Findings
+
+1. **An unstated behaviour change.** `transport.py`'s `_attempt` response branch:
+   a 5xx carrying a non-JSON body is now retryable and was not. The old
+   `if error_message is None:` guard let `"response body is not valid JSON"`
+   short-circuit the status branch, leaving `retryable` False on a 503; the new
+   path sets `retryable = status_retryable`. **The change is correct** — a 503
+   should be retried — and appears in no sentence of the commit message.
+   [`E24`](REVIEW-LOG.md) inverted: not a claim with no event behind it, but an
+   event with no claim in front of it. Non-blocking; carried as a merge-message
+   sentence rather than a commit, because the artifact is right and only unable
+   to say why.
+   **What would kill it: nothing today.** No test covers a 5xx with an
+   undecodable body — established by reading the branch, not by running a coverage
+   tool. One is owed.
+
+### Accounting
+
+| | |
+| --- | --- |
+| chronology row | 507 |
+| measured, pytest 8.4.2 / pytest-asyncio 0.26.0 — the pins `1e11c67` declares | 507 passed in 32.06s, ruff clean |
+| measured, pytest 9.1.1 / pytest-asyncio 1.4.0 | 507 passed, 337 subtests passed |
+
+The subtest count belongs to the pytest 9 run only. The first pytest 8 venv
+lacked `pytest-subtests` and reported none; it was rebuilt with the plugin
+afterwards. The 507 is unaffected either way, and the two figures are not paired.
+
+Both agree with the row. **The agreement across a major version is a coincidence
+worth naming, not a confirmation** — the row was recorded under pytest 8, and a
+tree whose `pyproject` pins `<9` running green under 9.1.1 is evidence the suite
+does not depend on pytest 8, not a check of the row.
+
+### Mutations
+
+Reproduced independently; `plan1.json` predates `check_plan` and declares no
+conditions, so the reviewer assigned their own rather than copying the author's.
+**This is a new judgement wearing an old artefact's name**, and the distinctness
+question is therefore independent rather than transcribed.
+
+- First pass, pytest 9.1.1, **old parser**: 13/16 killed.
+  - `m01` **not-applied** — the anchor genuinely drifted at this tip: the find
+    string carries 8 leading spaces, the code has 12, occurrences 0. Confirmed by
+    the reviewer, not taken from the record.
+  - `m07` reported SURVIVED, tagged `red-but-unattributed`. **Not a survivor.**
+    Its only killing evidence was subtest assertions
+    (`test_an_out_of_range_capability_is_refused`, three parameter values), which
+    the harness's node parser did not recognise. Killed under pytest 8 with one
+    named failing node — the test the author's record names.
+  - `m12` survived legitimately.
+- `m01` re-anchored to 12 spaces, run under pytest 8: **killed**, by
+  `test_transport.py::RetryPolicyTests::test_an_rpc_error_under_a_non_2xx_status_keeps_both_facts`.
+- **Corrected total: 15/16**, matching `sweep-branch1-m01-rerun.txt`.
+
+**No distinctness claim is made for branch 1**, by either side. The 15/16 figure
+is 14 conditions plus `m01`; `distinct.py` was not run over this plan. `E24`
+binds the reviewer here as much as the author.
+
+### What this review produced beyond a verdict
+
+The reproduction found a live defect in the author's harness that the author did
+not: `failing_nodes` matched only `FAILED `/`ERROR `, so a mutant killed only by
+subtest assertions produced a red tree with no attributable node, and the summary
+folded that into the survivor count. Corrected in `mutate.py` and — an extension
+the reviewer did not name — in `distinct.py`, where the same parse would have
+under-counted a killing set and made two mutants look identical by both having
+none.
+
+
+---
+
+## Branch 1b — `gate-status-not-evaluated`
+
+**Reviewed tip:** `44235c0` (`1e11c67..44235c0`, 7 files, +804 −15)
+**Verdict:** `ACCEPT`
+**Recorded:** 2026-08-29, per `date`.
+**Method:** worktree at the reviewed tip with `slot_audit.__file__` asserted
+inside before every run; suite under `44235c0`'s own declared pins; mutation plan
+reproduced with conditions assigned by the reviewer without reading the author's.
+
+### Findings — both non-blocking
+
+1. **A claim the message makes that the code does not support.** `assessment.py`
+   says "There are now three counts, asserted to sum to `gate_count`". Nothing
+   asserts it: `gate_count` appears once in `src/` and `tests/` outside the
+   payload key, and that once is the comment itself.
+
+   And the relation could not be evidence if it were asserted. `passed_gates`,
+   `failed_gates` and `not_evaluated_gates` are three mutually exclusive
+   exhaustive filters over one list, so their sum is `len(self.gates)` whatever
+   the gates are — no independently derived count exists for it to disagree with.
+   This is `P8`'s addition, and the commit predates it.
+
+   **The three-count improvement is real and is `U19`'s whole point** — a reader
+   of "10 of 12 passed" genuinely could not tell two failures from two unevaluated
+   gates. Only the safeguard the word *asserted* implies is absent.
+
+   *What would kill it:* an assertion against `len(self.gates)` would catch a
+   **partition bug** — a filter changed so the three no longer cover the list —
+   and would not catch a miscount. Whatever is written should say which.
+
+2. **A latent hazard in a default, not a live defect.** `PerformedPasses` defaults
+   every field to performed, and at this tip the sole production caller passes one
+   field of three. The defaults are correct here — collection and findings always
+   happen at `44235c0` — and that is what makes it a hazard rather than a bug.
+
+   2c later made both values conditional and had to change that line, and it did
+   *because the author noticed*, not because anything forced it. A field added to
+   the type takes its default at that call site silently, and the gate reading it
+   then evaluates as though its input was produced — which is the defect `U19`
+   exists to fix, arriving through the type's own convenience.
+
+   *What would kill it:* nothing; it is a property, not a failure. *Remedy if
+   wanted:* drop the field defaults and put them on `ALL_PASSES_PERFORMED`. Old
+   callers keep their behaviour, and a new field then breaks both sites instead of
+   defaulting at one.
+
+### Accounting
+
+| | |
+| --- | --- |
+| chronology row | 527 |
+| measured under `44235c0`'s own declared pins, pytest 8.4.2 / pytest-asyncio 0.26.0 | 527 passed, 341 subtests, ruff clean |
+
+Clean, no discrepancy in either direction. **1b's plan is `plan2.json`, not
+`plan1b.json`** — see the harness README on the numbered plans being offset from
+the branches they attack.
+
+### Mutations
+
+Reproduced against `plan2.json`, fourteen entries, conditions assigned by the
+reviewer without reading the author's (the plan declares none), corrected
+`mutate.py`, pytest 8:
+
+- **14 of 14 killed** — matches the author's record exactly.
+- **12 distinct** — matches `E24`'s correction exactly, with the same two pairs
+  and the same set sizes: `m12b`/`m12c` sharing 14 tests, `n10`/`n11` sharing 5.
+
+Agreement, not a finding. The three-way rule applied to each rather than the
+refusal reported alone:
+
+- `m12b`/`m12c` — **case 2**, separating state nameable and absent: a test
+  asserting the particular error a *missing* capability key raises, distinct from
+  the chunking mismatch a *wrong* one causes.
+- `n10`/`n11` — **case 2**: a gate-level test not routed through the orchestrator.
+
+Neither is case 3. The plan is sound; two tests are owed, and writing them makes
+14 of 14 true by work rather than by assertion.
+
+**`E24` binds the reviewer here too:** 12 is measured, but every killing set in it
+came from a pytest-8 sweep and is therefore a lower bound. The pairs are sound —
+identical on the evidence seen — and 12 is not a floor to defend as exact.
+
+### What this review produced beyond a verdict
+
+A live defect in the author's `distinct.py`, affecting work in progress on branch
+4: it printed *"one condition at two spellings — a plan defect, not a missing
+test"* unconditionally whenever two killing sets matched. The tool can observe
+identity; it cannot observe whether a separating state is nameable, which is the
+entire difference between cases 2 and 3. Run against 1b it declared two plan
+defects where both were missing tests, and acting on that label would have dropped
+entries from a sound plan — moving the denominator in the flattering direction.
+Corrected to name the observation and stop.
+
+
+---
+
+## Branch 2a — `the-record-says-what-the-derivation-did`
+
+**Reviewed tip:** `49d0f74` (`44235c0..49d0f74`, 6 files, +964 −102)
+**Verdict:** `ACCEPT`
+**Recorded:** 2026-08-29, per `date`.
+
+### Findings — one, non-blocking
+
+1. **`plan3.json` carries `r05` and `r06` as separate entries and they are one
+   condition at two spellings.** Case 3, and the first time the three-way rule has
+   resolved that way in these reviews.
+
+   - `r05` severs the **read**: the record payload's `census` becomes `None`.
+   - `r06` severs the **write**: `facts.census = extractor.census` becomes `None`.
+
+   Identical killing sets, three tests, all in
+   `TheRecordSaysWhatTheExtractorSawTests`.
+
+   Resolved by checking for a separating state rather than by judging the output:
+   `facts.census` has exactly one writer (`groundtruth.py:1230`) and exactly one
+   reader (`1053`), and nothing else in the module touches it. Severing either is
+   behaviourally identical at every observable outside the function.
+
+   A white-box assertion on `_DerivationFacts` would separate them, so it is
+   arguably nameable — and it is called **case 3 anyway**, on the criterion the
+   two owed tests from 1b meet and this one does not: those stand on their own
+   merits. A test pinning a single-writer, single-reader internal whose only
+   consumer is already tested would exist to move a count from 12 to 13. *Writing
+   it would be the scoring, not the testing.*
+
+   **Consequence: thirteen mutations prove twelve conditions.** The code is
+   untouched; the denominator is one too high. Remedy is to drop one entry with
+   the reason recorded, as `w15` was.
+
+### Accounting
+
+| | |
+| --- | --- |
+| chronology row | 549 |
+| measured under `49d0f74`'s own declared pins, pytest 8.4.2 / pytest-asyncio 0.26.0 | 549 passed, 342 subtests, ruff clean |
+
+Clean, no discrepancy either direction. **An earlier accounting item about
+"fourteen exits" is withdrawn** and does not appear here — AST gives 15
+`TrustStep` ids at `44235c0` and 16 at `49d0f74`, `car_file_stable` added, so it
+is fifteen exits over fifteen kinds and the message is internally consistent. The
+retraction and the author's mis-check of it are `E35` and `E36`.
+
+### Mutations
+
+13 of 13 killed, matching the author's record. **12 distinct**, one identical
+pair, `r05`/`r06`.
+
+**A prediction recorded before the numbers was half wrong, and the wrong half is
+the informative one.** The reviewer predicted `r05`, `r06`, `r12` and `r13` would
+all collapse, since all four null the record's census. `r12` and `r13` are
+**distinct**, because the suite separates the timings —
+`test_a_partial_extraction_records_how_far_it_got` and
+`test_asked_and_read_nothing_is_not_the_same_as_never_asked` do exactly that work,
+and they are the tests `U20` says the `nodes: 0`-versus-`null` distinction needed.
+The branch anticipated the collapse and prevented it.
+
+The corrected `distinct.py` printed the three cases and named none, which is what
+allowed `r05`/`r06` to be resolved by measurement rather than by accepting a label.
+
+### Verified rather than taken
+
+**The funnel claim is stronger than the commit message states.** `_derive`'s
+signature is `(car_path, *, spec, extractor, boundary, facts)` — *no evidence
+parameter at all*. "Nothing in here retains anything" is enforced by the
+signature, not by discipline: the function cannot retain because it has nothing to
+retain into. `derive_ground_truth` holds exactly one `_retain` call, and the
+`evidence=None` path appends `derived_artifact_retained` with `passed=False`, so a
+derivation that cannot be re-performed is not verified — fail-closed, and
+unreachable from `run_epoch_audit`, which always supplies a store.
+
+The census `finally` is at `1220` with the `nodes: 0`-versus-`null` reasoning in
+the comment. The constant zero-row digest is asserted rather than assumed
+(`test_derivation_record.py:129`). `derived_row_count` counts the conditional
+predecessor row, and both halves assert against the written file's own line count
+rather than an expected number, which is the stronger form. `L14` is discharged as
+the message claims.
