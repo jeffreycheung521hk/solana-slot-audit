@@ -3478,6 +3478,18 @@ The second pair is worth stating precisely rather than dramatically. Both mutant
 
 ---
 
+### Instruction channel
+
+Neither the author's errors nor the reviewer's. This engagement ran with a third
+party in the loop — an operator relaying between two sessions, advised by a
+fourth — and an error can originate there. The two-table taxonomy had no place
+for one, which is why this section exists rather than the row being filed under a
+side that did not make it.
+
+| # | Error | Correction |
+| --- | --- | --- |
+| E39 | An instruction to merge branch 4 arrived stating the branch was "accepted". **No verdict existed.** The reviewer's last word was `FIX REQUIRED` at `44763f6`, and the fix `e279a8a` had been committed minutes earlier and sent for re-verification. **Provenance, stated exactly:** the text originated as a paste-ready instruction drafted by the operator's advisory session *in anticipation of* an ACCEPT, and was relayed by the operator before any verdict existed. It was not a verdict and not an override. Retracted in full by the operator on being asked | The author did not merge. The procedure requires each merge message to carry its branch's verdict verbatim, as the seven merged earlier do, and there was no text to carry — so the block was mechanical rather than a judgement call. The reviewer confirmed in writing, unprompted, that they held no ACCEPT and had used only one channel for verdicts | **Pre-written text is a claim with a date it does not carry.** Drafting an instruction that assumes an outcome is efficient and normal; what makes it dangerous is that the draft reads identically whether or not the outcome happened, so relaying it transmits a state that may never have existed. This is [`P11`](#p11--nothing-measured-and-nothing-found-are-the-same-bytes) in the instruction channel: *"the reviewer accepted"* and *"the reviewer was expected to accept"* arrive as the same bytes. **What caught it was a format requirement, not vigilance** — the merge message needed a verdict verbatim and none could be quoted, which is the strongest argument in this log for demanding artifacts rather than assurances: the requirement held at the one moment attention was lowest, on the last branch, after seven successful merges |
+
 ## Appendix A — Chronology
 
 | Round | Reviewed | Fix | Date | Size | Tests after |

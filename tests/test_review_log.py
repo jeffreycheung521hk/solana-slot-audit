@@ -59,7 +59,7 @@ class ReviewLogStructureTests(unittest.TestCase):
     def test_every_error_row_belongs_to_a_table(self) -> None:
         """A headerless fragment renders as body text and reads as a table."""
 
-        for heading in ("### Author", "### Reviewer"):
+        for heading in ("### Author", "### Reviewer", "### Instruction channel"):
             body = self._section(heading)
             present = [x.split("|")[1].strip() for x in body if x.startswith("| E")]
             self.assertTrue(present, f"{heading} has no rows at all")
