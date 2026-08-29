@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import dataclasses
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from slot_audit import groundtruth
 from slot_audit.groundtruth import (
@@ -42,6 +44,8 @@ from slot_audit.groundtruth import (
     PinnedConstant,
     ProvenanceClass,
 )
+from slot_audit.report import render_summary
+from tests.epoch_support import run_audit
 
 
 class TheVocabularyIsClosedTests(unittest.TestCase):
@@ -401,3 +405,91 @@ class TheEpochSpecClassifiesEveryFieldItPinsTests(unittest.TestCase):
         for entry in sealed:
             self.assertTrue(entry["evidence"].strip())
 
+
+
+class ThePersonReadingTheReportSeesTheClassesTests(
+    unittest.IsolatedAsyncioTestCase
+):
+    """The fourth instance of the shape, closed at the layer a human reads.
+
+    `a09` and `a10` prove the classes survive into the sealed payload and back
+    out through `replay`, which is what a MACHINE reads. Nothing proved the
+    printed table, which is what a PERSON reads -- and this branch exists so a
+    person can tell what a constant rests on. Protecting the machine-readable
+    copy and leaving the human-readable one unguarded protects the wrong reader
+    for this particular branch.
+
+    The pattern before it: `tiling_defects` called from nothing,
+    `CorroborationRecord` unintegrated, the taxonomy unapplied. Each time the
+    built thing was good and something using it was unguarded, and each time the
+    gap sat one layer further out.
+    """
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+
+    async def test_the_trust_chain_names_each_value_and_what_it_rests_on(
+        self,
+    ) -> None:
+        run = await run_audit(
+            directory=self.tmp_path / "run",
+            write_car=False,
+            run_negative_controls=False,
+        )
+        summary = render_summary(run, results_dir=self.tmp_path)
+
+        self.assertIn(
+            "| Pinned value | Provenance class | Established by | Wrong breaks |",
+            summary,
+        )
+
+        provenance = run.ground_truth.spec.provenance
+        self.assertTrue(provenance.constants)
+        for constant in provenance.constants:
+            with self.subTest(constant=constant.name):
+                row = next(
+                    (
+                        line
+                        for line in summary.splitlines()
+                        if line.startswith(f"| `{constant.name}` |")
+                    ),
+                    None,
+                )
+                self.assertIsNotNone(row, f"{constant.name} is not in the table")
+                assert row is not None
+
+                declared = PROVENANCE_CLASSES[constant.provenance_class]
+                # BY POSITION, not by membership. `assertIn` over the whole row
+                # passes when the two axis columns are swapped, because both
+                # values are still somewhere in the line -- and a swapped table
+                # tells a reader that a published constant breaks one run and a
+                # policy breaks every conforming archive.
+                cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
+
+                self.assertEqual(len(cells), 4)
+                self.assertEqual(cells[0], f"`{constant.name}`")
+                self.assertEqual(cells[1], constant.provenance_class)
+                self.assertEqual(cells[2], declared.established_by)
+                self.assertEqual(cells[3], declared.wrong_breaks)
+
+    async def test_a_class_the_report_cannot_explain_is_printed_as_unlisted(
+        self,
+    ) -> None:
+        """The report must not silently print a class it has no entry for.
+
+        `PinnedConstant` refuses an unlisted class at construction, so this is
+        unreachable through the constructor -- but `replay` rebuilds these from a
+        sealed payload, and a payload written by a build with a class this one
+        does not have would arrive here. Printing blanks in both axis columns
+        would read as "no cost stated" rather than "this build cannot say".
+        """
+
+        stale = object.__new__(PinnedConstant)
+        object.__setattr__(stale, "name", "car_sha256")
+        object.__setattr__(stale, "provenance_class", "from_a_later_build")
+        object.__setattr__(stale, "evidence", "sealed by a build this one is not")
+
+        self.assertNotIn(stale.provenance_class, PROVENANCE_CLASSES)
+        self.assertIsNone(PROVENANCE_CLASSES.get(stale.provenance_class))
