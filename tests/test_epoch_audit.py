@@ -561,6 +561,7 @@ class SingleAssessmentTests(EpochAuditTestCase):
                 "ground_truth_constants_provenance",
                 "ground_truth_provenance_binding",
                 "ground_truth_full_epoch_coverage",
+                "boundary_parent_verified",
                 "per_provider_agreement",
                 "indeterminate_threshold",
                 "request_budget_respected",

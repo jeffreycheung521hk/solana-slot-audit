@@ -30,6 +30,11 @@ class LinkOutcome(StrEnum):
     PREVIOUS_BLOCKHASH_MISMATCH = "PREVIOUS_BLOCKHASH_MISMATCH"
     PARENT_SLOT_MISMATCH = "PARENT_SLOT_MISMATCH"
     MISSING_PARENT_HEADER = "MISSING_PARENT_HEADER"
+    #: The header itself states no previousBlockhash. A ground-truth header
+    #: derived from a single-epoch archive says nothing about the block before
+    #: that epoch, and calling that a mismatch would report a break in a chain
+    #: where no claim was ever made.
+    PREVIOUS_BLOCKHASH_UNAVAILABLE = "PREVIOUS_BLOCKHASH_UNAVAILABLE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +43,11 @@ class BlockHeader:
 
     slot: int
     blockhash: str
-    previous_blockhash: str
+    # None only where the value genuinely does not exist: a ground-truth header
+    # whose parent block is outside the archive it was derived from. A provider's
+    # header always carries one, and `is_complete` is what keeps the difference
+    # from reaching a conclusive finding.
+    previous_blockhash: str | None
     parent_slot: int
     source: str
     evidence: tuple[EvidenceRef, ...] = ()
@@ -166,8 +175,16 @@ class ContinuityResult:
 
     @property
     def indeterminate(self) -> tuple[HashLink, ...]:
+        """Links that could not be decided, whichever end the gap was at."""
+
         return tuple(
-            link for link in self.links if link.outcome is LinkOutcome.MISSING_PARENT_HEADER
+            link
+            for link in self.links
+            if link.outcome
+            in (
+                LinkOutcome.MISSING_PARENT_HEADER,
+                LinkOutcome.PREVIOUS_BLOCKHASH_UNAVAILABLE,
+            )
         )
 
     @property
@@ -253,6 +270,22 @@ def validate_hash_links(
                     detail=(
                         f"no header is available for parent slot {header.parent_slot}; "
                         f"the link from slot {slot} is indeterminate"
+                    ),
+                    evidence=header.evidence,
+                )
+            )
+            continue
+        if header.previous_blockhash is None:
+            links.append(
+                HashLink(
+                    slot=slot,
+                    parent_slot=parent.slot,
+                    previous_blockhash=None,
+                    parent_blockhash=parent.blockhash,
+                    outcome=LinkOutcome.PREVIOUS_BLOCKHASH_UNAVAILABLE,
+                    detail=(
+                        f"slot {slot} states no previousBlockhash, so the link to slot "
+                        f"{parent.slot} is unverifiable rather than broken"
                     ),
                     evidence=header.evidence,
                 )

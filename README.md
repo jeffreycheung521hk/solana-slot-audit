@@ -27,8 +27,14 @@ jump, so an error message is never evidence of provider loss.
 > The code, the validation gates and the offline tests are finished and green.
 > The inputs are not available here: the 62.9 GB archive, and credentials for two
 > genuinely distinct archive-capable providers. See
-> [What this does not prove](#what-this-does-not-prove) for the full list and for
-> the one assumption that still needs checking against the real archive.
+> [What this does not prove](#what-this-does-not-prove) for the full list.
+>
+> **Updated 2026-08-24.** The archive has since been held and read, and the
+> assumption that used to sit here — that the extractor's declared node shape was
+> the archive's — was false and is fixed. An epoch-100 run still concludes
+> nothing, for a different and narrower reason: the blockhash of the block before
+> the epoch is in epoch 99's archive, no evidence for it has been supplied, and it
+> may not be obtained from a provider under audit.
 >
 > Do not cite this repository as evidence about any provider.
 
@@ -267,31 +273,74 @@ that an arbitrary file can satisfy answers nothing, so the binding is narrow.
    every block must be addressed by its own CID. A single flipped byte anywhere
    is fatal (`car_block_integrity`).
 3. **Records come from a pinned extractor.** `CarBlockHeaderExtractor` reads
-   block-header nodes directly from the verified archive. Its name, version,
-   pinned commit, command and node schema are retained, and the derived record
-   file is written into evidence with its own SHA-256 and byte length, so the
-   derivation is re-performable without the 62.9 GB archive.
+   block nodes directly from the verified archive. Its name, version, pinned
+   commit, command, node schema and **which header fields it computes rather than
+   reads** are retained, and the derived record file is written into evidence with
+   its own SHA-256 and byte length, so the derivation is re-performable without
+   the 62.9 GB archive.
 
    Both the digest pass and the parse pass **stream**. The archive is never
    loaded into memory, so anchoring a 62.9 GB CAR needs disk, not RAM.
 
-   The extractor reads a *declared* node shape. Whether the published archive
-   actually uses it is a question about the file, and `probe-car` answers it
-   factually against a prefix, in one command, before you commit to a full run:
+   The node shape is the one the archive uses, measured against it on 2026-08-24
+   and against the upstream schema (`ledger.ipldsch` in
+   `rpcpool/yellowstone-faithful`, where every type ends `representation tuple`).
+   A node is a positional array whose first element is its kind:
+
+   ```
+   Block = [2, slot, shredding, entries[Link], meta, rewards]
+   Entry = [1, numHashes, hash, transactions[Link]]
+   meta  = [parent_slot, blocktime, block_height]
+   ```
+
+   **The block node carries no blockhash.** A Solana block's hash is the PoH hash
+   of its last entry, so the extractor follows `entries[-1]` to that `Entry` and
+   base58-encodes its 32 bytes. `previousBlockhash` is stored nowhere in the
+   archive at all: it is the value derived for the block at `meta.parent_slot`,
+   which this reader requires to be the immediately preceding block node and
+   refuses otherwise. Because that field is **computed rather than read**, a check
+   comparing it against the value it was computed from cannot fail — so
+   `derived_fields` names it in the evidence, and the anchor's own chain check is
+   recorded as the tautology it now is. The check that stays real is
+   `meta.parent_slot` against the preceding block's slot: two facts the archive
+   stores independently.
+
+   `probe-car` answers what is actually in a file, against a prefix, in one
+   command:
 
    ```bash
    PYTHONPATH=src python3 -m slot_audit probe-car \
      --car "$OLD_FAITHFUL_EPOCH_100_CAR" --max-blocks 5000
    ```
 
-   It reports the codecs, node `kind` values and map key signatures actually
-   present, and says plainly whether the shape this build derives from is among
-   them. It asserts nothing about what *should* be there.
-4. **Coverage is asserted, not assumed.** The predecessor boundary row 43,199,999
-   is filtered *explicitly* and counted (it is retained separately so the epoch's
-   first block can still be hash-link validated against its real parent). The
-   number of in-range produced blocks must equal 402,076 exactly, and the implied
-   skip count must equal 29,924 exactly.
+   It reports the codecs, node kinds and node signatures actually present, and
+   says plainly whether the shape this build derives from is among them. It
+   asserts nothing about what *should* be there. **Give it enough blocks to reach
+   one:** a block's entries precede it, and in the published archive the first
+   block node is section #474, so a short prefix reports the shape absent when it
+   is merely further in.
+4. **Coverage is asserted, not assumed.** The number of in-range produced blocks
+   must equal 402,076 exactly, and the implied skip count must equal 29,924
+   exactly. This is answered from the archive alone.
+5. **The block before the epoch is a separate question.** An archive of one epoch
+   does not contain slot 43,199,999 — that block is in epoch 99 — so the first
+   hash link of epoch 100 has one end outside every byte the run reads. The
+   mandatory gate `boundary_parent_verified` asks for it separately, and
+   `BoundaryEvidence` is what may answer: a slot and blockhash carrying the
+   artifact they were read from, that artifact's digest, and the pinned extractor
+   that read it.
+
+   **It may not come from a provider under audit.** Both configured endpoints will
+   answer for slot 43,199,999 on request, and using that answer would close the
+   chain by making the anchor depend on its own subject. The prohibition is a
+   value rather than advice: `audited_provider` is a recognised origin that
+   constructing `BoundaryEvidence` refuses.
+
+   The bundle's `artifact_sha256` is **recorded, not recomputed** — the archive it
+   names is not present when the bundle is read. A bundle therefore establishes
+   who claims the hash, from what, and with which extractor; it does not establish
+   that the artifact exists or that the hash was derived from it. See `L13` in the
+   review log.
 
 Nothing in that chain can be satisfied by an RPC endpoint returning a version
 string, by a text file containing the expected substrings, or by a slot list
@@ -617,13 +666,28 @@ complete; the inputs are not. To run it for real you need:
    `hash_link_validation_population: all_produced_blocks`, the run issues
    402,076 `getBlock` calls **per provider**.
 
-Additionally, `CarBlockHeaderExtractor` reads a declared block-header node shape
-(`slot-audit/oldfaithful-block-header-v1`). That shape has **not** been validated
-against the published epoch-100 CAR in this environment, and the run records
-`validated_against_published_car: false` in its own trust chain. Run `probe-car`
-against the real archive first: it will say factually whether the shape is
-present. If it is not, this build cannot anchor that archive, the produced-block
-count gate fails, and the run correctly concludes nothing.
+Additionally, and this is the blocker today: **the epoch-100 configuration cannot
+conclude, and the reason is not the archive.** The archive was obtained and read on
+2026-08-24; its length, SHA-256, root CID and block counts all match the pinned
+constants, and `CarBlockHeaderExtractor` now reads the shape the file actually
+uses (`slot-audit/oldfaithful-tuple-block-v1`), reproducing blockhashes that two
+archival RPC providers report for the same slots. What is missing is one value the
+archive cannot contain: the blockhash of slot 43,199,999, which is in epoch 99.
+`boundary_bundle_path` is `null` in `config.epoch-100.yaml`, the mandatory gate
+`boundary_parent_verified` therefore fails, and the run concludes nothing — see
+`L11` in the review log. That hash may not be obtained by asking either provider
+under audit.
+
+Two further limits sit behind that one. `validated_against_published_car` is still
+`false` and must stay false until the flag is made settable and set in a change
+that says what it is claiming; the flag is hardcoded and no gate reads it.
+And of the three derived blockhashes confirmed against RPC, only two are blind:
+slot 43,200,000's answer was already in this repository, in the 2026-08-22
+preflight evidence, before the derivation ran. See `L3`.
+
+Run `probe-car` against the real archive before committing to a full run. Give it
+enough blocks to reach one — the first block node of the published archive is
+section #474.
 
 The RPC error-code table has also never been checked against a live node from
 here. `preflight` is what checks it, and what it establishes is scoped to the

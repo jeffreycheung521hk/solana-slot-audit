@@ -54,10 +54,21 @@ VALID: dict[str, object] = {
         "skipped_slots": 29_924,
         "extractor": "car_block_header",
         "endpoint_env": None,
+        "boundary_bundle_path": None,
     },
     "providers": [
-        {"name": "provider-a", "url_env": "PROVIDER_A_URL", "rps": 10.0},
-        {"name": "provider-b", "url_env": "PROVIDER_B_URL", "rps": 10.0},
+        {
+            "name": "provider-a",
+            "url_env": "PROVIDER_A_URL",
+            "rps": 10.0,
+            "max_getblocks_positions": 5_000,
+        },
+        {
+            "name": "provider-b",
+            "url_env": "PROVIDER_B_URL",
+            "rps": 10.0,
+            "max_getblocks_positions": 6,
+        },
     ],
 }
 
@@ -111,7 +122,7 @@ class NoSilentDefaultsTests(unittest.TestCase):
         self.assertGreaterEqual(checked, 27)
 
     def test_every_required_provider_field_fails_when_omitted(self) -> None:
-        for field in ("name", "url_env", "rps"):
+        for field in ("name", "url_env", "rps", "max_getblocks_positions"):
             with self.subTest(field=field):
                 candidate = copy.deepcopy(VALID)
                 del candidate["providers"][0][field]  # type: ignore[index]
@@ -173,8 +184,18 @@ class ScopeValidationTests(unittest.TestCase):
 class ProviderDistinctnessTests(unittest.TestCase):
     def test_equal_provider_names_are_rejected(self) -> None:
         providers = [
-            {"name": "same", "url_env": "PROVIDER_A_URL", "rps": 10.0},
-            {"name": "SAME", "url_env": "PROVIDER_B_URL", "rps": 10.0},
+            {
+                "name": "same",
+                "url_env": "PROVIDER_A_URL",
+                "rps": 10.0,
+                "max_getblocks_positions": 5_000,
+            },
+            {
+                "name": "SAME",
+                "url_env": "PROVIDER_B_URL",
+                "rps": 10.0,
+                "max_getblocks_positions": 6,
+            },
         ]
 
         with self.assertRaisesRegex(ValueError, "different names"):
@@ -182,8 +203,18 @@ class ProviderDistinctnessTests(unittest.TestCase):
 
     def test_equal_provider_environment_variables_are_rejected(self) -> None:
         providers = [
-            {"name": "provider-a", "url_env": "SHARED_URL", "rps": 10.0},
-            {"name": "provider-b", "url_env": "SHARED_URL", "rps": 10.0},
+            {
+                "name": "provider-a",
+                "url_env": "SHARED_URL",
+                "rps": 10.0,
+                "max_getblocks_positions": 5_000,
+            },
+            {
+                "name": "provider-b",
+                "url_env": "SHARED_URL",
+                "rps": 10.0,
+                "max_getblocks_positions": 6,
+            },
         ]
 
         with self.assertRaisesRegex(ValueError, "different environment variables"):

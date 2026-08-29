@@ -13,7 +13,7 @@ from typing import Any
 from slot_audit.audit import AuditRun, run_epoch_audit
 from slot_audit.config import EpochAuditConfig, ResolvedProvider, ThresholdConfig
 from slot_audit.evidence import EvidenceStore
-from slot_audit.groundtruth import CarBlockHeaderExtractor
+from slot_audit.groundtruth import BoundaryEvidence, CarBlockHeaderExtractor
 from slot_audit.negative_controls import (
     LedgerDefects,
     SimulatedEpoch,
@@ -58,6 +58,7 @@ async def run_audit(
     epoch: SimulatedEpoch | None = None,
     defects: Mapping[str, LedgerDefects] | None = None,
     handler_wrappers: Mapping[str, HandlerWrapper] | None = None,
+    boundary: BoundaryEvidence | None = None,
     config: EpochAuditConfig | None = None,
     chunk_size: int | None = None,
     shard_slots: int | None = None,
@@ -129,6 +130,7 @@ async def run_audit(
         results_dir=directory,
         spec=epoch.spec,
         extractor=CarBlockHeaderExtractor(source_commit=epoch.spec.source_commit),
+        boundary=boundary,
         negative_controls=negative_controls,
         run_negative_controls=run_negative_controls,
         chunk_size=chunk_size or epoch.spec.scheduled_slot_positions,

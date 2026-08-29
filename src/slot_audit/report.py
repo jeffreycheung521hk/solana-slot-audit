@@ -90,7 +90,15 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
         "- Hash-link validation population: "
         f"`{continuity.get('hash_link_validation_population')}`"
     )
-    add(f"- getBlocks chunk size: {collection.get('getblocks_chunk_size')}")
+    add(f"- getBlocks chunk-size ceiling requested: {collection.get('getblocks_chunk_size')}")
+    per_call = collection.get("getblocks_positions_per_call") or {}
+    add(
+        "- getBlocks positions per call, per provider: "
+        + (
+            ", ".join(f"`{name}`={value}" for name, value in sorted(per_call.items()))
+            or "not recorded"
+        )
+    )
     add(f"- Ground-truth source: `{ground_truth.get('source')}`")
     add(f"- Expected CAR sha256: `{ground_truth.get('car_sha256')}`")
     add(f"- Expected CAR root CID: `{ground_truth.get('car_root_cid')}`")
@@ -306,12 +314,16 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
 
     add("## Request cost and limits")
     add("")
-    add("| Provider | Logical calls | Attempts | Retries | Budget | Budget exhausted |")
-    add("| --- | --- | --- | --- | --- | --- |")
+    add(
+        "| Provider | Logical calls | Attempts | Retries | getBlocks positions/call "
+        "| Budget | Budget exhausted |"
+    )
+    add("| --- | --- | --- | --- | --- | --- | --- |")
     for stats in run.request_stats:
         add(
             f"| `{stats.provider}` | {stats.logical_calls} | {stats.attempts} | "
-            f"{stats.retries} | {stats.budget_limit} | "
+            f"{stats.retries} | {stats.getblocks_positions_per_call} | "
+            f"{stats.budget_limit} | "
             f"{'YES' if stats.budget_exhausted else 'no'} |"
         )
     add("")

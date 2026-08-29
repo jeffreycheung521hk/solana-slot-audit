@@ -30,6 +30,12 @@ from typing import Any
 
 from slot_audit.assessment import GateStatus
 from slot_audit.evidence import SHARDS_DIR, verify_manifest, verify_shard
+from slot_audit.groundtruth import ArchivalProbeWindow
+from slot_audit.negative_controls import (
+    CONTROL_GETBLOCKS_POSITIONS,
+    build_control_config,
+    build_simulated_epoch,
+)
 from slot_audit.preflight import (
     DEFAULT_PREFLIGHT_ATTEMPTS,
     MAX_PREFLIGHT_ATTEMPTS,
@@ -44,7 +50,7 @@ from slot_audit.preflight import (
     build_preflight_gate,
     minimum_budget,
     validate_budget,
-    validate_window,
+    validate_probe_window,
     write_preflight_report,
 )
 from slot_audit.solana_codes import TABLE_PROVENANCE
@@ -52,7 +58,9 @@ from tests.preflight_support import (
     EndpointBehaviour,
     ServesRaw,
     block_cleaned_up_message,
+    control_providers,
     run_preflight_fixture,
+    window_for,
 )
 
 
@@ -258,33 +266,92 @@ class OutOfTableTests(PreflightTestCase):
         )
         self.assertEqual(observation.outcome, "malformed_result")
         self.assertFalse(observation.within_table)
-        # And the probes built from it are named as unbuildable, not skipped.
-        self.assert_gate(report, "preflight_probe_plan_completed", GateStatus.FAIL)
+        # It takes nothing else down with it. Two probes used to be constructed
+        # from this number and were reported unbuildable when it was missing;
+        # the enumeration window is pinned now, so the rest of the plan runs and
+        # this endpoint fails on the one thing it actually got wrong.
+        self.assert_gate(report, "preflight_probe_plan_completed", GateStatus.PASS)
+        self.assert_gate(report, "preflight_observations_within_table", GateStatus.FAIL)
 
 
-class NotPerformedIsNotPassedTests(PreflightTestCase):
-    """The failure mode a lenient preflight has: silence read as assent."""
+class TheWindowIsPinnedNotDiscoveredTests(PreflightTestCase):
+    """The enumeration is compared against ground truth, not against itself.
 
-    async def test_a_window_with_no_skipped_position_is_not_performed(self) -> None:
+    The probe this replaced took whichever gap a recent enumeration happened to
+    show, so an endpoint that listed every position simply left the next probe
+    unbuildable -- silence, which the plan gate then had to catch. The window is
+    now pinned from the epoch's published slot list, so the same endpoint is
+    caught saying something false rather than saying nothing.
+    """
+
+    async def test_an_endpoint_that_lists_the_skipped_position_contradicts_the_window(
+        self,
+    ) -> None:
         report = await self._run(
             behaviours={"control-a": EndpointBehaviour(has_skips=False)}
         )
 
         self.assertFalse(report.passed)
-        self.assert_gate(report, "preflight_probe_plan_completed", GateStatus.FAIL)
-        # Crucially, the *answers* gate still passes: nothing was outside the
-        # table, because nothing was asked. Conflating the two would let a
-        # missing probe borrow the credibility of a clean one.
-        self.assert_gate(report, "preflight_observations_within_table", GateStatus.PASS)
+        # Every probe was still performed: nothing here depends on luck.
+        self.assert_gate(report, "preflight_probe_plan_completed", GateStatus.PASS)
+        self.assert_gate(report, "preflight_observations_within_table", GateStatus.FAIL)
         observation = next(
             item
             for item in report.endpoints[0].observations
+            if item.probe_id == "archival_range_enumeration"
+        )
+        self.assertTrue(observation.performed)
+        self.assertEqual(observation.outcome, "contradicts_pinned_window")
+        self.assertFalse(observation.within_table)
+        self.assertIn("was never produced", observation.detail)
+        self.assertIsNone(observation.confirmed_code)
+
+    async def test_the_denial_probe_is_asked_even_when_getslot_fails(self) -> None:
+        """The pinned position removes the plan's dependence on getSlot.
+
+        Under the recent-window probe a dead getSlot took two further probes
+        down with it, because both were constructed from the finalized slot.
+        """
+
+        report = await self._run(
+            behaviours={"control-a": EndpointBehaviour(dead_methods=frozenset({"getSlot"}))}
+        )
+
+        endpoint = next(
+            item for item in report.endpoints if item.provider == "control-a"
+        )
+        performed = {
+            item.probe_id for item in endpoint.observations if item.performed
+        }
+        self.assertIn("archival_range_enumeration", performed)
+        self.assertIn("skipped_slot_denial", performed)
+        denial = next(
+            item
+            for item in endpoint.observations
             if item.probe_id == "skipped_slot_denial"
         )
-        self.assertFalse(observation.performed)
-        self.assertEqual(observation.not_performed_reason, "precondition_missing")
-        self.assertIn("widen the probe window", observation.detail)
-        self.assertIsNone(observation.confirmed_code)
+        self.assertEqual(denial.confirmed_code, -32007)
+
+    async def test_the_window_asked_for_is_the_pinned_one(self) -> None:
+        endpoints: dict = {}
+        config = build_control_config(build_simulated_epoch())
+        window = window_for(config, positions=4)
+
+        await self._run(endpoint_sink=endpoints)
+
+        for endpoint in endpoints.values():
+            enumerations = [
+                params for method, params in endpoint.calls if method == "getBlocks"
+            ]
+            self.assertEqual(len(enumerations), 1)
+            self.assertEqual(
+                enumerations[0][:2], [window.first_slot, window.last_slot]
+            )
+            asked = [
+                int(params[0]) for method, params in endpoint.calls
+                if method == "getBlock"
+            ]
+            self.assertIn(window.skipped_slot, asked)
 
     async def test_an_unreachable_endpoint_fails_reachability_and_the_plan(self) -> None:
         report = await self._run(
@@ -346,10 +413,39 @@ class BudgetDisciplineTests(unittest.TestCase):
         self.assertLessEqual(DEFAULT_PREFLIGHT_ATTEMPTS, MAX_PREFLIGHT_ATTEMPTS)
         self.assertEqual(validate_budget(DEFAULT_PREFLIGHT_ATTEMPTS), DEFAULT_PREFLIGHT_ATTEMPTS)
 
-    def test_an_unusable_window_is_refused(self) -> None:
-        for bad in (0, 7, 5_001):
-            with self.subTest(window=bad), self.assertRaises(PreflightError):
-                validate_window(bad)
+    def test_a_window_above_the_ceiling_is_refused(self) -> None:
+        too_many = ArchivalProbeWindow(
+            first_slot=0, last_slot=5_000, skipped_slot=5_000, source="test"
+        )
+
+        with self.assertRaisesRegex(PreflightError, "must span between"):
+            validate_probe_window(too_many)
+
+    def test_a_window_too_narrow_to_test_anything_cannot_be_built(self) -> None:
+        """One position is a window that can confirm nothing, so it is refused
+        where it is constructed rather than where it is used."""
+
+        from slot_audit.groundtruth import GroundTruthError
+
+        with self.assertRaisesRegex(GroundTruthError, "at least one position"):
+            ArchivalProbeWindow(
+                first_slot=10, last_slot=10, skipped_slot=10, source="test"
+            )
+
+    def test_a_window_wider_than_an_endpoint_will_serve_is_refused(self) -> None:
+        """The probe is meant to be one call at the narrowest real ceiling."""
+
+        config = build_control_config(build_simulated_epoch())
+        providers = control_providers(config)
+        too_wide = ArchivalProbeWindow(
+            first_slot=config.scope.first_slot,
+            last_slot=config.scope.first_slot + CONTROL_GETBLOCKS_POSITIONS,
+            skipped_slot=config.scope.first_slot + CONTROL_GETBLOCKS_POSITIONS,
+            source="test",
+        )
+
+        with self.assertRaisesRegex(PreflightError, "more than provider"):
+            validate_probe_window(too_wide, providers=providers)
 
 
 class RefusedBeforeAnyRequestTests(PreflightTestCase):
@@ -367,9 +463,16 @@ class RefusedBeforeAnyRequestTests(PreflightTestCase):
 
     async def test_a_bad_window_sends_nothing(self) -> None:
         endpoints: dict = {}
+        config = build_control_config(build_simulated_epoch())
+        too_wide = ArchivalProbeWindow(
+            first_slot=config.scope.first_slot,
+            last_slot=config.scope.first_slot + CONTROL_GETBLOCKS_POSITIONS,
+            skipped_slot=config.scope.first_slot + CONTROL_GETBLOCKS_POSITIONS,
+            source="test",
+        )
 
         with self.assertRaises(PreflightError):
-            await self._run(window=2, endpoint_sink=endpoints)
+            await self._run(probe_window=too_wide, endpoint_sink=endpoints)
 
         for endpoint in endpoints.values():
             self.assertEqual(endpoint.calls, [])
@@ -851,8 +954,11 @@ PREFLIGHT_SCENARIOS: tuple[PreflightFailScenario, ...] = (
     ),
     PreflightFailScenario(
         "preflight_probe_plan_completed",
-        "an endpoint that omits nothing, so the denial probe cannot be built",
-        {"control-a": EndpointBehaviour(has_skips=False)},
+        "an endpoint whose getBlock never answers, so two probes are sent and "
+        "observe nothing -- the case that used to be produced by an endpoint "
+        "omitting no position, which the pinned window turned into a "
+        "contradiction rather than a silence",
+        {"control-a": EndpointBehaviour(dead_methods=frozenset({"getBlock"}))},
     ),
     PreflightFailScenario(
         "preflight_observations_within_table",
@@ -1011,6 +1117,11 @@ class ReportShapeTests(PreflightTestCase):
         self.assertEqual(report.scope["hard_attempt_ceiling"], MAX_PREFLIGHT_ATTEMPTS)
         self.assertEqual(report.scope["minimum_attempt_budget"], MIN_PREFLIGHT_ATTEMPTS)
         self.assertEqual(report.scope["declared_probe_count"], len(PROBE_PLAN))
+        # The window is pinned, so the echo carries the range itself and the
+        # artifact it was read from -- not just how many slots wide it was.
+        window = window_for(build_control_config(build_simulated_epoch()), positions=4)
+        self.assertEqual(report.scope["probe_window"], window.to_payload())
+        self.assertEqual(report.scope["probe_window_slots"], window.positions)
         # Endpoints appear as fingerprints and as the *name* of the environment
         # variable they came from -- never as a URL.
         echoed = json.dumps(report.scope)
@@ -1019,7 +1130,14 @@ class ReportShapeTests(PreflightTestCase):
         for provider in report.scope["providers"]:
             self.assertEqual(
                 set(provider),
-                {"name", "url_env", "rps", "endpoint_fingerprint", "host_fingerprint"},
+                {
+                    "name",
+                    "url_env",
+                    "rps",
+                    "max_getblocks_positions",
+                    "endpoint_fingerprint",
+                    "host_fingerprint",
+                },
             )
             self.assertEqual(len(provider["endpoint_fingerprint"]), 64)
 

@@ -43,6 +43,8 @@ from .config import (
 from .evidence import SHARDS_DIR, EvidenceStore, sha256_hex, verify_manifest
 from .groundtruth import (
     PINNED_EPOCH_GROUND_TRUTH,
+    ArchivalProbeWindow,
+    BoundaryEvidence,
     ConstantProvenance,
     EpochGroundTruthSpec,
     ExtractorIdentity,
@@ -244,8 +246,14 @@ def reconstruct_spec(evidence_dir: str | Path) -> tuple[EpochGroundTruthSpec, st
     record = _derivation_record(evidence_dir)
     spec_payload = dict(record["spec"])
     provenance_payload = spec_payload.pop("provenance", None) or {}
+    window_payload = dict(spec_payload.pop("probe_window", None) or {})
+    # ``positions`` is derived, so it is dropped rather than passed back in: a
+    # retained value that disagreed with the range would otherwise be accepted
+    # here and silently ignored.
+    window_payload.pop("positions", None)
     recorded = EpochGroundTruthSpec(
         **spec_payload,
+        probe_window=ArchivalProbeWindow(**window_payload),
         provenance=ConstantProvenance(
             source=str(provenance_payload.get("source", "unstated")),
             verified_against_archive=bool(
@@ -301,10 +309,15 @@ def reconstruct_ground_truth(evidence_dir: str | Path) -> GroundTruth:
         if not line.strip():
             continue
         row = json.loads(line)
+        # `str()` on a null previousBlockhash yields the four characters "None",
+        # which is neither the value nor an error. The field is genuinely absent
+        # for a block whose parent is outside the archive, so it is carried as
+        # absent rather than coerced into a hash-shaped lie.
+        previous = row["previousBlockhash"]
         header = GroundTruthHeader(
             slot=int(row["slot"]),
             blockhash=str(row["blockhash"]),
-            previous_blockhash=str(row["previousBlockhash"]),
+            previous_blockhash=None if previous is None else str(previous),
             parent_slot=int(row["parentSlot"]),
         )
         if header.slot == spec.predecessor_boundary_slot:
@@ -312,6 +325,36 @@ def reconstruct_ground_truth(evidence_dir: str | Path) -> GroundTruth:
             filtered += 1
             continue
         headers[header.slot] = header
+
+    # The boundary was evidence about a different archive, so a replay that does
+    # not re-read any archive cannot re-establish it. It is adopted, and the step
+    # below says so rather than presenting it as re-performed.
+    boundary_payload = record.get("boundary")
+    boundary: BoundaryEvidence | None = None
+    if isinstance(boundary_payload, Mapping):
+        extractor_payload = boundary_payload.get("extractor")
+        if not isinstance(extractor_payload, Mapping):
+            raise ReplayError("the retained boundary record has no extractor identity")
+        boundary = BoundaryEvidence(
+            slot=int(boundary_payload["slot"]),
+            blockhash=str(boundary_payload["blockhash"]),
+            origin=str(boundary_payload["origin"]),
+            artifact_name=str(boundary_payload["artifact_name"]),
+            artifact_sha256=str(boundary_payload["artifact_sha256"]),
+            extractor=ExtractorIdentity(
+                name=str(extractor_payload.get("name", "")),
+                version=str(extractor_payload.get("version", "")),
+                source_commit=str(extractor_payload.get("source_commit", "")),
+                command=str(extractor_payload.get("command", "")),
+                node_schema=str(extractor_payload.get("node_schema", "")),
+                binary_sha256=extractor_payload.get("binary_sha256"),
+                validated_against_published_car=bool(
+                    extractor_payload.get("validated_against_published_car", False)
+                ),
+                derived_fields=tuple(extractor_payload.get("derived_fields", ()) or ()),
+            ),
+            note=str(boundary_payload.get("note", "")),
+        )
 
     steps = [
         TrustStep(
@@ -335,11 +378,15 @@ def reconstruct_ground_truth(evidence_dir: str | Path) -> GroundTruth:
             f"{spec.produced_blocks}",
         ),
         TrustStep(
-            "predecessor_header_available",
-            predecessor is not None,
-            "the predecessor boundary header was recovered"
-            if predecessor is not None
-            else "the predecessor boundary header is missing from the records",
+            "boundary_evidence_consistent",
+            True,
+            "no boundary evidence was retained"
+            if boundary is None
+            else (
+                f"boundary for slot {boundary.slot} is {boundary.blockhash} from "
+                f"{boundary.origin}, adopted from the retained derivation record "
+                "rather than re-derived: the artifact it names is not re-read here"
+            ),
         ),
     ]
     return GroundTruth(
@@ -351,6 +398,7 @@ def reconstruct_ground_truth(evidence_dir: str | Path) -> GroundTruth:
         trust_chain=tuple(steps),
         evidence_refs=(),
         car_sha256=str(record.get("car_sha256") or "") or None,
+        boundary=boundary,
     )
 
 
@@ -380,7 +428,14 @@ def _resolved_from_scope(
     scope_block.pop("inclusive_slot_bounds", None)
     model_payload["scope"] = scope_block
     model_payload["providers"] = [
-        {"name": item["name"], "url_env": item["url_env"], "rps": item["rps"]}
+        {
+            "name": item["name"],
+            "url_env": item["url_env"],
+            "rps": item["rps"],
+            # A capability the replay did not carry forward would make the
+            # replay chunk differently from the run it claims to re-perform.
+            "max_getblocks_positions": item["max_getblocks_positions"],
+        }
         for item in scope["providers"]
     ]
     model = EpochAuditConfig.model_validate(model_payload)
@@ -390,6 +445,7 @@ def _resolved_from_scope(
             url_env=item["url_env"],
             url=SecretStr(f"https://replay.invalid/{item['endpoint_fingerprint']}"),
             rps=float(item["rps"]),
+            max_getblocks_positions=int(item["max_getblocks_positions"]),
             endpoint_fingerprint=item["endpoint_fingerprint"],
             host_fingerprint=item["host_fingerprint"],
         )

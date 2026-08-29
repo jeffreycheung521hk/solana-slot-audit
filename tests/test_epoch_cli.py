@@ -151,7 +151,9 @@ class ProbeCarCommandTests(unittest.TestCase):
         code, output = _run(["probe-car", "--car", str(self.car_path)])
 
         self.assertEqual(code, EXIT_COMPLETE)
-        self.assertIn("slot-audit/oldfaithful-block-header-v1", output)
+        from slot_audit.groundtruth import BLOCK_NODE_SCHEMA
+
+        self.assertIn(BLOCK_NODE_SCHEMA, output)
         self.assertIn("is present in the scanned prefix", output)
 
     def test_a_non_matching_archive_exits_non_zero_and_says_why(self) -> None:
@@ -171,13 +173,19 @@ class ProbeCarCommandTests(unittest.TestCase):
     def test_the_json_form_is_machine_readable(self) -> None:
         import json as _json
 
+        from slot_audit.negative_controls import CONTROL_ENTRIES_PER_BLOCK
+
+        # A block's entries precede it, so a prefix has to be long enough to
+        # reach the first block node. It is exactly this that makes a short
+        # probe of the real archive report the schema absent when it is present.
+        prefix = CONTROL_ENTRIES_PER_BLOCK + 1
         code, output = _run(
-            ["probe-car", "--car", str(self.car_path), "--max-blocks", "3", "--json"]
+            ["probe-car", "--car", str(self.car_path), "--max-blocks", str(prefix), "--json"]
         )
 
         payload = _json.loads(output)
         self.assertEqual(code, EXIT_COMPLETE)
-        self.assertEqual(payload["blocks_scanned"], 3)
+        self.assertEqual(payload["blocks_scanned"], prefix)
         self.assertTrue(payload["stopped_early"])
         self.assertIn("schema_present", payload)
 
@@ -858,7 +866,6 @@ class PreflightCommandTests(unittest.TestCase):
                         CONFIG,
                         str(self.tmp_path / "out"),
                         budget=16,
-                        window=256,
                         as_json="--json" in argv,
                         transport_factory=lambda: ScriptedTransport(endpoint.handle),
                     ),
@@ -870,16 +877,23 @@ class PreflightCommandTests(unittest.TestCase):
             os.environ.update(previous)
 
     def test_the_preflight_command_is_exposed_with_declared_defaults(self) -> None:
-        from slot_audit.preflight import (
-            DEFAULT_PREFLIGHT_ATTEMPTS,
-            DEFAULT_PROBE_WINDOW_SLOTS,
-        )
+        from slot_audit.preflight import DEFAULT_PREFLIGHT_ATTEMPTS
 
         args = build_parser().parse_args(["preflight", "--config", "c.yaml"])
 
         self.assertEqual(args.command, "preflight")
         self.assertEqual(args.budget, DEFAULT_PREFLIGHT_ATTEMPTS)
-        self.assertEqual(args.window, DEFAULT_PROBE_WINDOW_SLOTS)
+
+    def test_the_probe_window_is_not_an_option(self) -> None:
+        """It is pinned to the epoch, so there is nothing for an operator to choose.
+
+        Left as an option it would be the one knob that changes what the
+        enumeration probe is compared against.
+        """
+
+        self.assertFalse(hasattr(build_parser().parse_args(["preflight"]), "window"))
+        with self.assertRaises(SystemExit):
+            build_parser().parse_args(["preflight", "--window", "256"])
 
     def test_a_conforming_pair_of_endpoints_exits_zero(self) -> None:
         code, output = self._simulated_main([])

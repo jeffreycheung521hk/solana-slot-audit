@@ -22,6 +22,7 @@ from typing import Any
 
 from slot_audit.config import EpochAuditConfig, ResolvedProvider, resolve_providers
 from slot_audit.evidence import EvidenceStore
+from slot_audit.groundtruth import ArchivalProbeWindow
 from slot_audit.negative_controls import (
     PROVIDER_A_URL,
     PROVIDER_B_URL,
@@ -30,7 +31,6 @@ from slot_audit.negative_controls import (
 )
 from slot_audit.preflight import (
     DEFAULT_PREFLIGHT_ATTEMPTS,
-    DEFAULT_PROBE_WINDOW_SLOTS,
     PreflightReport,
     run_preflight,
 )
@@ -41,8 +41,32 @@ from slot_audit.transport import AuditRpcClient, ScriptedRpcError, ScriptedTrans
 SIMULATED_FINALIZED_SLOT = 400_000_000
 
 #: Positions the simulated endpoint says it never produced. Deterministic so the
-#: probe finds the same one on every machine.
+#: probe asks about the same one on every machine.
 SKIP_MODULUS = 7
+
+
+def window_for(config: EpochAuditConfig, *, positions: int = 6) -> ArchivalProbeWindow:
+    """A pinned window matching this simulated endpoint's own skip pattern.
+
+    Computed from ``SKIP_MODULUS`` rather than typed, so a window and an endpoint
+    that disagree cannot be introduced by editing one of them. The window ends on
+    a position the endpoint omits and contains no other, which is exactly the
+    shape the published window for epoch 100 has.
+    """
+
+    first = config.scope.first_slot
+    for last in range(first + positions - 1, config.scope.last_slot + 1):
+        window = range(last - positions + 1, last + 1)
+        if last % SKIP_MODULUS == 0 and not any(
+            slot % SKIP_MODULUS == 0 for slot in window if slot != last
+        ):
+            return ArchivalProbeWindow(
+                first_slot=last - positions + 1,
+                last_slot=last,
+                skipped_slot=last,
+                source=f"simulated endpoint skip pattern (every {SKIP_MODULUS}th slot)",
+            )
+    raise AssertionError("no window matching the simulated skip pattern exists")
 
 
 def block_cleaned_up_message(slot: int, first_available_block: int) -> str:
@@ -195,7 +219,7 @@ async def run_preflight_fixture(
     directory: Path,
     behaviours: Mapping[str, EndpointBehaviour] | None = None,
     budget: int = DEFAULT_PREFLIGHT_ATTEMPTS,
-    window: int = DEFAULT_PROBE_WINDOW_SLOTS,
+    probe_window: ArchivalProbeWindow | None = None,
     urls: tuple[str, str] = (PROVIDER_A_URL, PROVIDER_B_URL),
     handler_wrappers: Mapping[str, Any] | None = None,
     endpoint_sink: dict[str, SimulatedEndpoint] | None = None,
@@ -206,6 +230,7 @@ async def run_preflight_fixture(
 
     epoch = build_simulated_epoch()
     config = build_control_config(epoch)
+    window = probe_window if probe_window is not None else window_for(config, positions=4)
     providers = control_providers(config, urls=urls)
     store = evidence or EvidenceStore(Path(directory) / "evidence")
     endpoints = {
@@ -239,13 +264,14 @@ async def run_preflight_fixture(
         providers=providers,
         evidence=store,
         client_factory=client_factory,
-        window=window,
+        probe_window=window,
         budget=budget,
     )
 
 
 __all__ = [
     "SIMULATED_FINALIZED_SLOT",
+    "window_for",
     "SKIP_MODULUS",
     "EndpointBehaviour",
     "ServesRaw",

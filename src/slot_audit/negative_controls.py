@@ -36,7 +36,7 @@ from pydantic import SecretStr
 from .assessment import GateStatus
 from .audit import AuditRun, NegativeControlResult, run_epoch_audit
 from .base58 import base58_encode
-from .car import CarBlock, Cid, cbor_encode, encode_car
+from .car import RAW_CODEC, CarBlock, Cid, cbor_encode, encode_car
 from .config import (
     ContinuityConfig,
     EpochAuditConfig,
@@ -53,6 +53,9 @@ from .continuity import LinkOutcome
 from .evidence import EvidenceStore, endpoint_fingerprint, endpoint_host_fingerprint, utc_now
 from .groundtruth import (
     BLOCK_NODE_KIND,
+    ENTRY_NODE_KIND,
+    EPOCH_NODE_KIND,
+    ArchivalProbeWindow,
     CarBlockHeaderExtractor,
     ConstantProvenance,
     EpochGroundTruthSpec,
@@ -66,6 +69,13 @@ CONTROL_EPOCH = 900_100
 CONTROL_FIRST_SLOT = 388_843_200
 CONTROL_POSITIONS = 32
 CONTROL_PRODUCED = 24
+#: One fixture provider is given a narrow getBlocks capability, the way the real
+#: provider-b has one, so the fixture epoch is collected in several calls from
+#: one endpoint and a single call from the other -- the difference a global chunk
+#: size cannot express. Four rather than the real six, because the fixture skips
+#: every fourth position and the window has to end on a skipped one: a six-wide
+#: window over a period-four skip pattern does not exist.
+CONTROL_GETBLOCKS_POSITIONS = 4
 PROVIDER_A_URL = "https://control-a.invalid/rpc?api-key=control-a"
 PROVIDER_B_URL = "https://control-b.invalid/rpc?api-key=control-b"
 
@@ -75,8 +85,26 @@ _SKIPPED_SLOT_ERROR = (
 )
 
 
+def _deterministic_digest(label: str) -> bytes:
+    return hashlib.sha256(label.encode("utf-8")).digest()
+
+
 def _deterministic_hash(label: str) -> str:
-    return base58_encode(hashlib.sha256(label.encode("utf-8")).digest())
+    return base58_encode(_deterministic_digest(label))
+
+
+#: Entries per simulated block. More than one on purpose: "the last entry" has to
+#: be a choice the reader makes, not the only entry there was.
+CONTROL_ENTRIES_PER_BLOCK = 3
+
+#: Any fixed time; the fixture asserts nothing about it, but the real archive
+#: carries one and a tuple that omitted it would not be the real shape.
+CONTROL_BLOCKTIME = 1_603_254_141
+
+#: The "this block has no rewards" link, exactly as the published archive spells
+#: it: raw codec, identity multihash, empty digest. Kept here so that the fixture
+#: exercises the CID the reader must carry rather than a convenient stand-in.
+CONTROL_REWARDS_SENTINEL = Cid(1, RAW_CODEC, 0x00, b"")
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +120,18 @@ class SimulatedEpoch:
     def produced_slots(self) -> tuple[int, ...]:
         return tuple(sorted(self.headers))
 
+    def header_for(self, slot: int) -> GroundTruthHeader | None:
+        """Every block this fixture knows of, boundary included.
+
+        The boundary block is a fact about the world whether or not the archive
+        contains it, so the fixture keeps it either way. Only the archive bytes
+        change with ``include_boundary_row``.
+        """
+
+        if slot == self.predecessor.slot:
+            return self.predecessor
+        return self.headers.get(slot)
+
 
 def build_simulated_epoch(
     *,
@@ -99,11 +139,17 @@ def build_simulated_epoch(
     first_slot: int = CONTROL_FIRST_SLOT,
     positions: int = CONTROL_POSITIONS,
     produced: int = CONTROL_PRODUCED,
+    include_boundary_row: bool = True,
 ) -> SimulatedEpoch:
     """Build the fixture epoch and the CAR that is its ground truth.
 
     The archive's digest and root CID are computed from the bytes just built, so
     the pinned specification below describes this archive and no other.
+
+    ``include_boundary_row=False`` builds the archive a published single-epoch
+    one actually is: containing its own epoch and nothing before it. The epoch's
+    coverage must still be establishable from it, and the hash of the block before
+    the epoch must come from somewhere else or be reported unavailable.
     """
 
     if not 0 < produced <= positions:
@@ -121,10 +167,12 @@ def build_simulated_epoch(
         raise ValueError("could not build the requested produced-block count")
 
     predecessor_slot = first_slot - 1
+    # Nothing precedes the boundary block inside this archive, and the archive is
+    # the only thing a derivation may read, so its previousBlockhash is absent.
     predecessor = GroundTruthHeader(
         slot=predecessor_slot,
         blockhash=_deterministic_hash(f"block/{predecessor_slot}"),
-        previous_blockhash=_deterministic_hash(f"block/{predecessor_slot - 1}"),
+        previous_blockhash=None,
         parent_slot=predecessor_slot - 1,
     )
     headers: dict[int, GroundTruthHeader] = {}
@@ -133,31 +181,81 @@ def build_simulated_epoch(
         header = GroundTruthHeader(
             slot=slot,
             blockhash=_deterministic_hash(f"block/{slot}"),
-            previous_blockhash=parent.blockhash,
+            # The first block's predecessor is only stateable when the archive
+            # carries it. Leaving the fixture's value in place while the archive
+            # omitted the row would make the fixture disagree with its own bytes.
+            previous_blockhash=(
+                parent.blockhash if include_boundary_row or parent is not predecessor else None
+            ),
             parent_slot=parent.slot,
         )
         headers[slot] = header
         parent = header
 
+    # The archive is written the way the published one is: every node a positional
+    # tuple, a block's entries emitted immediately before the block that owns
+    # them, and the epoch node last. A fixture that arranged any of that
+    # differently would let a reader pass here and fail on the real file.
     blocks: list[CarBlock] = []
     child_cids: list[Cid] = []
-    for header in (predecessor, *(headers[slot] for slot in produced_slots)):
-        node = {
-            "kind": BLOCK_NODE_KIND,
-            "slot": header.slot,
-            "blockhash": header.blockhash,
-            "previousBlockhash": header.previous_blockhash,
-            "parentSlot": header.parent_slot,
-        }
+
+    def _emit(node: object) -> Cid:
         data = cbor_encode(node)
         cid = Cid.for_data(data)
         blocks.append(CarBlock(cid=cid, data=data))
-        child_cids.append(cid)
-    root_node = {"kind": 4, "epoch": epoch, "subsets": child_cids}
-    root_data = cbor_encode(root_node)
-    root_cid = Cid.for_data(root_data)
-    blocks.insert(0, CarBlock(cid=root_cid, data=root_data))
+        return cid
+
+    emitted = (
+        (predecessor, *(headers[slot] for slot in produced_slots))
+        if include_boundary_row
+        else tuple(headers[slot] for slot in produced_slots)
+    )
+    for header in emitted:
+        entry_cids: list[Cid] = []
+        for index in range(CONTROL_ENTRIES_PER_BLOCK):
+            # The block's hash is its LAST entry's hash, so only that entry is
+            # labelled for the block; the others exist to make "the last one" a
+            # real selection rather than the only candidate.
+            last = index == CONTROL_ENTRIES_PER_BLOCK - 1
+            label = f"block/{header.slot}" if last else f"entry/{header.slot}/{index}"
+            entry_cids.append(
+                _emit([ENTRY_NODE_KIND, 12_500, _deterministic_digest(label), []])
+            )
+        child_cids.append(
+            _emit(
+                [
+                    BLOCK_NODE_KIND,
+                    header.slot,
+                    [[0, -1]],
+                    entry_cids,
+                    [header.parent_slot, CONTROL_BLOCKTIME, None],
+                    CONTROL_REWARDS_SENTINEL,
+                ]
+            )
+        )
+    root_cid = _emit([EPOCH_NODE_KIND, epoch, child_cids])
     car_bytes = encode_car([root_cid], blocks)
+
+    # The fixture's probe window is read off the fixture's own skip pattern, the
+    # way the pinned one is read off the published slot list: the last position
+    # is skipped and every earlier one is produced. Computed rather than typed,
+    # because a typed window would silently stop matching the moment the skip
+    # pattern changed.
+    window_last = next(
+        slot
+        for slot in sorted(skipped)
+        if slot - CONTROL_GETBLOCKS_POSITIONS + 1 >= first_slot
+        and all(
+            candidate in headers
+            for candidate in range(slot - CONTROL_GETBLOCKS_POSITIONS + 1, slot)
+        )
+    )
+    probe_window = ArchivalProbeWindow(
+        first_slot=window_last - CONTROL_GETBLOCKS_POSITIONS + 1,
+        last_slot=window_last,
+        skipped_slot=window_last,
+        source=f"build_simulated_epoch skip pattern for epoch {epoch}",
+    )
 
     spec = EpochGroundTruthSpec(
         epoch=epoch,
@@ -171,6 +269,7 @@ def build_simulated_epoch(
         car_root_cid=root_cid.encode(),
         car_sha256=hashlib.sha256(car_bytes).hexdigest(),
         source_commit=CONTROL_SOURCE_COMMIT,
+        probe_window=probe_window,
         provenance=ConstantProvenance(
             source=(
                 "generated deterministically by build_simulated_epoch in this "
@@ -234,9 +333,15 @@ class SimulatedProviderLedger:
         if header is None or slot in self.defects.dropped_slots:
             code, template = _SKIPPED_SLOT_ERROR
             raise ScriptedRpcError(code, template.format(slot=slot))
-        previous = self.defects.corrupted_previous_blockhash.get(
-            slot, header.previous_blockhash
-        )
+        previous = header.previous_blockhash
+        if previous is None:
+            # A provider answers out of its own ledger, so it states a
+            # previousBlockhash even where this epoch's archive cannot supply
+            # one. A fixture that returned null here would make the boundary
+            # untestable at exactly the block it needs testing at.
+            parent = self.epoch.header_for(header.parent_slot)
+            previous = None if parent is None else parent.blockhash
+        previous = self.defects.corrupted_previous_blockhash.get(slot, previous)
         return {
             "blockhash": header.blockhash,
             "previousBlockhash": previous,
@@ -286,10 +391,25 @@ def build_control_config(epoch: SimulatedEpoch) -> EpochAuditConfig:
             skipped_slots=spec.skipped_slots,
             extractor="car_block_header",
             endpoint_env=None,
+            boundary_bundle_path=None,
         ),
         providers=[
-            EpochProviderConfig(name="control-a", url_env="CONTROL_PROVIDER_A_URL", rps=50.0),
-            EpochProviderConfig(name="control-b", url_env="CONTROL_PROVIDER_B_URL", rps=50.0),
+            # Deliberately unequal, and deliberately narrow on one side: the two
+            # audited endpoints differ here by three orders of magnitude, and a
+            # fixture giving both the same capability could not tell a run that
+            # chunks per provider from one that chunks globally.
+            EpochProviderConfig(
+                name="control-a",
+                url_env="CONTROL_PROVIDER_A_URL",
+                rps=50.0,
+                max_getblocks_positions=spec.scheduled_slot_positions,
+            ),
+            EpochProviderConfig(
+                name="control-b",
+                url_env="CONTROL_PROVIDER_B_URL",
+                rps=50.0,
+                max_getblocks_positions=CONTROL_GETBLOCKS_POSITIONS,
+            ),
         ],
     )
 
@@ -314,6 +434,7 @@ def resolve_control_config(
             url_env=model.url_env,
             url=SecretStr(url),
             rps=model.rps,
+            max_getblocks_positions=model.max_getblocks_positions,
             endpoint_fingerprint=endpoint_fingerprint(url),
             host_fingerprint=endpoint_host_fingerprint(url),
         )

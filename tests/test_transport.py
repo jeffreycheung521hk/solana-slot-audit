@@ -53,6 +53,17 @@ def rpc_error(code: int, message: str = "boom") -> tuple[int, object]:
     return 200, {"jsonrpc": "2.0", "id": 1, "error": {"code": code, "message": message}}
 
 
+def rpc_error_under(status: int, code: int, message: str) -> tuple[int, object]:
+    """A JSON-RPC error half arriving under a non-2xx status.
+
+    Not a hypothetical shape. Measured against provider-b on 2026-08-24: a
+    ``getBlocks`` span wider than six inclusive positions comes back as HTTP 413
+    carrying ``-32615`` and a message naming the limit.
+    """
+
+    return status, {"jsonrpc": "2.0", "id": 1, "error": {"code": code, "message": message}}
+
+
 class TransportTestCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self._temporary = TemporaryDirectory()
@@ -157,6 +168,73 @@ class RetryPolicyTests(TransportTestCase):
         self.assertTrue(refused.failed)
         self.assertEqual(refused.attempts, 1)
         self.assertIn("403", str(refused.error_message))
+
+    async def test_an_rpc_error_under_a_non_2xx_status_keeps_both_facts(self) -> None:
+        """The status and the code are two things the provider said, not one.
+
+        Reading only the status recorded provider-b's ``-32615`` -- the code that
+        names its getBlocks ceiling -- as "no RPC error code and no result", and
+        the explanatory message was lost with it. The bytes always carried both;
+        nothing above the transport could see them.
+        """
+
+        transport = ScriptedStatusTransport(
+            [
+                rpc_error_under(
+                    413,
+                    -32615,
+                    "Requested range 43200000-43200008 is too large; "
+                    "end - start must be <= 5",
+                )
+            ]
+        )
+        client = self.client(transport)
+
+        call = await client.call("getBlocks", [43_200_000, 43_200_008, {}])
+
+        self.assertEqual(call.error_code, -32615)
+        self.assertEqual(call.http_status, 413)
+        self.assertIn("end - start must be <= 5", str(call.error_message))
+        self.assertNotIn("HTTP 413", str(call.error_message))
+        # One attempt: -32615 is not retryable and 413 is not a retryable status,
+        # so nothing was spent hoping the limit would move.
+        self.assertEqual(call.attempts, 1)
+        # And the retained bytes still say it, which is what a reviewer reads.
+        retained = json.loads(
+            (self.store.root / call.raw_ref.relative_path).read_bytes()
+        )
+        self.assertEqual(retained["error"]["code"], -32615)
+
+    async def test_a_retryable_code_under_a_non_2xx_status_is_now_retried(self) -> None:
+        """``is_retryable`` is shown the code. It never used to be shown one here."""
+
+        transport = ScriptedStatusTransport(
+            [rpc_error_under(400, -32005, "Node is unhealthy"), ok(7)]
+        )
+        client = self.client(transport)
+
+        call = await client.call("getSlot", [])
+
+        self.assertEqual(call.result, 7)
+        self.assertEqual(call.attempts, 2)
+
+    async def test_a_non_2xx_with_no_error_half_is_still_reported_by_status(self) -> None:
+        transport = ScriptedStatusTransport([(403, {"jsonrpc": "2.0", "id": 1})])
+        client = self.client(transport)
+
+        call = await client.call("getSlot", [])
+
+        self.assertIsNone(call.error_code)
+        self.assertEqual(call.http_status, 403)
+        self.assertEqual(call.error_message, "HTTP 403")
+
+    async def test_a_successful_answer_still_records_its_status(self) -> None:
+        client = self.client(ScriptedStatusTransport([ok(3)]))
+
+        call = await client.call("getSlot", [])
+
+        self.assertEqual(call.http_status, 200)
+        self.assertFalse(call.failed)
 
     async def test_a_transport_failure_is_retried_and_recorded(self) -> None:
         transport = ScriptedStatusTransport([(0, TransportError), ok(5)])
