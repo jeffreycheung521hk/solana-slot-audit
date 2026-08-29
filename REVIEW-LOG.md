@@ -2465,6 +2465,38 @@ standalone dry run was planned for this and is retired: since
 anchor costs a real run exactly what the dry run cost and leaves a sealed record
 the dry run would not.
 
+**Could a published index have replaced the pass? Measured 2026-08-29, and the
+first answer was wrong.** The cheap check was to ask whether Old Faithful ships a
+ready-made epoch-100 index, since one that maps slot to CID would remove the
+reason this entry exists. Four `.index` URLs returned 404 and the finding was
+first written down as *no index is published*. That is not what was measured, and
+it is false. `epoch-100-gsfa.index.tar.zstd` returns `200` at 1,778,742,084 bytes
+and its first four bytes are `28 b5 2f fd`, the zstd magic — so an index **is**
+published for this epoch. It is the get-signatures-for-address index, which
+answers a question this instrument does not ask.
+
+What was actually measured is narrower and holds: at the nine names probed, the
+three index kinds that would help — `cid-to-offset-and-size`, `slot-to-cid`,
+`sig-to-cid` — are absent, each 404 carrying the storage backend's
+`{"code": "not_found"}` body rather than a soft error page. The probe was
+calibrated in the same run: `metadata.yaml`, `100.slots.txt` and `epoch-100.car`
+all returned `200`, so the 404s distinguish an absent file from an unreachable
+host. All of it is `MEASURED_ARTIFACT_FACT` about those URLs on that date, and
+the negative is [`P11`](#p11--nothing-measured-and-nothing-found-are-the-same-bytes)
+once more: an index that is not published and an index at a name nobody guessed
+return the same 404. Nine names is not the name space. The entry stands because
+no *useful* index was found, which is a weaker sentence than the one first
+written and is the one the evidence supports.
+
+One thing fell out of the calibration. `epoch-100.car` answered `HEAD` with
+`content-length: 62937661471`, which is `EPOCH_100_ARCHIVE_BYTES` to the byte —
+a figure this repository derives by arithmetic over `metadata.yaml`'s piece
+sizes, not one the publisher states in the manifest. The publisher does state it,
+in a response header, and the two agree. That does not reclassify the constant:
+it is still `DERIVED_FROM_PUBLISHED`, because the derivation is what the code
+does and a header read on one day is not a shipped artefact. It is corroboration
+of the arithmetic by a route that does not share its inputs.
+
 ### L13 — A boundary bundle's artifact root is recorded, not walked
 
 **Reworded on 2026-08-25, and the new form is the one with a discharge
