@@ -389,6 +389,62 @@ def reconstruct_ground_truth(evidence_dir: str | Path) -> GroundTruth:
             ),
         ),
     ]
+
+    # **What replay compares, and what it deliberately does not.** The chain
+    # above is what *this replay* observed. It is not the original's chain and
+    # cannot be: replay never reads the archive, so `car_sha256` and the
+    # per-block CID checks are not re-performed here, and asserting the two
+    # chains equal item by item would be claiming checks that did not run.
+    #
+    # What can be compared is the verdict. A run sealed as unverified that
+    # replays as verified, or the reverse, is a reproduction failure whatever
+    # the accounting behind it -- so that is asserted, and the original's own
+    # reasons are named in the detail so the difference is inspectable rather
+    # than invisible. A run can be unverified for `car_present` and replay
+    # unverified for `produced_block_count`: same verdict, different books.
+    replayed_verified = all(step.passed for step in steps)
+    original_chain = record.get("trust_chain")
+    if not isinstance(original_chain, list) or "verified" not in record:
+        steps.append(
+            TrustStep(
+                "original_verdict_reproduced",
+                False,
+                "the retained derivation record states no verdict and no trust "
+                "chain, so there is nothing for this replay's verdict to be held "
+                "against; evidence written before the derivation retained its own "
+                "chain cannot be checked this way",
+            )
+        )
+    else:
+        original_verified = bool(record["verified"])
+        original_failures = [
+            str(step.get("step"))
+            for step in original_chain
+            if isinstance(step, Mapping) and not step.get("passed")
+        ]
+        replayed_failures = [step.step for step in steps if not step.passed]
+        steps.append(
+            TrustStep(
+                "original_verdict_reproduced",
+                replayed_verified == original_verified,
+                f"the original derivation was "
+                f"{'verified' if original_verified else 'unverified'}"
+                + (
+                    f" (failing: {', '.join(original_failures)})"
+                    if original_failures
+                    else ""
+                )
+                + f" and this replay is "
+                f"{'verified' if replayed_verified else 'unverified'}"
+                + (
+                    f" (failing: {', '.join(replayed_failures)})"
+                    if replayed_failures
+                    else ""
+                )
+                + ". Only the verdict is compared: the archive is not re-read, "
+                "so the two chains are not step-for-step comparable",
+            )
+        )
     return GroundTruth(
         spec=spec,
         extractor=extractor,

@@ -1550,6 +1550,100 @@ reviewer would notice.
 
 **Verdict.** `Fixed`.
 
+### U20 — A derivation that failed left no record of having failed
+
+**Claim.** The derivation retains what it did, and a run is re-performable from
+its own evidence. *Source: the `derived_artifact_retained` trust step in
+`derive_ground_truth`, and the module docstring of `src/slot_audit/replay.py`,
+"re-perform a sealed run from its own evidence".*
+
+**Attacked.** `executed` — a run whose archive was absent was driven to a sealed
+`NO_CONCLUSION` and then handed to `replay_audit`.
+
+**Failure.** It refused:
+`REPLAY REFUSED: ReplayError no ground-truth derivation record was retained`
+(`git show 03d1b52:src/slot_audit/replay.py | grep -c "no ground-truth derivation record was retained"`
+→ `1`). A fail-closed instrument had sealed a conclusion it could not itself
+re-perform, and this is **not** a consequence of any later work: it is the state
+at `03d1b52`. The cause is structural rather than an omission on one path.
+`derive_ground_truth` has fourteen ways to stop early —
+`git show 03d1b52:src/slot_audit/groundtruth.py | grep -c "return _unverified("`
+→ `14` — and the one place that retains anything sits after the last check has
+already passed:
+`git show 03d1b52:src/slot_audit/groundtruth.py | grep -n "if evidence is not None:"`
+→ line `1060`. `_unverified` was never given the evidence store at all, so a
+failed derivation could not have retained anything had it tried: the same
+command over its signature returns `0` occurrences of `evidence`. Three smaller
+defects sat in the same record. `derived_row_count` was
+`len(headers) + 1` — one row more than the file holds for any archive without a
+boundary row, which is every published single-epoch archive; measured, `25`
+against `24` actual lines. The extraction census was not retained anywhere
+(`grep -c "extraction_census"` → `0`), so an extractor that walked the archive
+and recognised nothing looked exactly like one that was never called — the
+silence `U14` produced. And `predecessor_boundary_row` was appended with
+`passed=True` and a count that is zero in the expected case
+(`grep -c 'f"filtered {filtered} row(s) for predecessor slot'` → `1`), a chain
+entry that could not fail.
+
+**Fixed.** Not in merged history. On branch
+`the-record-says-what-the-derivation-did`, which branches from `44235c0` and is
+unreviewed. Retention moves outside the function that returns: `_derive` holds
+all fourteen exits and retains nothing, and `derive_ground_truth` retains once
+whatever came back. Fourteen scattered retention calls would be the same defect
+waiting to happen — one forgotten is a silent hole, and a fifteenth exit would
+inherit nothing — where one funnel means a fifteenth inherits retention and
+deleting it is a single mutation every failure-path test sees at once. The record
+now carries the **trust chain**, which is the only part of it that distinguishes
+one failure from another: every failed derivation writes a byte-identical
+zero-row records file, so a digest assertion against that file is a constant
+compared with a constant. It also carries the extraction census, and
+`derived_row_count` counts what was actually yielded.
+
+**The census records how far the pass got, not what it produced**, and the two
+are easy to confuse because they can both be present at once. A derivation that
+failed halfway retains a census showing thousands of nodes read by kind,
+alongside zero headers and a zero-row records file — all three true, none of them
+the others, and a reader who took `by_kind` for partial ground truth would be
+reading the wrong one. Its absence carries the same weight as its contents: the
+boundary is whether `extract()` was **called**, not whether it read anything, so
+a derivation whose first section fails its own CID check retains a census of
+`nodes: 0` while one that never opened the archive retains `null`. Those look
+alike and mean opposite things — asked and read nothing, against never asked —
+which is why the census is set from a `finally` around the extraction loop rather
+than after it, and why guarding retention on the node count would fold the first
+case back into the second. `predecessor_boundary_row`
+is gone from the passing chain; the conflict it could still detect keeps its
+failing step, and the count is reported as data. The digest pass and the parse
+pass now read **one open descriptor**, rewound between them, with `fstat` before
+and after and a new `car_file_stable` step: two opens of a path are not two reads
+of a file, and everything below the digest rests on their being the same bytes.
+Verify: `tests/test_derivation_record.py` (nineteen tests), of which
+`TheRecordDistinguishesOneFailureFromAnotherTests` asserts both halves — that the
+zero-row files are identical, and that the records differ in the chain anyway.
+Thirteen guards were removed one at a time against a verified-green baseline. The
+first pass over eleven of them left two alive, and both survivors were real gaps
+rather than badly chosen mutations. Disabling the file-stability comparison changed nothing because no
+test made the archive move under the derivation; disabling the verdict comparison
+changed nothing because no test made the two verdicts disagree. Both now have
+one: an extractor that touches the archive between the first and last header it
+yields, and an evidence tree copied out from under its manifest whose record is
+edited to claim a verdict the rows cannot support.
+
+**Residual.** Replay reproduces the **verdict**, not the accounting, and this is
+deliberate. `reconstruct_ground_truth` builds its own chain from what a replay
+can observe; it never reads the archive, so `car_sha256` and the per-block CID
+checks are not re-performed and asserting the two chains equal step for step
+would be claiming checks that did not run. A run unverified for `car_present`
+therefore replays unverified for `produced_block_count`: same verdict, different
+books. `original_verdict_reproduced` compares the one thing that can honestly be
+compared and names both sides' failing steps in its detail so the difference is
+inspectable rather than invisible. A run sealed before this branch has no
+retained chain, and that step reports the absence rather than passing. The
+zero-row records file remains a constant; nothing checks it because nothing about
+it is checkable.
+
+**Verdict.** `Fixed`.
+
 ---
 
 ## 2. Claims that were attacked and held
@@ -1831,6 +1925,15 @@ at the boundary slot — which is why it was not deleted along with the requirem
 it used to enforce, and why it now needs either that narrow claim stated in its
 own words or removal. Recorded rather than fixed: it belongs to a code change, and
 this entry is written on a documentation branch.
+
+**Discharged on `the-record-says-what-the-derivation-did`, not yet merged.** The
+always-true step is removed from the chain. The narrow claim it could still make
+keeps its failing step where the conflict is detected, and the count is reported
+as `filtered_predecessor_rows` in the derivation record — data, not a passed
+check. Pinned by
+`tests/test_groundtruth.py::SuccessfulDerivationTests::test_no_step_of_a_passing_chain_is_one_that_could_not_have_failed`.
+Delete this entry when that branch merges; it is kept until then because a limit
+discharged only on an unreviewed branch is still a limit in merged history.
 
 ---
 
@@ -2229,6 +2332,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | documentation, corrected | `document-what-the-archive-taught` | — | — | 08-24 | reviewer findings on the branch itself: `E19`'s citation corrected, `E20` added, `BlindnessOfTheOracleTests` scoped to runs predating the derivation | 484 |
 | transport and provider capabilities | `transport-and-provider-capabilities` | — | — | 08-24 | `U16`, `U17`, `U18`, `E21`; error codes read from non-2xx answers, `getBlocks` batch size becomes a per-provider capability, the preflight window is pinned to the audited epoch; awaiting review | 507 |
 | gate status is three-valued | `gate-status-not-evaluated` | — | — | 08-24 | `U19`; a gate whose subject never happened says so in its own word, blocks while mandatory, and is never listed among the gates that failed; the criterion is whether its input was produced, not whether the input is empty; awaiting review | 527 |
+| the derivation record | `the-record-says-what-the-derivation-did` | — | — | 08-24 | `U20`; retention becomes one funnel outside the fourteen early exits, the record carries the trust chain and the census, `derived_row_count` counts what it wrote, the always-true boundary step leaves the chain, and both passes read one descriptor; discharges `L14`; awaiting review | 549 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
