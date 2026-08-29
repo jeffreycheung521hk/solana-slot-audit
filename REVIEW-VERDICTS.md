@@ -304,3 +304,94 @@ the comment. The constant zero-row digest is asserted rather than assumed
 predecessor row, and both halves assert against the written file's own line count
 rather than an expected number, which is the stronger form. `L14` is discharged as
 the message claims.
+
+
+---
+
+## Branch 2b — `reachability-from-the-pinned-root`
+
+**Reviewed tip:** `8e2af5c` (`49d0f74..8e2af5c`, 7 files, +793 −4)
+**Verdict:** `ACCEPT`
+**Recorded:** 2026-08-29, per `date`.
+
+### Finding — this branch's own principle, applied to its own fixture test
+
+`tests/test_reachability.py::test_the_fixture_epoch_is_two_subsets_deep` asserts
+three counts of node kinds **present in the archive** — one epoch node, two subset
+nodes, one block node per header. **Nothing asserts that the epoch node *names*
+the subsets.**
+
+Mutation `s09` replaces `_emit([EPOCH_NODE_KIND, epoch, subset_cids])` with
+`child_cids`, so the epoch points at blocks directly — the pre-2b shape `U21`
+calls `P1`'s third instance. The subset nodes are still emitted, all three counts
+are unchanged, and the test passes.
+
+`U21`'s own sentence is the diagnosis: *"'In the file' and 'in the DAG' are
+different claims and only the second is what a pinned root vouches for."* The
+branch that establishes that has a fixture test asserting the first about the
+structure carrying the second.
+
+**How it was found is the part worth keeping.** `s09` killed 101 tests across
+eleven files and **zero** in `test_reachability.py`. The mutation written to
+establish that the fixture has a subset layer is caught by everything except the
+tests whose coverage it exists to demonstrate. The milder `s10` kills 275,
+including nine reachability tests. *The severer fixture mutation kills fewer of
+them* — which is the asymmetry that prompted the look.
+
+*What would kill it:* one assertion — decode the epoch node and require its link
+list to contain the two subset CIDs. Membership, not presence, which is the
+distinction `_reachability_failure` enforces on the real archive.
+
+**Non-blocking.** 101 other tests notice `s09`, so the regression could not ship
+silently. What is absent is that the test named after the property does not hold
+it — and a fixture's shape guard is the one place where "something else will catch
+it" is weakest, because the fixture is what every other test reads through.
+
+### Accounting
+
+| | |
+| --- | --- |
+| chronology row | 566 |
+| measured under `8e2af5c`'s own declared pins, pytest 8.4.2 / pytest-asyncio 0.26.0 | 566 passed, 349 subtests, ruff clean |
+
+Clean, no discrepancy either direction. The pytest-9 under-recording question does
+not reach this sweep: `8e2af5c` declares `pytest>=8.2,<9`, so the killing sets are
+complete.
+
+### Mutations
+
+10 of 10 killed, matching the author's record. **10 distinct, no identical pairs.**
+
+**A prediction recorded before the numbers was wrong, and its wrongness is the
+finding.** The reviewer expected `s09` and `s10` to share killing sets, both
+degrading the fixture's subset structure. They are distinct — *because* `s09`
+misses `test_reachability.py` entirely. A second prediction held: `s01` nests over
+`s02`–`s05` rather than matching them, 4 containing each of 1.
+
+Kill counts recorded rather than acted on, per the centrality rule: `s10` 275,
+`s07` 108, `s06` 107, `s09` 101, against a suite of 566. Those four mutate the
+fixture builder or the recording pass, so the numbers measure how central that
+code is and nothing else. `s01`–`s05` kill between 1 and 4 and are the precise
+ones.
+
+### Independently corroborated
+
+Unusually for these four, the fixture's provenance did not have to be taken from
+its own test module. The reviewer walked `epoch-99-boundary-path.car` with
+separate carve tooling, days earlier, before branch 3 existed:
+
+| | asserted in the branch | the reviewer's independent walk |
+| --- | --- | --- |
+| fixture sha256 | `3a7c26fb…49f6` | `3a7c26fb…49f6` |
+| official epoch-99 root | asserted at `:88` | `bafyreiaeafkdrqruc56…` |
+| subsets the epoch names | 18 | 18 |
+| subset `[43,190,077..43,199,999]` | — | 9,345 block links |
+| boundary block 43,199,999 | — | 228 entries |
+
+Every figure matches, from different tooling on a different day. The module also
+asserts the file hashes to its literal at `:78` and the root equals the official
+one at `:88`, so provenance is checked in the suite rather than only in prose.
+
+Both directions of the reachability check confirmed in the branch's own tree at
+`groundtruth.py:1009-1020` — derived-minus-reachable and reachable-minus-derived
+failing separately.
