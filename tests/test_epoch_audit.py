@@ -102,8 +102,16 @@ class UnverifiableAnchorTests(EpochAuditTestCase):
         self.assertEqual(
             run.tally.ground_truth_unknown, run.spec.scheduled_slot_positions
         )
+        # No provider was asked, so there are no per-provider verdicts to count.
+        # Every scheduled position is nevertheless indeterminate, and that is a
+        # measurement rather than an absence: nothing was determined about any
+        # of them.
+        self.assertEqual(run.tally.verdict_counts, {})
         self.assertEqual(
-            run.tally.verdict_counts["control-a"][Verdict.INDETERMINATE.value],
+            run.tally.indeterminate_positions, run.spec.scheduled_slot_positions
+        )
+        self.assertEqual(
+            run.tally.inference_counts[ExistenceInference.INDETERMINATE.value],
             run.spec.scheduled_slot_positions,
         )
 
@@ -1106,23 +1114,56 @@ class AgreementReportingTests(EpochAuditTestCase):
 
 
 class ScopeAndOrderingTests(EpochAuditTestCase):
-    async def test_provider_inference_is_frozen_before_the_anchor_is_read(self) -> None:
+    async def test_the_frozen_inference_cannot_have_been_shaped_by_the_anchor(
+        self,
+    ) -> None:
+        """The freeze is a property of the data flow, not of the write order.
+
+        It used to be asserted as "the frozen artifact is written before the
+        anchor's", and that claim moved when the anchor moved ahead of
+        collection. It was also never checkable from the evidence: artifacts
+        carry no sequence number and the manifest records no order, so the
+        ordering existed only in prose.
+
+        What holds regardless is stronger and is what this asserts:
+        `freeze_provider_inference` is handed the collections and nothing else.
+        It has no parameter through which ground truth could reach it, so the
+        artifact cannot be shaped by the answer it is about to be compared
+        against, whenever it happens to be written.
+        """
+
+        import inspect
+
+        from slot_audit.audit import freeze_provider_inference
+
+        parameters = set(inspect.signature(freeze_provider_inference).parameters)
+
+        self.assertEqual(
+            parameters,
+            {
+                "collections",
+                "first_slot",
+                "last_slot",
+                "evidence",
+                "not_performed_reason",
+                "name",
+            },
+        )
+        for forbidden in ("ground_truth", "truth", "anchor", "spec", "tally"):
+            with self.subTest(parameter=forbidden):
+                self.assertNotIn(forbidden, parameters)
+
+    async def test_the_freeze_covers_a_complete_collection(self) -> None:
+        """Every batch answer is older than the artifact that summarises them."""
+
         run = await run_audit(directory=self.tmp_path / "run")
         order = _write_order(run)
 
         frozen_index = order.index("artifacts/provider-only-inference.json")
-        anchor_index = next(
-            index
-            for index, path in enumerate(order)
-            if path.startswith("artifacts/ground-truth-epoch-")
-        )
-
-        self.assertLess(frozen_index, anchor_index)
-        # Every provider batch response is older still: the freeze covers a
-        # complete collection, not a partial one.
         last_range = max(
             index for index, path in enumerate(order) if "getBlocks" in path
         )
+
         self.assertLess(last_range, frozen_index)
 
     async def test_a_run_refuses_to_overwrite_a_previous_evidence_run(self) -> None:

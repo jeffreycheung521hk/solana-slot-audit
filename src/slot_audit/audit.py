@@ -56,6 +56,8 @@ from .evidence import (
     utc_now,
 )
 from .groundtruth import (
+    DIGEST_HEARTBEAT_BYTES,
+    PARSE_HEARTBEAT_SECTIONS,
     BoundaryEvidence,
     CarBlockHeaderExtractor,
     EpochGroundTruthSpec,
@@ -296,12 +298,20 @@ def _run_length_encode(slots: Iterable[int]) -> list[list[int]]:
     return runs
 
 
+#: Why a freeze holds no providers. A declared identifier rather than free text,
+#: because this value is written into a deterministic artifact that a resumed or
+#: replayed run re-performs and compares byte for byte -- anything carrying a
+#: timestamp, a path or a duration would differ on the second run and refuse it.
+NOT_COLLECTED_ANCHOR_UNVERIFIED = "anchor_unverified"
+
+
 def freeze_provider_inference(
     collections: Sequence[ProviderCollection],
     *,
     first_slot: int,
     last_slot: int,
     evidence: EvidenceStore,
+    not_performed_reason: str | None = None,
     name: str = "provider-only-inference.json",
 ) -> EvidenceRef:
     """Retain the providers' own answer before ground truth is consulted.
@@ -309,6 +319,14 @@ def freeze_provider_inference(
     The encoding is run-length but lossless: the exact present-slot set and the
     exact successfully covered ranges are both recoverable, so the frozen
     artifact can be replayed against any later anchor.
+
+    **An empty freeze says why it is empty.** Zero providers can mean two
+    opposite things -- the collection ran and found nothing, or the collection
+    never ran -- and as a bare empty mapping those are the same bytes. That
+    ambiguity has now cost this project four separate fixes, so the artifact
+    carries the count it was given and, when that count is zero for a reason,
+    the reason. It is a declared identifier, not prose, because this artifact is
+    re-performed and compared byte for byte.
     """
 
     combined_exists: set[int] = set()
@@ -317,9 +335,16 @@ def freeze_provider_inference(
     payload = {
         "kind": "provider_only_inference",
         "note": (
-            "Frozen before the ground-truth anchor was read. Encoding is run-length "
-            "but lossless: [start, end] pairs are inclusive."
+            "Frozen from the providers' answers alone: this function is given the "
+            "collections and nothing else, so no anchor can have shaped it. "
+            "Encoding is run-length but lossless: [start, end] pairs are inclusive."
+            if not_performed_reason is None
+            else "No provider was asked anything, so there is no inference to "
+            "freeze. This artifact is written rather than omitted because an "
+            "absent artifact and a lost one are the same absence."
         ),
+        "collections_given": len(collections),
+        "not_performed_reason": not_performed_reason,
         "first_slot": first_slot,
         "last_slot": last_slot,
         "providers": [
@@ -511,7 +536,14 @@ def classify_epoch(
             collection.provider: collection.state_at(slot) for collection in collections
         }
         present_anywhere = any(state is ProviderSlotState.PRESENT for state in states.values())
-        all_covered = all(state is not ProviderSlotState.UNCOVERED for state in states.values())
+        # `all()` over an empty set is True, so a run with no collections at all
+        # inferred ABSENT at every position -- "the providers, taken together,
+        # said no block exists here" with nobody asked. Unreachable while the
+        # configuration required two providers; reachable the moment a run can
+        # skip collection, which is exactly when it would be least true.
+        all_covered = bool(states) and all(
+            state is not ProviderSlotState.UNCOVERED for state in states.values()
+        )
         if present_anywhere:
             inference = ExistenceInference.EXISTS
         elif all_covered:
@@ -521,7 +553,12 @@ def classify_epoch(
         inference_counts[inference.value] += 1
 
         verdicts: dict[str, Verdict] = {}
-        position_indeterminate = False
+        # With no provider asked, nothing about this position was determined.
+        # The per-provider loop below cannot say so because it does not run, and
+        # a position nobody examined counted as determinate would put a measured
+        # zero into `indeterminate_threshold` -- a mandatory gate passing on a
+        # run that measured nothing.
+        position_indeterminate = not states
         for name, state in states.items():
             # The judgment is a pure function; this loop only folds over it.
             outcome = classify_position(state, truth)
@@ -851,6 +888,37 @@ class AuditRun:
         }
 
 
+class _AnchorProgress:
+    """Turns the derivation's counts into progress events.
+
+    The adapter exists so ``groundtruth.py`` never names the progress module.
+    That allowlist -- audit.py and cli.py, checked over the whole package -- is
+    part of "a log is never evidence", and the derivation reports integers to a
+    caller rather than acquiring a channel of its own.
+    """
+
+    __slots__ = ("_progress",)
+
+    def __init__(self, progress: ProgressSink) -> None:
+        self._progress = progress
+
+    def digesting(self, bytes_read: int, bytes_total: int) -> None:
+        self._progress.emit(
+            build_event(
+                "anchor_digesting", bytes_read=bytes_read, bytes_total=bytes_total
+            )
+        )
+
+    def parsing(self, sections_read: int, headers_derived: int) -> None:
+        self._progress.emit(
+            build_event(
+                "anchor_parsing",
+                sections_read=sections_read,
+                headers_derived=headers_derived,
+            )
+        )
+
+
 def _hash_link_population(
     *,
     policy: str,
@@ -951,6 +1019,8 @@ async def run_epoch_audit(
     shard_slots: int = DEFAULT_EVIDENCE_SHARD_SLOTS,
     now: Callable[[], str] = utc_now,
     progress: ProgressSink = NULL_PROGRESS,
+    anchor_heartbeat_bytes: int = DIGEST_HEARTBEAT_BYTES,
+    anchor_heartbeat_sections: int = PARSE_HEARTBEAT_SECTIONS,
     resume_events: Sequence[ResumeEvent] = (),
 ) -> AuditRun:
     """Run one complete single-epoch audit and self-assess it.
@@ -978,6 +1048,13 @@ async def run_epoch_audit(
     this function, enters the evidence store, or reaches a gate; the default
     says nothing at all, so attaching a sink cannot change what this run
     concludes. See :mod:`slot_audit.progress`.
+
+    The two ``anchor_heartbeat_*`` arguments say how often the derivation reports
+    its position. They are parameters here, and not only in the derivation,
+    because otherwise the wiring between the two is untestable: a fixture cannot
+    reach a production interval, so nothing would notice this function ceasing
+    to pass an observer at all. That is exactly what a mutation found -- see
+    `P6`, which is this same shape one layer up.
     """
 
     started_at = now()
@@ -1050,7 +1127,60 @@ async def run_epoch_audit(
     indeterminate: list[IndeterminateMatter] = []
 
     try:
-        for provider in resolved.providers:
+        # **Cost-ascending, deliberately.** The negative controls run first and
+        # take seconds: they answer whether the instrument works at all. The
+        # anchor runs next and takes close to two hours on a real archive, but
+        # spends nothing: it answers whether the file works. Collection runs
+        # last because it is the first step that costs the operator anything --
+        # roughly 72,000 requests against one provider's quota. An anchor that
+        # cannot verify used to be discovered after all of that had been spent.
+        #
+        # **"Freeze before you compare" survives the move**, because it was
+        # never really about write order. `freeze_provider_inference` is handed
+        # only the collections and has no access to ground truth, so the frozen
+        # artifact cannot be shaped by the anchor whenever it is written. The
+        # write-order claim that used to stand here was not checkable in any
+        # case: artifacts carry no sequence number and the manifest records no
+        # order.
+        if ground_truth_loader is not None:
+            # Replay rebuilds the anchor from retained records, which is what
+            # lets a run be re-performed without the archive.
+            ground_truth = ground_truth_loader(evidence)
+        else:
+            ground_truth = derive_ground_truth(
+                resolved.car_path,
+                spec=chosen_spec,
+                extractor=chosen_extractor,
+                boundary=boundary,
+                evidence=evidence,
+                observer=_AnchorProgress(progress),
+                heartbeat_bytes=anchor_heartbeat_bytes,
+                heartbeat_sections=anchor_heartbeat_sections,
+            )
+        if not ground_truth.verified:
+            for step in ground_truth.failures:
+                indeterminate.append(
+                    IndeterminateMatter(
+                        slot=None,
+                        subject="ground_truth",
+                        reason=f"{step.step}: {step.detail}",
+                        evidence=ground_truth.evidence_refs,
+                    )
+                )
+
+        # An anchor that cannot verify makes every later pass unusable: there is
+        # nothing to classify against, nothing to compare a hash link to, and no
+        # header a finding could cite. Asking anyway would spend the operator's
+        # quota to produce records no gate can read.
+        collection_performed = ground_truth.verified
+        if not collection_performed:
+            progress.emit(
+                build_event(
+                    "collection_skipped",
+                    reason_steps=len(ground_truth.failures),
+                )
+            )
+        for provider in resolved.providers if collection_performed else ():
             client = clients[provider.name]
             progress.emit(
                 build_event(
@@ -1079,36 +1209,18 @@ async def run_epoch_audit(
                 )
             )
 
+        # Frozen even when it is empty: the artifact is what a later reader
+        # compares against, and its absence would be indistinguishable from a
+        # run that lost it.
         frozen = freeze_provider_inference(
             collections,
             first_slot=model.scope.first_slot,
             last_slot=model.scope.last_slot,
             evidence=evidence,
+            not_performed_reason=(
+                None if collection_performed else NOT_COLLECTED_ANCHOR_UNVERIFIED
+            ),
         )
-
-        # Deriving from the archive is the default, not the only way. Replay
-        # supplies a loader that rebuilds the anchor from the retained derived
-        # records, which is what lets a run be re-performed without the archive.
-        if ground_truth_loader is not None:
-            ground_truth = ground_truth_loader(evidence)
-        else:
-            ground_truth = derive_ground_truth(
-                resolved.car_path,
-                spec=chosen_spec,
-                extractor=chosen_extractor,
-                boundary=boundary,
-                evidence=evidence,
-            )
-        if not ground_truth.verified:
-            for step in ground_truth.failures:
-                indeterminate.append(
-                    IndeterminateMatter(
-                        slot=None,
-                        subject="ground_truth",
-                        reason=f"{step.step}: {step.detail}",
-                        evidence=ground_truth.evidence_refs,
-                    )
-                )
 
         tally = classify_epoch(
             spec=chosen_spec,
@@ -1126,8 +1238,10 @@ async def run_epoch_audit(
         # provider, which is where the epoch's ~1.6 million evidence files and
         # ~22 hours come from. Each slot region is sealed as its own shard the
         # moment it completes, so an interrupted run keeps the segments it
-        # finished instead of losing every hour that preceded the crash.
-        for provider in resolved.providers:
+        # finished instead of losing every hour that preceded the crash. It is
+        # skipped for the same reason collection is: with no anchor, every link
+        # would be compared against nothing.
+        for provider in resolved.providers if collection_performed else ():
             client = clients[provider.name]
             headers: dict[int, BlockHeader] = {}
             slots_total = len(population)
@@ -1214,14 +1328,16 @@ async def run_epoch_audit(
                 )
             provider_headers[provider.name] = headers
 
-        findings, more_indeterminate = await build_findings(
-            tally=tally,
-            ground_truth=ground_truth,
-            collections=collections,
-            clients=clients,
-            evidence=evidence,
-        )
-        indeterminate.extend(more_indeterminate)
+        findings: tuple[BlockFinding, ...] = ()
+        if collection_performed:
+            findings, more_indeterminate = await build_findings(
+                tally=tally,
+                ground_truth=ground_truth,
+                collections=collections,
+                clients=clients,
+                evidence=evidence,
+            )
+            indeterminate.extend(more_indeterminate)
     finally:
         request_stats = tuple(
             RequestStats(
@@ -1278,10 +1394,17 @@ async def run_epoch_audit(
         denominator_policy=model.thresholds.denominator_policy,
     )
     assessment = build_assessment(
-        # Collection and finding construction both ran; whether the hash-link
-        # pass had an anchor to validate against is the anchor's answer, not a
-        # count of the links it produced.
-        performed=PerformedPasses(hash_link_validation=ground_truth.verified),
+        # Per gate, not per run. `indeterminate_threshold` is deliberately absent
+        # from this record: its input *was* produced -- every scheduled position
+        # was classified, and with no anchor every one of them is indeterminate,
+        # which is a measured 100% and an honest FAIL. Folding it into "the
+        # collection did not run" would replace a real measurement with a
+        # shrug.
+        performed=PerformedPasses(
+            collection=collection_performed,
+            hash_link_validation=ground_truth.verified,
+            findings=collection_performed,
+        ),
         resolved=resolved,
         spec=chosen_spec,
         ground_truth=ground_truth,
@@ -2186,6 +2309,7 @@ def build_assessment(
 __all__ = [
     "DEFAULT_EVIDENCE_SHARD_SLOTS",
     "DEFAULT_GETBLOCKS_CHUNK",
+    "NOT_COLLECTED_ANCHOR_UNVERIFIED",
     "REQUIRED_FINDING_EVIDENCE",
     "SLOT_ABSENT_RPC_CODES",
     "AuditError",

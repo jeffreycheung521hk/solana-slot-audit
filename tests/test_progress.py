@@ -55,6 +55,21 @@ FIXED_CLOCK = lambda: "2026-01-01T00:00:00.000000Z"  # noqa: E731
 SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src" / "slot_audit"
 
 
+#: Events an ordinary fixture run cannot produce, each for a stated reason.
+#:
+#: ``header_decode_failed`` needs a defect. ``collection_skipped`` needs an
+#: anchor that does not verify, which by definition is not a clean run. The two
+#: anchor heartbeats are the interesting ones: they fire once per interval, and
+#: the production intervals are a gigabyte and a million sections. A 32-slot
+#: fixture is a few hundred sections and a few hundred kilobytes, so it cannot
+#: reach either -- which is exactly why the tests for those assert a *rate* with
+#: the interval passed in small, rather than asserting that some event appeared.
+#: Listing them here rather than widening the set keeps that reasoning visible.
+_EVENTS_A_CLEAN_FIXTURE_RUN_CANNOT_REACH = frozenset(
+    {"header_decode_failed", "collection_skipped", "anchor_digesting", "anchor_parsing"}
+)
+
+
 class RecordingProgress:
     """A sink that keeps what it was told, so a test can read it back."""
 
@@ -403,7 +418,7 @@ class EmissionTests(ProgressTestCase):
 
         self.assertEqual(
             sink.ids(),
-            set(EVENT_SPECS) - {"header_decode_failed"},
+            set(EVENT_SPECS) - _EVENTS_A_CLEAN_FIXTURE_RUN_CANNOT_REACH,
             "an event is declared but never reached by an ordinary run",
         )
         # Progress is stated as sealed work, not attempted work: a shard's

@@ -33,7 +33,7 @@ allowed to produce a conclusive classification.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -48,7 +48,12 @@ from .car import (
     iter_car_blocks,
     read_car_header,
 )
-from .evidence import EvidenceRef, EvidenceStore, sha256_stream
+from .evidence import (
+    STREAM_CHUNK_BYTES,
+    EvidenceRef,
+    EvidenceStore,
+    sha256_stream,
+)
 
 #: Old Faithful node kinds, from ``iplddecoders`` in rpcpool/yellowstone-faithful:
 #: Transaction 0, Entry 1, Block 2, Subset 3, Epoch 4, Rewards 5, DataFrame 6.
@@ -79,6 +84,48 @@ SLOT_META_FIELDS = 3
 #: Changed when the declared shape was replaced by the measured one: the previous
 #: value named a named-key map that matches nothing in the published archive.
 BLOCK_NODE_SCHEMA = "slot-audit/oldfaithful-tuple-block-v1"
+
+
+#: How often the derivation reports its position while digesting and while
+#: parsing. A real archive is 62.9 GB and, at the 352 bytes per section measured
+#: over a 268 MB window, about 179,000,000 sections -- so these produce on the
+#: order of sixty and 179 reports respectively, one every thirty seconds or so
+#: through a pass that otherwise says nothing for about ninety minutes. Calling
+#: an observer per chunk or per section instead would cost a hundred and
+#: seventy-nine million method calls to say the same thing.
+#:
+#: **They are parameters, not constants, and that is deliberate.** An interval
+#: chosen for production is one no fixture can reach: a 32-slot archive is a few
+#: hundred sections, so a test asserting "some event was emitted" against the
+#: production interval asserts nothing about the interval at all -- it passes or
+#: fails on a property of the fixture's size. What is testable is the *rate*:
+#: at least one report per interval, with the interval set small. The production
+#: values are asserted separately, as values.
+DIGEST_HEARTBEAT_BYTES = 1 << 30
+PARSE_HEARTBEAT_SECTIONS = 1_000_000
+
+
+class DerivationObserver(Protocol):
+    """Told how far the derivation has got, in numbers and nothing else.
+
+    Deliberately **not** a progress sink. `groundtruth.py` has no reference to
+    :mod:`slot_audit.progress` and is not acquiring one: the allowlist saying
+    which modules can name that one is part of "a log is never evidence", and it
+    is checked over the whole package. The derivation reports integers; the
+    orchestrator decides they are progress events.
+
+    Why this exists at all: with the anchor moved ahead of collection, the first
+    thing a real run does is spend close to two hours reading a 62.9 GB file, and
+    nothing in it emitted anything. An operator watching a silent terminal at
+    minute forty has no way to tell a working pass from a wedged one -- and
+    since a run cannot be resumed, the cheap response to that doubt costs the
+    forty minutes over again. No fixture can surface this: derivation over a
+    32-slot archive is instantaneous.
+    """
+
+    def digesting(self, bytes_read: int, bytes_total: int) -> None: ...
+
+    def parsing(self, sections_read: int, headers_derived: int) -> None: ...
 
 
 class GroundTruthError(ValueError):
@@ -537,7 +584,7 @@ class GroundTruthExtractor(Protocol):
     """Turns verified CAR blocks into block-header records, and says what it saw.
 
     ``census`` is part of the contract rather than an implementation detail of
-    one extractor. An extractor walks two hundred million nodes and returns some
+    one extractor. An extractor walks a hundred and seventy-nine million nodes and returns some
     headers, so by construction it passed over almost everything it read; an
     extractor that cannot say what it ignored cannot be told apart from one that
     failed to recognise anything, which is exactly the silence `U14` produced.
@@ -663,7 +710,8 @@ class CarStructure:
 class ExtractionCensus:
     """What one extraction pass saw, so that nothing it ignored is invisible.
 
-    An extractor that walks two hundred million nodes and returns some headers
+    An extractor that walks a hundred and seventy-nine million nodes and returns
+    some headers
     has, by construction, passed over almost everything it read. The difference
     between *ignoring a transaction* and *failing to recognise a block* is the
     whole difference between a working instrument and one that reports every
@@ -876,15 +924,59 @@ class _StreamCensus:
     root_seen: bool = False
 
 
+def _digest_heartbeat(
+    observer: DerivationObserver | None, total: int, interval: int
+) -> Callable[[int], None] | None:
+    """Report the digest's position once per interval, or not at all.
+
+    The interval is not re-checked here. It was, and the duplicate made the
+    entry-point guard untestable: removing the check in `derive_ground_truth`
+    changed nothing, because this one still fired with the same message. Two
+    guards for one condition are one guard and one thing that cannot be shown to
+    matter -- and the asymmetry between the two intervals is what produced the
+    original defect, so both are now validated in exactly one place, together.
+    """
+
+    if observer is None:
+        return None
+    state = {"next": interval}
+
+    def report(read: int) -> None:
+        if read >= state["next"]:
+            state["next"] = read + interval
+            observer.digesting(read, total)
+
+    return report
+
+
 def _census_blocks(
-    blocks: Iterable[CarBlock], expected_root: Cid, census: _StreamCensus
+    blocks: Iterable[CarBlock],
+    expected_root: Cid,
+    census: _StreamCensus,
+    *,
+    observer: DerivationObserver | None = None,
+    headers: Mapping[int, GroundTruthHeader] | None = None,
+    heartbeat_sections: int = PARSE_HEARTBEAT_SECTIONS,
 ) -> Iterator[CarBlock]:
-    """Count blocks and spot the root while they flow past to the extractor."""
+    """Count blocks and spot the root while they flow past to the extractor.
+
+    Also where the parse reports its position, because it is the one place that
+    sees every section exactly once and is already counting them.
+
+    The interval is validated by the caller before the archive is opened, not
+    here: this is a generator, so a check in its body would not run until the
+    first section is pulled, and `derive_ground_truth` turns a `GroundTruthError`
+    raised during extraction into a failed trust step. A bad interval would
+    therefore be reported as an unverifiable archive, which is a true-sounding
+    statement about entirely the wrong thing.
+    """
 
     for block in blocks:
         census.blocks += 1
         if block.cid == expected_root:
             census.root_seen = True
+        if observer is not None and census.blocks % heartbeat_sections == 0:
+            observer.parsing(census.blocks, 0 if headers is None else len(headers))
         yield block
 
 
@@ -1123,6 +1215,9 @@ def derive_ground_truth(
     boundary: BoundaryEvidence | None = None,
     evidence: EvidenceStore | None = None,
     artifact_name: str | None = None,
+    observer: DerivationObserver | None = None,
+    heartbeat_bytes: int = DIGEST_HEARTBEAT_BYTES,
+    heartbeat_sections: int = PARSE_HEARTBEAT_SECTIONS,
 ) -> GroundTruth:
     """Verify the archive, then derive and coverage-check epoch ground truth.
 
@@ -1142,9 +1237,42 @@ def derive_ground_truth(
     sees at once.
     """
 
+    # Refused before anything is opened. Two intervals were introduced together
+    # and only the digest one was guarded: `census.blocks % 0` is a
+    # ZeroDivisionError raised in the middle of a derivation -- a crash rather
+    # than a refusal, potentially an hour into a pass that cannot be resumed --
+    # and a negative value reports on a schedule nobody asked for.
+    #
+    # Scoped to a run that reports -- but that scoping is exact only for
+    # `heartbeat_sections`, which is short-circuited on the observer at its one
+    # use. `heartbeat_bytes` also reaches the digest's chunk size, observer or
+    # not, so with no observer it is unvalidated and still consequential: zero
+    # would make `stream.read(0)` return empty at once and the archive would be
+    # reported as failing `car_sha256` having never been read. The `max(1, ...)`
+    # at that call site is what stands in front of that, and it is load-bearing
+    # rather than defensive.
+    if observer is not None:
+        if heartbeat_sections < 1:
+            raise GroundTruthError(
+                "the parse heartbeat interval must be at least one section"
+            )
+        if heartbeat_bytes < 1:
+            raise GroundTruthError(
+                "the digest heartbeat interval must be at least one byte"
+            )
+
     name = artifact_name or f"ground-truth-epoch-{spec.epoch}.jsonl"
     facts = _DerivationFacts(artifact_name=name)
-    truth = _derive(car_path, spec=spec, extractor=extractor, boundary=boundary, facts=facts)
+    truth = _derive(
+        car_path,
+        spec=spec,
+        extractor=extractor,
+        boundary=boundary,
+        facts=facts,
+        observer=observer,
+        heartbeat_bytes=heartbeat_bytes,
+        heartbeat_sections=heartbeat_sections,
+    )
     if evidence is None:
         return replace(
             truth,
@@ -1243,6 +1371,9 @@ def _derive(
     extractor: GroundTruthExtractor,
     boundary: BoundaryEvidence | None,
     facts: _DerivationFacts,
+    observer: DerivationObserver | None = None,
+    heartbeat_bytes: int = DIGEST_HEARTBEAT_BYTES,
+    heartbeat_sections: int = PARSE_HEARTBEAT_SECTIONS,
 ) -> GroundTruth:
     """Every early exit lives in here. Nothing in here retains anything."""
 
@@ -1282,7 +1413,25 @@ def _derive(
 
         # Pass one: digest without loading. Nothing below is allowed to look at
         # the contents until the file has proved it is the pinned one.
-        digest = sha256_stream(stream)
+        digest = sha256_stream(
+            stream,
+            # A report can only be made once per chunk read, so an interval
+            # finer than the chunk cannot be honoured. Reading in chunks no
+            # larger than the interval is what makes the interval mean what it
+            # says. Production is unaffected: a gigabyte is far above the
+            # streaming chunk, so this takes the chunk.
+            #
+            # `max(1, ...)` is load-bearing, not belt-and-braces. This value is
+            # consulted whether or not anyone is observing, so the guard above --
+            # which is scoped to an observer -- does not cover it here. A zero
+            # would make `read(0)` return empty immediately and the digest would
+            # be the sha256 of nothing, which the very next check reports as the
+            # archive failing to match its pinned digest: a false statement about
+            # a file that was never read, and under this branch's ordering it
+            # costs the whole run.
+            chunk_bytes=min(STREAM_CHUNK_BYTES, max(1, heartbeat_bytes)),
+            on_progress=_digest_heartbeat(observer, before.st_size, heartbeat_bytes),
+        )
         if digest != spec.car_sha256:
             steps.append(
                 TrustStep(
@@ -1324,7 +1473,12 @@ def _derive(
         steps.append(TrustStep("car_root_cid", True, f"archive root is {spec.car_root_cid}"))
 
         blocks = _census_blocks(
-            iter_car_blocks(stream, verify=True), expected_root, census
+            iter_car_blocks(stream, verify=True),
+            expected_root,
+            census,
+            observer=observer,
+            headers=headers,
+            heartbeat_sections=heartbeat_sections,
         )
         try:
             for record in extractor.extract(blocks):

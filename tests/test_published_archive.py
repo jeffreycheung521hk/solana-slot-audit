@@ -32,8 +32,8 @@ included. It is kept here because reproducing it is still required and still
 falsifiable; it is not counted as evidence that the rule generalises. See ``L3``
 and ``E19`` in the review log.
 
-Two blind blocks of 402,076, consecutive, both inside the first 1,336 of roughly
-206,000,000 sections, none across a skipped position, none with rewards actually
+Two blind blocks of 402,076, consecutive, both inside the first 1,336 of about
+179,000,000 sections, none across a skipped position, none with rewards actually
 present. That is what this file establishes, and it is the one place in this suite
 where agreement means anything at all.
 """

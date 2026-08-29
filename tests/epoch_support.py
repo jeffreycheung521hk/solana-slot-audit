@@ -69,6 +69,7 @@ async def run_audit(
     provider_urls: tuple[str, str] | None = None,
     resolved_sink: list | None = None,
     progress: object | None = None,
+    anchor_heartbeat_sections: int | None = None,
     now: object | None = None,
     resume_events: object | None = None,
     evidence: object | None = None,
@@ -136,6 +137,9 @@ async def run_audit(
         chunk_size=chunk_size or epoch.spec.scheduled_slot_positions,
         **({} if shard_slots is None else {"shard_slots": shard_slots}),
         **({} if progress is None else {"progress": progress}),
+        **({} if anchor_heartbeat_sections is None else {
+            "anchor_heartbeat_sections": anchor_heartbeat_sections
+        }),
         **({} if now is None else {"now": now}),
         **({} if resume_events is None else {"resume_events": resume_events}),
     )

@@ -154,6 +154,64 @@ class ReplayTestCase(unittest.IsolatedAsyncioTestCase):
         return run, epoch, target
 
 
+class WhatCountsAsAnEvidenceStoreTests(ReplayTestCase):
+    """The definition itself, named in the module that owns it.
+
+    `load_exchanges` used to refuse any directory without a ``meta/``, which
+    conflated "is this an evidence store" with "did this run make any calls". A
+    run whose anchor does not verify asks no provider anything, so it writes no
+    ``meta/`` at all -- and that is the one kind of run designed to fail cheaply,
+    which made it the one kind that could not be re-performed.
+
+    The condition is exercised elsewhere as a side effect: the derivation-record
+    tests replay a failed-anchor run, so they traverse this path. That protection
+    is incidental -- their subject is what a failed derivation retains, and a
+    later narrowing of their scope would silently unprotect this. The definition
+    is asserted here, where it lives.
+    """
+
+    async def test_a_store_that_made_no_calls_is_still_a_store(self) -> None:
+        run = await run_audit(
+            directory=self.tmp_path / "quiet", write_car=False, run_negative_controls=True
+        )
+
+        self.assertFalse((run.evidence_root / "meta").is_dir())
+        self.assertEqual(sum(item.attempts for item in run.request_stats), 0)
+        self.assertTrue((run.evidence_root / MANIFEST_NAME).is_file())
+
+        exchanges = load_exchanges(run.evidence_root)
+
+        self.assertEqual(exchanges, ())
+
+    async def test_a_store_that_made_calls_yields_them(self) -> None:
+        """Assert the corpus: an empty tuple from every store would prove nothing."""
+
+        run = await run_audit(directory=self.tmp_path / "busy")
+
+        exchanges = load_exchanges(run.evidence_root)
+
+        self.assertTrue(exchanges)
+        self.assertTrue((run.evidence_root / "meta").is_dir())
+
+    async def test_a_directory_that_is_not_a_store_is_refused(self) -> None:
+        """The guard still guards. It asks a different question, not no question."""
+
+        not_a_store = self.tmp_path / "elsewhere"
+        (not_a_store / "meta").mkdir(parents=True)
+
+        with self.assertRaisesRegex(ReplayError, "not a sealed evidence store"):
+            load_exchanges(not_a_store)
+
+    async def test_the_refusal_names_the_manifest_rather_than_the_calls(self) -> None:
+        """A store missing its manifest is unsealed, whatever else it holds."""
+
+        run = await run_audit(directory=self.tmp_path / "unsealed")
+        (run.evidence_root / MANIFEST_NAME).unlink()
+
+        with self.assertRaisesRegex(ReplayError, MANIFEST_NAME):
+            load_exchanges(run.evidence_root)
+
+
 class ReproductionTests(ReplayTestCase):
     async def test_a_conclusive_run_reproduces_from_its_own_evidence(self) -> None:
         run, _epoch, target = await self._sealed_run()
