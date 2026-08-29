@@ -154,6 +154,81 @@ async def _archive_without_the_boundary(directory: Path) -> InstrumentAssessment
     return run.assessment
 
 
+async def _a_chunking_gap(directory: Path) -> InstrumentAssessment:
+    """A defect in THIS TOOL, which is why the scenario has to inject one.
+
+    Every other mandatory gate fails on a fact about the world -- an absent
+    archive, a provider that disagreed, controls that never ran. This one fails
+    only when the enumerator itself is wrong, and `_chunks` tiles correctly, so
+    the scenario patches it to drop one position at a batch edge. That is the
+    real defect shape: an off-by-one that scatters single-position gaps rather
+    than a contiguous block, which is what makes it read as provider holes.
+    """
+
+    from unittest.mock import patch
+
+    from slot_audit import audit as audit_module
+
+    real_chunks = audit_module._chunks
+
+    def chunks_with_an_off_by_one(first: int, last: int, size: int):
+        tiles = real_chunks(first, last, size)
+        if len(tiles) < 2:
+            return tiles
+        start, end = tiles[1]
+        return [tiles[0], (start + 1, end), *tiles[2:]]
+
+    with patch.object(audit_module, "_chunks", chunks_with_an_off_by_one):
+        run = await run_audit(directory=directory, epoch=build_simulated_epoch())
+    return run.assessment
+
+
+async def _a_provider_that_produced_no_record(directory: Path) -> InstrumentAssessment:
+    """A configured provider with no collection, so "no findings" covers nothing.
+
+    There is no natural path to this today -- `collect_provider` either returns a
+    collection or raises the whole run -- so the scenario rebuilds the assessment
+    from a real run with one collection dropped. That is exactly the state the
+    gate's pass condition is written against: it iterates the RESOLVED providers
+    rather than the records, so a provider that contributed nothing FAILS by
+    absence instead of passing by silence.
+
+    **The trigger is named rather than the state being called impossible.** A
+    "continue on total provider failure" path in `collect_provider` opens it, and
+    on a two-hour run issuing 72,000 calls that is a change someone will
+    reasonably want -- not losing the whole pass because one endpoint died. The
+    day it lands, a configured provider reaches the assessment with no record and
+    the run reports `NO_FINDINGS` measured over one provider while naming two.
+    Written as "defends a state that cannot occur", this guard looks like
+    something to delete during a cleanup.
+    """
+
+    from slot_audit.audit import build_assessment
+    from slot_audit.evidence import EvidenceStore
+
+    sink: list = []
+    run = await run_audit(
+        directory=directory, epoch=build_simulated_epoch(), resolved_sink=sink
+    )
+    resolved = sink[0]
+    return build_assessment(
+        resolved=resolved,
+        spec=run.spec,
+        ground_truth=run.ground_truth,
+        tally=run.tally,
+        findings=run.findings,
+        continuity=run.continuity,
+        request_stats=run.request_stats,
+        collections=run.collections[:1],
+        controls=run.negative_controls,
+        provider_agreements=run.provider_agreements,
+        combined_agreement=run.combined_agreement,
+        evidence=EvidenceStore(directory / "again"),
+        provenance=run.provenance,
+        frozen_inference=run.frozen_inference,
+    )
+
+
 async def _unverified_constants(directory: Path) -> InstrumentAssessment:
     epoch = build_simulated_epoch()
     unverified = dataclasses.replace(
@@ -254,6 +329,20 @@ SCENARIOS: tuple[GateFailScenario, ...] = (
         _no_controls,
     ),
     GateFailScenario(
+        "findings_denominator_stated",
+        "orchestration",
+        "a configured provider that produced no collection, so nothing states "
+        "what 'no findings' was measured over for it",
+        _a_provider_that_produced_no_record,
+    ),
+    GateFailScenario(
+        "enumeration_tiling",
+        "orchestration",
+        "an off-by-one at a batch edge, which is a defect in this tool rather "
+        "than a fact about the world",
+        _a_chunking_gap,
+    ),
+    GateFailScenario(
         "ground_truth_constants_provenance",
         "orchestration",
         "constants with no stated provenance, which is epoch 100's real state",
@@ -348,7 +437,7 @@ class GateCoverageMetaTests(unittest.TestCase):
             MANDATORY_GATES,
             tuple(spec.gate_id for spec in GATE_REGISTRY if spec.mandatory),
         )
-        self.assertEqual(len(MANDATORY_GATES), 12)
+        self.assertEqual(len(MANDATORY_GATES), 14)
 
     def test_every_registered_gate_states_why_it_exists(self) -> None:
         for spec in GATE_REGISTRY:

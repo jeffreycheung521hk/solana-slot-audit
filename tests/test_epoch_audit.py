@@ -571,6 +571,8 @@ class SingleAssessmentTests(EpochAuditTestCase):
                 "ground_truth_full_epoch_coverage",
                 "boundary_parent_verified",
                 "per_provider_agreement",
+                "enumeration_tiling",
+                "findings_denominator_stated",
                 "indeterminate_threshold",
                 "request_budget_respected",
                 "distinct_endpoints",
@@ -1270,6 +1272,7 @@ def _empty_tally(positions: int):
         conflicts=(),
         indeterminate_outcomes=(),
         provider_coverage={},
+        provider_indeterminate_covered={},
         provider_classification={},
         combined_agreement=(0, 0),
     )

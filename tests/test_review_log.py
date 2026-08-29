@@ -59,7 +59,7 @@ class ReviewLogStructureTests(unittest.TestCase):
     def test_every_error_row_belongs_to_a_table(self) -> None:
         """A headerless fragment renders as body text and reads as a table."""
 
-        for heading in ("### Author", "### Reviewer"):
+        for heading in ("### Author", "### Reviewer", "### Instruction channel"):
             body = self._section(heading)
             present = [x.split("|")[1].strip() for x in body if x.startswith("| E")]
             self.assertTrue(present, f"{heading} has no rows at all")
@@ -162,3 +162,136 @@ class ReviewLogStructureTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class EveryIdentifierIsDefinedOnceAndResolvesTests(unittest.TestCase):
+    """This log is read by following references, so both directions must hold.
+
+    **A duplicated identifier and a dangling one are the same defect from
+    opposite sides**, and neither was checked. A second `### L14` sat twenty-one
+    lines below the first for one commit: the new rule did not reuse an old number,
+    it collided with the end of the series it was extending.
+
+    Two reasons nothing caught it, and the second is the larger.
+
+    `test_every_finding_carries_the_fields_the_log_promises` collects into a
+    `set`, so a duplicate is gone before anything can see it -- which is why these
+    checks **count** rather than collect. But that test's pattern is `^### (U\\d+)`:
+    it scans the `U` series alone. `L`, `P` and `E` had never been scanned at all,
+    so the duplicate did not slip past a guard, there was no guard on that path.
+
+    And the reverse check is half-present rather than absent.
+    `test_every_internal_link_resolves_to_a_heading` sees only markdown links of
+    the form `](#...)`. References in prose and in chronology rows are backticked
+    identifiers -- ``L14`` -- which it cannot see, so a reference with no entry
+    behind it is unguarded in exactly the form this log most often uses.
+    """
+
+    SERIES = ("U", "L", "P", "E")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.text = LOG.read_text(encoding="utf-8")
+
+    def _defined(self) -> list[str]:
+        pattern = rf"^#{{3}} ({'|'.join(self.SERIES)})(\d+) "
+        return [f"{s}{n}" for s, n in re.findall(pattern, self.text, re.M)]
+
+    def test_no_identifier_is_defined_twice(self) -> None:
+        defined = self._defined()
+        self.assertTrue(defined, "no entries found; the pattern has drifted")
+
+        duplicates = sorted({name for name in defined if defined.count(name) > 1})
+        self.assertEqual(
+            duplicates,
+            [],
+            "an identifier defined twice makes every reference to it ambiguous, "
+            "and a reader following one lands on whichever came first",
+        )
+
+    def test_every_referenced_identifier_has_an_entry(self) -> None:
+        """Backticked references, which is how this log actually cites itself."""
+
+        defined = set(self._defined())
+        # Error-log rows live in tables rather than under headings.
+        defined |= {
+            f"E{n}" for n in re.findall(r"^\| E(\d+) \|", self.text, re.M)
+        }
+        referenced = {
+            f"{s}{n}"
+            for s, n in re.findall(
+                rf"`({'|'.join(self.SERIES)})(\d+)`", self.text
+            )
+        }
+        self.assertTrue(referenced, "the log cites nothing; the pattern has drifted")
+
+        dangling = sorted(referenced - defined, key=lambda x: (x[0], int(x[1:])))
+        self.assertEqual(
+            dangling,
+            [],
+            "a reference with no entry behind it sends a reader nowhere, which is "
+            "worse than an unmarked claim because it looks sourced",
+        )
+
+
+class NothingMergesWithoutACitableReviewTests(unittest.TestCase):
+    """The never-self-merge rule, made mechanical rather than remembered.
+
+    The chronology's `Reviewed` column holds a hash for nine rounds and `—` for
+    nineteen. It is therefore **in use**, so `—` records an absence rather than an
+    unused field -- and by this log's own convention a reviewed round cites an
+    artifact that entered the repository, not a memory of a conversation.
+
+    Nothing checked that a *merged* round had one. That is the same shape this
+    branch has spent its length on: a rule everyone believes, enforced nowhere,
+    on the instrument that reads this very file. It passes today at nine of nine,
+    which is what makes it worth writing now rather than after the first row that
+    would have failed it.
+
+    It deliberately says nothing about unmerged rounds. A branch may sit
+    unreviewed for as long as it likes; what it may not do is reach merged history
+    that way.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.rows = [
+            line
+            for line in LOG.read_text(encoding="utf-8").split("\n")
+            if line.startswith("| ")
+            and line.count("|") == 8
+            and "---" not in line
+            and not line.startswith("| Round")
+        ]
+
+    @staticmethod
+    def _cells(row: str) -> tuple[str, str, str]:
+        parts = row.split("|")
+        return parts[1].strip(), parts[3].strip(), parts[4].strip()
+
+    def test_the_reviewed_column_is_in_use(self) -> None:
+        """Assert the corpus: if nothing populated it, the check below is vacuous."""
+
+        populated = [row for row in self.rows if self._cells(row)[1] not in ("—", "")]
+
+        self.assertTrue(self.rows, "no chronology rows parsed; the shape has drifted")
+        self.assertGreaterEqual(
+            len(populated),
+            8,
+            "the Reviewed column looks unused, which would make an absence in it "
+            "mean nothing",
+        )
+
+    def test_no_round_reached_merged_history_without_a_review_artifact(self) -> None:
+        unreviewed_merges = [
+            (name, merged)
+            for name, reviewed, merged in map(self._cells, self.rows)
+            if merged not in ("—", "") and reviewed in ("—", "")
+        ]
+
+        self.assertEqual(
+            unreviewed_merges,
+            [],
+            "a round in merged history with no cited review is a self-merge, "
+            "whatever the intent was at the time",
+        )

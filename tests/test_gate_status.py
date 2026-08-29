@@ -186,7 +186,17 @@ class ItBlocksWithoutBeingBlamedTests(unittest.IsolatedAsyncioTestCase):
         # confusion between them.
         self.assertEqual(
             set(run.conclusion.not_evaluated),
-            {"request_budget_respected", "finding_evidence_completeness"},
+            {
+                "request_budget_respected",
+                "finding_evidence_completeness",
+                # No provider was asked anything, so there are no ranges to
+                # check for gaps. "This tool tiled the epoch correctly" is not
+                # true, false, or a shrug here -- it was never asked.
+                "enumeration_tiling",
+                # No provider was asked anything, so nothing states what "no
+                # findings" would have been measured over.
+                "findings_denominator_stated",
+            },
         )
         self.assertFalse(
             set(run.conclusion.blocked_by) & set(run.conclusion.not_evaluated)

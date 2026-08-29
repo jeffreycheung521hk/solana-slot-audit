@@ -116,6 +116,14 @@ EVENT_REGISTRY: tuple[EventSpec, ...] = (
         periodic=True,
     ),
     EventSpec(
+        "findings_skipped",
+        "No finding was constructed, because this tool's own enumeration is suspect",
+        frozenset({"providers_not_tiling"}),
+        "a tiling defect is a defect in this tool, so every divergence downstream "
+        "of it would accuse a provider of something the reader did; the run says "
+        "it declined to interpret rather than reporting nothing found",
+    ),
+    EventSpec(
         "collection_skipped",
         "No provider was asked anything, because the anchor did not verify",
         frozenset({"reason_steps"}),

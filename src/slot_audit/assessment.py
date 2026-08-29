@@ -122,6 +122,22 @@ GATE_REGISTRY: tuple[GateSpec, ...] = (
         "a provider that disagrees wholesale is not being measured, it is broken",
     ),
     GateSpec(
+        "enumeration_tiling",
+        "This tool asked each provider about every scheduled position exactly once",
+        True,
+        "a chunking defect here scatters single-position disagreements that read "
+        "exactly like provider holes, so the run would accuse a provider of a "
+        "defect this tool has",
+    ),
+    GateSpec(
+        "findings_denominator_stated",
+        "Every provider's findings are stated against a counted denominator",
+        True,
+        "NO_FINDINGS is the only good outcome this instrument produces, so a "
+        "defect here makes the audit look successful rather than making it stop, "
+        "and nobody investigates a clean bill",
+    ),
+    GateSpec(
         "indeterminate_threshold",
         "Indeterminate positions stay within the configured threshold",
         True,
