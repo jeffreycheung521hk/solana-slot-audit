@@ -1376,6 +1376,17 @@ figures in `config.epoch-100.yaml` trace to the 2026-08-24 measurement recorded
 here and to nothing the code can check. `min()` also means a capability wider
 than the epoch is silently harmless rather than refused.
 
+**One fact is carried in two places and only one of them bears load.**
+`_resolved_from_scope` reads the recorded capability twice — once into the model
+payload that `EpochAuditConfig` validates, once into the `ResolvedProvider` the
+run actually chunks from. Corrupting the second kills fourteen tests; corrupting
+the first kills none, because nothing reads it. Both were attacked to establish
+that, after a first mutation aimed at the non-load-bearing copy survived and was
+mistaken for a coverage gap. The copy is left standing rather than removed on a
+branch about something else; building the resolved provider from the validated
+model, the way `resolve_providers` already does in production, would delete the
+second read and the drift with it.
+
 **Verdict.** `Fixed`.
 
 ### U18 — The skipped-slot probe searched recent slots the audit never reads
@@ -1437,6 +1448,105 @@ rest. The comparison is against the published slot list, not against the
 archive: an endpoint agreeing with the window agrees with a file, and this
 preflight still never reads the CAR. Only one window is pinned per epoch, so a
 single position carries the whole denial claim.
+
+**Verdict.** `Fixed`.
+
+### U19 — A gate that measured nothing reported that it passed
+
+**Claim.** Gate status is two-valued: a gate either passed or failed. *Source:
+`GateStatus` in `src/slot_audit/assessment.py` at `03d1b52`, whose whole body is
+`PASS = "PASS"` and `FAIL = "FAIL"`, and `_status_word` in
+`src/slot_audit/report.py`, which renders anything that is not `PASS` as `FAIL`:
+`git show 03d1b52:src/slot_audit/report.py | grep -c 'return "PASS" if status is GateStatus.PASS else "FAIL"'`
+→ `1`.*
+
+**Attacked.** `executed` — a run whose archive was absent was driven through
+`run_epoch_audit`, and a second assessment was built over an empty provider set
+to measure what the gates would say if a collection pass never happened.
+
+**Failure.** Two gaps, and the second is the one that reaches a sealed artifact.
+The first is already shipped: `hash_link_continuity` returns `PASS` while its own
+detail reads `NO links were validated; this gate establishes nothing`
+(`git show 03d1b52:src/slot_audit/audit.py | grep -c "this gate establishes nothing"`
+→ `1`) — a gate approving of a measurement it says it did not make. The second is
+what a two-valued status forces on any gate whose subject never happens. Measured
+over an assessment with no collection at all, six of the twelve mandatory gates
+`PASS`:
+
+    ground_truth_constants_provenance  PASS
+    indeterminate_threshold            PASS
+    request_budget_respected           PASS
+    distinct_endpoints                 PASS
+    finding_evidence_completeness      PASS
+    manifest_provenance_completeness   PASS
+
+Three of those are honestly true; `request_budget_respected` and
+`finding_evidence_completeness` are true only because nothing was asked and
+nothing was found. Turning those two into `FAIL` is worse than leaving them,
+because `RunConclusion.blocked_by` lists failed mandatory gates by identifier and
+is sealed into `conclusion.json` under `blocked_by_failed_gates`
+(`git show 03d1b52:src/slot_audit/assessment.py | grep -n "blocked_by_failed_gates"`
+→ line `419`). A budget gate failing because no request was issued would be
+written into a permanent record as the reason the run stopped, when the reason
+lay elsewhere. One status carrying both "the budget ran out" and "nothing was
+measured" is [`U10`](#u10--a-control-covered-two-claims-only-one-was-written-down)'s
+shape: two claims, one word.
+
+**Fixed.** Not in merged history. On branch `gate-status-not-evaluated`, which
+branches from `1e11c67` and is unreviewed. `GateStatus` gains `NOT_EVALUATED`.
+`Gate.passed` stays true only for a gate that was evaluated and passed, and
+`Gate.evaluated` is the new question. A mandatory gate that was not evaluated
+**still blocks** — otherwise the status would be a way to make a mandatory gate
+stop mattering, which is the downgrade `assert_gate_set` already refuses by
+another route — but it is reported in `not_evaluated_mandatory_gates` and
+`blocked_by_not_evaluated_gates`, never in the list whose key says `failed`.
+`build_gate_in` refuses `passed=True` together with `evaluated=False`, the one
+combination that would launder the distinction. `PreflightAssessment` gets the
+same three-way treatment, because a second gate set with a two-valued status
+would be this defect again in the module nobody is watching. The first production
+user is the vacuous continuity gate above.
+
+**Two things the first draft of this fix missed, both found in review.** A third
+status cannot be carried by two counts. `passed_gates` in the sealed assessment
+payload and `gates_passed` in the `run_completed` event were each the only number
+a reader had, so both would silently absorb the new state: "10 of 12 passed"
+cannot distinguish two failures from two gates that measured nothing, and neither
+payload can be re-asked once written. The assessment now reports three counts
+that are asserted to sum to `gate_count`, and the event carries
+`gates_not_evaluated` beside `gates_passed`.
+
+And the condition a gate tests must be **whether its input was produced, never
+whether its input is empty**. Those give opposite answers on the case that
+matters: a complete epoch enumeration finding no divergence produces zero
+conclusive findings, which is the intended good outcome, and it reaches
+`finding_evidence_completeness` as the same empty sequence a run that enumerated
+nothing would. Deciding by emptiness would mark the clean run unevaluated and —
+the gate being mandatory — block every clean enumeration on its own success.
+`PerformedPasses` states the criterion once, defaults to everything performed so
+no existing caller changes, and is what the three gates consult. Verify:
+`tests/test_gate_status.py` (twenty tests), of which
+`ItBlocksWithoutBeingBlamedTests` drives a crafted mandatory gate through a run
+whose gates otherwise all pass — the baseline is asserted first, so "this one
+blocks" cannot pass for free — and
+`TheSameEmptySetMeansTwoThingsTests::test_the_input_to_both_was_the_same_empty_sequence`
+holds the findings input identical across the two and changes only the record of
+what ran. Fourteen guards were removed one at a time against a verified-green
+baseline; fourteen died. Two of those fourteen are the pair owed from
+[`U17`](#u17--one-chunk-size-was-imposed-on-two-unlike-providers) and are
+described in its residual.
+
+**Residual.** Only one gate constructs the new status in a real run today, and it
+is advisory, so nothing about what blocks a run has changed yet; the mandatory
+users arrive with the skip path on `anchor-before-collection`. `PerformedPasses`
+therefore ships with two of its three flags exercised only from tests, which is a
+parameter ahead of its user — accepted deliberately, because the alternative is
+retrofitting the criterion into a branch that has already been reviewed. Replay compares gate status as
+a string and therefore distinguishes the three, but that is **not exercised end
+to end**: the runs that currently produce a `NOT_EVALUATED` gate are exactly the
+runs that cannot be replayed at all, which is a separate defect recorded on the
+next branch. Nothing decides, per gate, whether "not evaluated" is even a
+possible state for it — a gate could be constructed that way anywhere, and only a
+reviewer would notice.
 
 **Verdict.** `Fixed`.
 
@@ -2118,6 +2228,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | documentation | `document-what-the-archive-taught` | — | — | 08-24 | `U13`, `U14`, `U15`, `P8`, `P9`, `E17`-`E19`; `L1`-`L3` revised, `L12`-`L14` added | 484 |
 | documentation, corrected | `document-what-the-archive-taught` | — | — | 08-24 | reviewer findings on the branch itself: `E19`'s citation corrected, `E20` added, `BlindnessOfTheOracleTests` scoped to runs predating the derivation | 484 |
 | transport and provider capabilities | `transport-and-provider-capabilities` | — | — | 08-24 | `U16`, `U17`, `U18`, `E21`; error codes read from non-2xx answers, `getBlocks` batch size becomes a per-provider capability, the preflight window is pinned to the audited epoch; awaiting review | 507 |
+| gate status is three-valued | `gate-status-not-evaluated` | — | — | 08-24 | `U19`; a gate whose subject never happened says so in its own word, blocks while mandatory, and is never listed among the gates that failed; the criterion is whether its input was produced, not whether the input is empty; awaiting review | 527 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test

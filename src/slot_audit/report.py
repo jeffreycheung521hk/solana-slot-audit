@@ -31,7 +31,14 @@ def _describe(refs: Iterable[EvidenceRef]) -> list[str]:
 
 
 def _status_word(status: GateStatus) -> str:
-    return "PASS" if status is GateStatus.PASS else "FAIL"
+    """The gate's own word, never a two-way collapse of a three-way status.
+
+    An earlier version returned "FAIL" for anything that was not "PASS", which
+    would have printed a gate that measured nothing as a gate that measured
+    something and rejected it.
+    """
+
+    return status.value
 
 
 def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
@@ -54,6 +61,12 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
         add(
             "- **Blocked by failed mandatory gate(s):** "
             + ", ".join(f"`{name}`" for name in conclusion.blocked_by)
+        )
+    if conclusion.not_evaluated:
+        add(
+            "- **Blocked by mandatory gate(s) that were not evaluated:** "
+            + ", ".join(f"`{name}`" for name in conclusion.not_evaluated)
+            + " — these did not find anything wrong; their subject did not happen"
         )
     add("")
     add(
