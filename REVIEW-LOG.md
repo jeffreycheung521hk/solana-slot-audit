@@ -2508,6 +2508,50 @@ exists to make visible, and until the digest is recomputed the only thing standi
 against it is that somebody would have to write the false provenance by hand.
 
 
+### L14 — The chronology covers merges, not every commit on `main`
+
+**A scope statement rather than a defect**, recorded so that what the chronology
+does *not* claim is written down instead of inferred. Settled between author and
+reviewer before the seven-branch merge round and adopted as the rule:
+
+> Every merge on `main` is cited by a chronology row, and every citing row cites a
+> review. **Direct commits to `main` are out of scope of the chronology and are
+> counted as a stated exemption, not rowed.**
+
+**The count is the whole of the mechanism.** A list would be a second record to
+drift; a count is one number anybody can reproduce:
+
+```
+git log main --first-parent --no-merges --format="%H %ad" --date=short \
+  | awk '$2 >= "2026-08-22"' | wc -l
+```
+
+2026-08-22 is the date of the first cited merge, so the window starts where the
+convention does. **The count is 8 before this round's housekeeping commit and 9
+after it** — that commit is itself a direct commit and takes its own place in the
+number, which is what makes the exemption visible rather than silent.
+
+**Two facts about those eight that a reader should not have to discover.**
+`45f7485` is simultaneously `main`'s tip before this round, one of the eight, and
+**the base every one of the seven branches is built on** — so the exemption is
+structural rather than historical, and merging a reviewed stack does not change
+that its floor was never reviewed. And `8f35977`, cited elsewhere as the precedent
+for committing directly to `REVIEW-LOG` on `main`, is itself one of the eight: the
+precedent is an instance of the category it licenses.
+
+**What this entry does not license.** It is a statement about the chronology's
+coverage, not a permission. A direct commit that changes `src/` is still work that
+reached `main` without review, and the count is where that is visible. The entry
+exists so a reader asking "does this table cover everything on `main`" gets *no*,
+with a number, rather than a table that looks complete.
+
+**Discharge condition.** This entry is deleted the day the chronology covers every
+commit — which would require rows for the eight, and those rows would need reviews
+that were never written. It is more likely to be superseded than discharged, and
+saying so is more honest than leaving it open-ended.
+
+---
+
 ### L15 — The enumeration must never compute a cross-provider coverage union
 
 **Not a limit of the instrument but a constraint on what may be built**, recorded
@@ -2688,50 +2732,6 @@ built. What is not built is a run that fetches a corroborating sample, because
 that is live-run work and not a branch's to do.
 
 ---
-
----
-
-### L14 — The chronology covers merges, not every commit on `main`
-
-**A scope statement rather than a defect**, recorded so that what the chronology
-does *not* claim is written down instead of inferred. Settled between author and
-reviewer before the seven-branch merge round and adopted as the rule:
-
-> Every merge on `main` is cited by a chronology row, and every citing row cites a
-> review. **Direct commits to `main` are out of scope of the chronology and are
-> counted as a stated exemption, not rowed.**
-
-**The count is the whole of the mechanism.** A list would be a second record to
-drift; a count is one number anybody can reproduce:
-
-```
-git log main --first-parent --no-merges --format="%H %ad" --date=short \
-  | awk '$2 >= "2026-08-22"' | wc -l
-```
-
-2026-08-22 is the date of the first cited merge, so the window starts where the
-convention does. **The count is 8 before this round's housekeeping commit and 9
-after it** — that commit is itself a direct commit and takes its own place in the
-number, which is what makes the exemption visible rather than silent.
-
-**Two facts about those eight that a reader should not have to discover.**
-`45f7485` is simultaneously `main`'s tip before this round, one of the eight, and
-**the base every one of the seven branches is built on** — so the exemption is
-structural rather than historical, and merging a reviewed stack does not change
-that its floor was never reviewed. And `8f35977`, cited elsewhere as the precedent
-for committing directly to `REVIEW-LOG` on `main`, is itself one of the eight: the
-precedent is an instance of the category it licenses.
-
-**What this entry does not license.** It is a statement about the chronology's
-coverage, not a permission. A direct commit that changes `src/` is still work that
-reached `main` without review, and the count is where that is visible. The entry
-exists so a reader asking "does this table cover everything on `main`" gets *no*,
-with a number, rather than a table that looks complete.
-
-**Discharge condition.** This entry is deleted the day the chronology covers every
-commit — which would require rows for the eight, and those rows would need reviews
-that were never written. It is more likely to be superseded than discharged, and
-saying so is more honest than leaving it open-ended.
 
 ---
 
@@ -3564,7 +3564,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | 2c corrected again | `anchor-before-collection` | `3d273e3` | `24d4180` | 08-25 | the digest interval's clamp is load-bearing where the guard is observer-scoped, and was untested; the comment claiming both intervals are consulted only when observed is corrected | 592 |
 | the lock on a CAR | `the-lock-on-a-car-is-its-root-cid` | `e9cb2aa` | `6774e80` | 08-25 | `U23`; the boundary bundle's required field becomes the officially published root CID, the archive digest becomes optional with its provenance as a field, and the bundle file's own digest is named as a third thing; `L13` reworded to "recorded, not walked", which has a discharge condition; the boundary hash is asserted to have been known before it was derived; `E23` records a harness display limit that had reached the retained record; awaiting review | 602 |
 | the boundary path is walked | `continuity-and-boundary` | `7e423ce` | `f3a28dd` | 08-26 | `U24`; `boundary_bundle_path` becomes `packaged` and the bundle ships inside the package, resolved through the loader rather than a path; the run walks it from epoch 99's published root through membership at every level and derives the hash from `entries[-1]`; a missing bundle reaches the gate as `FAIL` rather than `NOT_EVALUATED`; the derived record names which artifact supplied slot 43,200,000's `previousBlockhash`; `L11` and `L13` discharged, the latter by two walks; awaiting review | 630 |
-| provider identity | `enumeration-claim` | — | — | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L15` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 675 |
+| provider identity | `enumeration-claim` | `d75ce88` | `56d6b06` | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L15` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 675 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
