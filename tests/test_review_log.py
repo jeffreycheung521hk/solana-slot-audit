@@ -232,3 +232,66 @@ class EveryIdentifierIsDefinedOnceAndResolvesTests(unittest.TestCase):
             "a reference with no entry behind it sends a reader nowhere, which is "
             "worse than an unmarked claim because it looks sourced",
         )
+
+
+class NothingMergesWithoutACitableReviewTests(unittest.TestCase):
+    """The never-self-merge rule, made mechanical rather than remembered.
+
+    The chronology's `Reviewed` column holds a hash for nine rounds and `—` for
+    nineteen. It is therefore **in use**, so `—` records an absence rather than an
+    unused field -- and by this log's own convention a reviewed round cites an
+    artifact that entered the repository, not a memory of a conversation.
+
+    Nothing checked that a *merged* round had one. That is the same shape this
+    branch has spent its length on: a rule everyone believes, enforced nowhere,
+    on the instrument that reads this very file. It passes today at nine of nine,
+    which is what makes it worth writing now rather than after the first row that
+    would have failed it.
+
+    It deliberately says nothing about unmerged rounds. A branch may sit
+    unreviewed for as long as it likes; what it may not do is reach merged history
+    that way.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.rows = [
+            line
+            for line in LOG.read_text(encoding="utf-8").split("\n")
+            if line.startswith("| ")
+            and line.count("|") == 8
+            and "---" not in line
+            and not line.startswith("| Round")
+        ]
+
+    @staticmethod
+    def _cells(row: str) -> tuple[str, str, str]:
+        parts = row.split("|")
+        return parts[1].strip(), parts[3].strip(), parts[4].strip()
+
+    def test_the_reviewed_column_is_in_use(self) -> None:
+        """Assert the corpus: if nothing populated it, the check below is vacuous."""
+
+        populated = [row for row in self.rows if self._cells(row)[1] not in ("—", "")]
+
+        self.assertTrue(self.rows, "no chronology rows parsed; the shape has drifted")
+        self.assertGreaterEqual(
+            len(populated),
+            8,
+            "the Reviewed column looks unused, which would make an absence in it "
+            "mean nothing",
+        )
+
+    def test_no_round_reached_merged_history_without_a_review_artifact(self) -> None:
+        unreviewed_merges = [
+            (name, merged)
+            for name, reviewed, merged in map(self._cells, self.rows)
+            if merged not in ("—", "") and reviewed in ("—", "")
+        ]
+
+        self.assertEqual(
+            unreviewed_merges,
+            [],
+            "a round in merged history with no cited review is a self-merge, "
+            "whatever the intent was at the time",
+        )
