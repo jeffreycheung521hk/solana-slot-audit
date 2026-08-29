@@ -34,7 +34,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from importlib import resources
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -52,6 +54,7 @@ from .evidence import (
     STREAM_CHUNK_BYTES,
     EvidenceRef,
     EvidenceStore,
+    sha256_file,
     sha256_stream,
 )
 
@@ -440,6 +443,89 @@ BOUNDARY_ORIGIN_SEALED_BUNDLE = "sealed_bundle"
 BOUNDARY_ORIGIN_AUDITED_PROVIDER = "audited_provider"
 ACCEPTED_BOUNDARY_ORIGINS = (BOUNDARY_ORIGIN_IN_ARCHIVE, BOUNDARY_ORIGIN_SEALED_BUNDLE)
 
+#: How a claim in this build came to be believed. Four values, closed, and every
+#: claim carries one -- not only every constant.
+#:
+#: Introduced here rather than in the branch that will apply it everywhere,
+#: because this branch adds the first externally published constant this
+#: repository has ever pinned, and a label retrofitted later is a documentation
+#: chore where a label written with the constant is a discipline. The remaining
+#: constants are unlabelled until that branch; that is a known gap, not a claim
+#: that they need no label.
+#:
+#: ``PUBLISHED_BY_AUTHORITY``
+#:                         published by an outside authority and citable to it.
+#: ``PINNED_IMPLEMENTATION_INVARIANT``
+#:                         true of the upstream implementation this build reads,
+#:                         pinned at a commit, and not guaranteed by any spec.
+#: ``MEASURED_ARTIFACT_FACT``
+#:                         measured here from bytes, with no published
+#:                         counterpart to check it against.
+#: ``POLICY``              a choice this project made, defensible but not a fact.
+#:
+#: **The first value is deliberately not called a spec guarantee.** Nothing
+#: specifies that epoch 99's root is ``bafyrei...``; Old Faithful published it,
+#: which is a different and weaker thing. The distinction the name protects is
+#: *scope*, and scope is what tells a reader what breaks when a claim is wrong: a
+#: rule of the format being wrong breaks the reader for every archive, while a
+#: published per-file value being wrong makes one pin stale and one run refuse.
+#: Both are citable to an outside authority; only one invalidates the instrument.
+#:
+#: A format-level category is **not** added here on speculation. The first real
+#: instance is a branch away -- ``BLOCK_NODE_FIELDS``, ``SLOT_META_FIELDS`` and
+#: the node-kind numbers are rules of the shape, citable to the pinned upstream
+#: schema -- and it is added when it arrives, in the branch that labels the rest.
+#: What this name does is stop the existing word from covering both, which it
+#: would have done silently once a second constant copied the first as precedent.
+PUBLISHED_BY_AUTHORITY = "published_by_authority"
+PINNED_IMPLEMENTATION_INVARIANT = "pinned_implementation_invariant"
+MEASURED_ARTIFACT_FACT = "measured_artifact_fact"
+POLICY = "policy"
+
+#: Epoch 99's root CID, decoded from the base64 ``originalCarHeader`` in
+#: ``https://files.old-faithful.net/99/metadata.yaml`` on 2026-08-24.
+#: ``PUBLISHED_BY_AUTHORITY``: Old Faithful published it and it is citable to
+#: them; no specification guarantees it, and nothing here measured it. The same
+#: field for epoch 100 reproduces this build's pinned
+#: root character for character, so the method was validated against an answer
+#: already known before being used on one that was not.
+#:
+#: **It lives here rather than in the bundle, and that is the whole argument.**
+#: A bundle that carried its own root would be checked against itself.
+EPOCH_99_ROOT_CID = "bafyreiaeafkdrqruc56zdfirgqnnbw6btvnr3xm7yhteoedttbj2ses42e"
+EPOCH_99_ROOT_CID_PROVENANCE = PUBLISHED_BY_AUTHORITY
+
+#: The slot the boundary bundle exists to establish: the last of epoch 99, and
+#: the parent of epoch 100's first block.
+EPOCH_99_LAST_SLOT = 43_199_999
+
+#: The carved path this package ships, inside the package rather than beside it.
+BOUNDARY_BUNDLE_RESOURCE = "epoch-99-boundary-path.car"
+
+
+@contextmanager
+def packaged_boundary_bundle() -> Iterator[Path]:
+    """Locate the shipped bundle the way an installed package has to.
+
+    **Not ``Path(__file__).parent``**, and the difference is invisible to every
+    test that could be written in a source tree. That expression resolves
+    correctly here, and resolves correctly again inside an ordinary unpacked
+    wheel, so a source-tree test and an installed run would agree with the right
+    answer for the wrong reason -- and go on agreeing until the package is
+    installed somewhere that is not a directory of loose files.
+
+    This is the first packaged-data read in this codebase, so there is no local
+    precedent to copy and no existing test that would catch getting it wrong.
+    What stands behind it is not this docstring: it is the acceptance check of
+    building a wheel, installing it into a clean virtualenv, and reading the
+    bundle from there.
+    """
+
+    resource = resources.files("slot_audit").joinpath("data", BOUNDARY_BUNDLE_RESOURCE)
+    with resources.as_file(resource) as path:
+        yield path
+
+
 #: Schema identifier a sealed boundary bundle must declare. Version 2: the lock
 #: on a content-addressed archive is its published root CID, so `artifact_sha256`
 #: stopped being required and `artifact_root_cid` became so.
@@ -603,6 +689,310 @@ class BoundaryEvidence:
             "extractor": self.extractor.to_payload(),
             "note": self.note,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryWalk:
+    """What walking a bundle from an externally published root established.
+
+    Every field here was read off the archive during the walk. Nothing in it is
+    copied from the bundle's own claims, which is the point: a record that
+    restated what it was told would be checking a file against itself.
+    """
+
+    root_cid: str
+    epoch: int
+    subset_first_slot: int
+    subset_last_slot: int
+    subset_block_count: int
+    slot: int
+    parent_slot: int
+    entries: int
+    blockhash: str
+    sections_read: int
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "root_cid": self.root_cid,
+            "epoch": self.epoch,
+            "subset_first_slot": self.subset_first_slot,
+            "subset_last_slot": self.subset_last_slot,
+            "subset_block_count": self.subset_block_count,
+            "slot": self.slot,
+            "parent_slot": self.parent_slot,
+            "entries": self.entries,
+            "blockhash": self.blockhash,
+            "sections_read": self.sections_read,
+        }
+
+
+def walk_boundary_bundle(
+    car_path: str | Path,
+    *,
+    expected_root_cid: str = EPOCH_99_ROOT_CID,
+    expected_slot: int = EPOCH_99_LAST_SLOT,
+) -> BoundaryWalk:
+    """Follow an externally published root to one block, and derive its hash.
+
+    **Content addressing alone is not enough, and this is the distinction the
+    whole branch turns on.** Checking that every node in a file hashes to its own
+    CID proves the file is internally content-addressed. It is necessary and it
+    is *not* sufficient: four genuine but unrelated nodes pass it. What makes a
+    path a path is the link chain, and every step of it is asserted here.
+
+    1. the file's declared CAR root equals the externally pinned root
+    2. that root resolves to a node in the file which decodes as an ``Epoch``
+    3. the subset present is one the ``Epoch`` node *names* -- membership in its
+       link array, not mere presence in the file
+    4. the block present is one that subset names -- the same test, against
+       9,345 links
+    5. the block's own ``slot`` field is the slot expected
+    6. the entry taken is ``entries[-1]``, the last specifically
+    7. the blockhash is *derived* from that entry's 32 bytes rather than read
+       from anywhere
+
+    Step 3 is the one a cheap implementation skips. A bundle whose block node
+    were swapped for a genuine block from another slot would pass every CID check
+    and fail here, because the subset still names the CID of the block that was
+    replaced.
+
+    **The shape checks are for artifacts nobody here has held.** Walked from epoch
+    99's root, the arity and kind assertions below cannot fire: every node reached
+    is content-verified, so it is the published bytes this repository has already
+    inspected. They are not defence against a break in content addressing. They
+    matter when ``expected_root_cid`` names a *different* archive -- which is what
+    a later epoch is -- because a pinned ``source_commit`` records the producer
+    Old Faithful states rather than anything checked here, so "published bytes
+    match the pinned schema" is an assumption about that producer. These are the
+    only place at runtime where it is tested, and the difference they make is a
+    refusal naming the malformed node instead of an ``IndexError`` out of a tuple
+    unpack.
+    """
+
+    path = Path(car_path)
+    if not path.is_file():
+        raise GroundTruthError(f"boundary artifact {path.name} was not found")
+
+    expected = Cid.decode(expected_root_cid)
+    nodes: dict[Cid, list[Any]] = {}
+    # **Every section, not every section this walker understands.** ``nodes``
+    # holds only what decodes to a positional tuple, because that is all the link
+    # chain can be followed through. Step 8's claim is the other one -- that the
+    # artifact contains nothing the root does not reach -- and a set built from
+    # the walker's own comprehension cannot make it: a DAG-CBOR map, an integer,
+    # or a raw block is a node in the artifact and would never appear in
+    # ``nodes``. Measured passing unnoticed before this set existed, which is the
+    # same defect as step 8 once living inside the broken-path branch: a bundle
+    # establishing a path *plus something else*, reported as a path.
+    present: set[Cid] = set()
+    sections = 0
+    with path.open("rb") as stream:
+        try:
+            header = read_car_header(stream)
+            for block in iter_car_blocks(stream, verify=True):
+                sections += 1
+                present.add(block.cid)
+                if block.cid.codec != DAG_CBOR_CODEC:
+                    continue
+                node = block.decode()
+                if isinstance(node, list):
+                    nodes[block.cid] = node
+        except CarError as exc:
+            raise GroundTruthError(
+                f"boundary artifact {path.name} is not a readable CAR: {exc}"
+            ) from None
+
+    # 1. The pin is external; the file's own declaration must match it.
+    if len(header.roots) != 1 or header.roots[0] != expected:
+        found = ", ".join(root.encode() for root in header.roots) or "none"
+        raise GroundTruthError(
+            f"boundary artifact declares root(s) [{found}], not the pinned "
+            f"{expected_root_cid}"
+        )
+
+    # 2. The root must be present and be an epoch node.
+    epoch_node = nodes.get(expected)
+    if epoch_node is None:
+        raise GroundTruthError(
+            f"the pinned root {expected_root_cid} is declared but not present in "
+            "the artifact, so nothing can be walked from it"
+        )
+    if _node_kind(epoch_node) != EPOCH_NODE_KIND or len(epoch_node) != EPOCH_NODE_FIELDS:
+        raise GroundTruthError(
+            f"the pinned root resolves to a node of kind {_node_kind(epoch_node)}, "
+            f"not the epoch node it must be"
+        )
+    subsets = _links_of(
+        CarBlock(cid=expected, data=b""), epoch_node, EPOCH_NODE_FIELDS, 2, "epoch"
+    )
+
+    # 3. Membership, not presence: the subset must be one this epoch names.
+    present_subsets = [
+        cid for cid in subsets if _node_kind(nodes.get(cid, [])) == SUBSET_NODE_KIND
+    ]
+    if len(present_subsets) != 1:
+        raise GroundTruthError(
+            f"the epoch node names {len(subsets)} subsets and the artifact "
+            f"contains {len(present_subsets)} of them; a boundary path needs "
+            "exactly the one covering its slot"
+        )
+    subset_cid = present_subsets[0]
+    subset = nodes[subset_cid]
+    if len(subset) != SUBSET_NODE_FIELDS:
+        raise GroundTruthError(
+            f"subset node {subset_cid.encode()} has {len(subset)} elements, not "
+            f"the {SUBSET_NODE_FIELDS} of the pinned schema"
+        )
+    block_links = _links_of(
+        CarBlock(cid=subset_cid, data=b""), subset, SUBSET_NODE_FIELDS, 3, "subset"
+    )
+
+    # 4. Same test one level down.
+    present_blocks = [
+        cid for cid in block_links if _node_kind(nodes.get(cid, [])) == BLOCK_NODE_KIND
+    ]
+    if len(present_blocks) != 1:
+        raise GroundTruthError(
+            f"the subset names {len(block_links)} blocks and the artifact "
+            f"contains {len(present_blocks)} of them; a boundary path needs "
+            "exactly the one covering its slot"
+        )
+    block_cid = present_blocks[0]
+    block = nodes[block_cid]
+    if len(block) != BLOCK_NODE_FIELDS:
+        raise GroundTruthError(
+            f"block node {block_cid.encode()} has {len(block)} elements, not the "
+            f"{BLOCK_NODE_FIELDS} of the pinned schema"
+        )
+
+    # 5. The block must be the slot this walk was asked for.
+    slot = _as_slot(block[1], f"block node {block_cid.encode()} slot")
+    if slot != expected_slot:
+        raise GroundTruthError(
+            f"the block the pinned root reaches is slot {slot}, not the "
+            f"{expected_slot} this walk was asked for"
+        )
+    meta = block[4]
+    if not isinstance(meta, list) or len(meta) != SLOT_META_FIELDS:
+        raise GroundTruthError(f"block node at slot {slot} has a malformed meta tuple")
+
+    entries = block[3]
+    if not isinstance(entries, list) or not entries:
+        raise GroundTruthError(f"block node at slot {slot} lists no entries")
+    if not all(isinstance(entry, Cid) for entry in entries):
+        raise GroundTruthError(f"block node at slot {slot} has a non-CID entry link")
+
+    # 6. The LAST entry, specifically. A block's hash is its final PoH hash, so
+    #    taking any other entry derives a real hash of the wrong thing.
+    last = entries[-1]
+    entry_node = nodes.get(last)
+    if entry_node is None:
+        raise GroundTruthError(
+            f"the block's last entry {last.encode()} is not present in the "
+            "artifact, so its hash cannot be derived from these bytes"
+        )
+    if _node_kind(entry_node) != ENTRY_NODE_KIND:
+        raise GroundTruthError(
+            f"entries[-1] of slot {slot} resolves to kind "
+            f"{_node_kind(entry_node)}, not an entry node"
+        )
+
+    # 8. Nothing in the file that the root does not reach -- a TOTAL claim over
+    #    every section, which is the one `_reachability_failure` deliberately does
+    #    not make about the 62.9 GB archive. There it is scoped to blocks, because
+    #    a section that produces no header cannot corrupt the anchor and the census
+    #    counts it anyway. Here the file is four nodes and the question is whether
+    #    it establishes a path *plus something else*, so the claim is total and the
+    #    set it rests on must be too.
+    #
+    # **This is the step the path itself cannot supply.** Every check above
+    # follows a link and succeeds or fails on that link; none of them looks at
+    # what else is in the file. A genuine block node from another archive, added
+    # alongside the real one, passes all seven: every CID verifies, the subset
+    # still names the right block, the walk still derives the right hash. It was
+    # measured doing exactly that before this step existed. What such a bundle
+    # would establish is one path plus an unaccounted node, and a reader has no
+    # way to tell which of the two the boundary hash came from.
+    #
+    # An earlier version of this check lived inside the broken-path branch above,
+    # so it reported strays only when the walk had already failed -- which is the
+    # one case where it adds nothing.
+    reachable: set[Cid] = {expected, subset_cid, block_cid, last}
+    reachable.update(subsets)
+    reachable.update(block_links)
+    reachable.update(entries)
+    unreachable = sorted(cid.encode() for cid in present - reachable)
+    if unreachable:
+        raise GroundTruthError(
+            f"the artifact contains {len(unreachable)} node(s) the pinned root "
+            f"reaches nothing of: {', '.join(unreachable[:3])}. Every node must be "
+            "on the path, or the bundle establishes a path plus something else"
+        )
+
+    # 7. Derived, never read from a field. The archive does not store it.
+    digest = _entry_hash(CarBlock(cid=last, data=b""), entry_node)
+    return BoundaryWalk(
+        root_cid=expected_root_cid,
+        epoch=int(epoch_node[1]),
+        subset_first_slot=_as_slot(subset[1], "subset first slot"),
+        subset_last_slot=_as_slot(subset[2], "subset last slot"),
+        subset_block_count=len(block_links),
+        slot=slot,
+        parent_slot=_as_slot(meta[0], f"block node at slot {slot} parent_slot"),
+        entries=len(entries),
+        blockhash=base58_encode(digest),
+        sections_read=sections,
+    )
+
+
+#: The configuration value meaning "the bundle this package ships". A sentinel
+#: rather than a path, because a path in a config file is the operator's to get
+#: wrong and this one is not: it names a resource inside the installed package.
+PACKAGED_BOUNDARY_BUNDLE = "packaged"
+
+
+def boundary_from_walk(
+    car_path: str | Path,
+    *,
+    extractor: ExtractorIdentity,
+    expected_root_cid: str = EPOCH_99_ROOT_CID,
+    expected_slot: int = EPOCH_99_LAST_SLOT,
+    artifact_name: str | None = None,
+) -> BoundaryEvidence:
+    """Build boundary evidence by walking an artifact, not by reading a claim.
+
+    Every field is derived or externally pinned; none is taken from the file's own
+    say-so. The blockhash comes out of the walk, the root CID is the constant its
+    publisher published -- held here rather than in the bundle, so the bundle is
+    not checked against itself -- and the file's own digest is computed from the
+    bytes on disk. That is what `L13` asked for: not a recorded root, a walked one.
+    """
+
+    path = Path(car_path)
+    walk = walk_boundary_bundle(
+        path, expected_root_cid=expected_root_cid, expected_slot=expected_slot
+    )
+    return BoundaryEvidence(
+        slot=walk.slot,
+        blockhash=walk.blockhash,
+        origin=BOUNDARY_ORIGIN_SEALED_BUNDLE,
+        artifact_name=artifact_name or path.name,
+        artifact_root_cid=walk.root_cid,
+        extractor=extractor,
+        # Absent, and honestly so: no epoch has a published archive digest.
+        artifact_sha256=None,
+        artifact_sha256_provenance=DIGEST_ABSENT,
+        # The carved file's own digest, a different thing and the one this
+        # repository can compute: content addressing protects each node inside
+        # the file, not the set of nodes it contains.
+        bundle_sha256=sha256_file(path),
+        note=(
+            f"walked from the published root {walk.root_cid} through epoch "
+            f"{walk.epoch} and subset "
+            f"[{walk.subset_first_slot}..{walk.subset_last_slot}] to slot "
+            f"{walk.slot}; blockhash derived from entries[-1] of {walk.entries}"
+        ),
+    )
 
 
 def load_boundary_evidence(path: str | Path) -> BoundaryEvidence:
@@ -1181,6 +1571,21 @@ def _reachability_failure(
     archive contains but does not claim; a named block the derivation never read
     is a hole in the pass. Reporting either as a pass would mean the anchor is
     whatever bytes happened to be in the file.
+
+    **This check is scoped to BLOCKS, and deliberately so.** It is not the total
+    claim `walk_boundary_bundle`'s step 8 makes -- "no section of this artifact is
+    unreached" -- and the two must not be read as the same guarantee under the
+    same word. A section that does not decode, or decodes to something unkinded,
+    never produces a header, so it cannot reach the anchor and nothing is lost by
+    its absence from this comparison. Nor is it invisible: `census.non_dag_cbor`
+    and `census.unkinded` count it, and the census is held against the file.
+
+    The scopes differ because the artifacts do. A total claim over roughly
+    179,000,000 sections would need the reachability set `CarStructure` explicitly
+    trades away -- about 30 MB held for one pass rather than reading 62.9 GB
+    twice. A bundle is four nodes, where the total claim is free and is the whole
+    point, because there the question is whether the file establishes a path
+    *plus something else*.
     """
 
     subsets = structure.epoch_subsets.get(expected_root)

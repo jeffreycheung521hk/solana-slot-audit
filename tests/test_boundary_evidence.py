@@ -443,6 +443,26 @@ class BoundaryThroughTheWholeRunTests(unittest.IsolatedAsyncioTestCase):
 
         gate = self.gate(run, "boundary_parent_verified")
         self.assertIs(gate.status, GateStatus.FAIL)
+
+    async def test_a_missing_boundary_is_a_failure_not_an_unevaluated_gate(self) -> None:
+        """The first place the third status could be misapplied, and must not be.
+
+        `NOT_EVALUATED` is for a gate whose input was never produced because an
+        earlier decision made producing it moot. An absent boundary is the
+        opposite: the input was required and is missing, and the run still claims
+        a hash link at every produced block including the first. Unevaluated here
+        would let a run conclude having never examined the boundary.
+        """
+
+        run = await run_audit(directory=self.tmp_path / "unevaluated", epoch=self.epoch)
+        gate = self.gate(run, "boundary_parent_verified")
+
+        self.assertIs(gate.status, GateStatus.FAIL)
+        self.assertIsNot(gate.status, GateStatus.NOT_EVALUATED)
+        self.assertTrue(gate.evaluated)
+        # It blames the gate, in the list whose key says failed.
+        self.assertIn("boundary_parent_verified", run.conclusion.blocked_by)
+        self.assertNotIn("boundary_parent_verified", run.conclusion.not_evaluated)
         self.assertIn("boundary unavailable", gate.detail)
         self.assertIn("no predecessor was invented", gate.detail)
         self.assertIs(run.conclusion.result, RunResult.NO_CONCLUSION)
@@ -651,17 +671,109 @@ class TheClaimDecidesWhetherTheBoundaryMayBeMissingTests(unittest.TestCase):
         self.assertTrue(spec.mandatory)
         self.assertIn("claims a complete chain", spec.rationale)
 
-    def test_and_the_shipped_configuration_supplies_no_boundary(self) -> None:
-        """True today, and the reason an epoch-100 run cannot yet conclude.
+    def test_and_the_shipped_configuration_now_supplies_one(self) -> None:
+        """It did not, and that was `L11`: the run could not conclude at all.
 
-        Stated here rather than left to be discovered twenty-two hours into a
-        run: the archive is fine, the extractor is fine, and the hash of slot
-        43,199,999 has to come from epoch 99.
+        The value is a sentinel and not a path, because what it names is a
+        resource inside the installed package rather than a file an operator has
+        to have. The run does not read it as a claim -- it walks it from epoch
+        99's officially published root, which is pinned in code rather than in
+        the file, so the bundle is never checked against itself.
         """
 
-        self.assertIsNone(self.config["ground_truth"]["boundary_bundle_path"])
+        from slot_audit.groundtruth import PACKAGED_BOUNDARY_BUNDLE
+
+        self.assertEqual(
+            self.config["ground_truth"]["boundary_bundle_path"],
+            PACKAGED_BOUNDARY_BUNDLE,
+        )
         self.assertEqual(self.config["ground_truth"]["predecessor_boundary_slot"], 43_199_999)
+
+    def test_the_shipped_bundle_walks_to_the_slot_the_config_names(self) -> None:
+        """The config and the artifact must agree about which slot this is for.
+
+        A bundle that walked to a different slot would satisfy every check in the
+        walker and still be evidence about the wrong boundary.
+        """
+
+        from slot_audit.groundtruth import packaged_boundary_bundle, walk_boundary_bundle
+
+        with packaged_boundary_bundle() as artifact:
+            walk = walk_boundary_bundle(artifact)
+
+        self.assertEqual(
+            walk.slot, self.config["ground_truth"]["predecessor_boundary_slot"]
+        )
+        self.assertEqual(walk.slot + 1, self.config["scope"]["first_slot"])
 
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class WhatTheSealedRecordSaysAboutTheArtifactTests(unittest.IsolatedAsyncioTestCase):
+    """Which artifact answered, recorded where it outlives the run.
+
+    **These three assertions exist because a sweep found nothing holding them.**
+    The walk's guards protect a run: an unkilled mutation there means a bad bundle
+    might pass. These protect what a reader believes six months later, when the run
+    cannot be repeated and the archive may not be reachable -- and an unkilled
+    mutation here is worse in kind, because a good run produces a record that
+    cannot say which artifact supplied the hash, and nothing about the run looks
+    wrong. Dropping the root CID from the source string, or either artifact field
+    from the gate's metrics, left the whole suite green.
+
+    The root CID specifically, and not the artifact's name: "derived from epoch
+    99's bytes" and "derived from *this* epoch 99 archive" are different claims,
+    and only the second survives a publisher reissuing a file under the same name.
+    """
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+        self.epoch = build_simulated_epoch(include_boundary_row=False)
+        self.boundary = _evidence(
+            self.epoch.predecessor.blockhash, slot=self.epoch.predecessor.slot
+        )
+
+    async def run_with_a_finding_at_the_first_block(self):
+        from slot_audit.negative_controls import LedgerDefects
+
+        first = self.epoch.produced_slots[0]
+        run = await run_audit(
+            directory=self.tmp_path / "run",
+            epoch=self.epoch,
+            boundary=self.boundary,
+            defects={"control-a": LedgerDefects(dropped_slots=frozenset({first}))},
+        )
+        return run, next(item for item in run.findings if item.slot == first)
+
+    async def test_the_source_names_the_artifact_by_its_published_root(self) -> None:
+        _, finding = await self.run_with_a_finding_at_the_first_block()
+
+        # The composed form, not merely the presence of the parts: the root must
+        # be attached to the artifact it identifies.
+        self.assertIn(f"@{OFFICIAL_EPOCH_99_ROOT}", finding.source)
+        self.assertIn(f"epoch-99.car@{OFFICIAL_EPOCH_99_ROOT}", finding.source)
+
+    async def test_the_gate_metrics_name_the_artifact_root_cid(self) -> None:
+        run, _ = await self.run_with_a_finding_at_the_first_block()
+
+        gate = run.assessment.gate("boundary_parent_verified")
+        self.assertEqual(gate.metrics["boundary_artifact_root_cid"], OFFICIAL_EPOCH_99_ROOT)
+        self.assertEqual(gate.metrics["boundary_artifact"], "epoch-99.car")
+
+    async def test_the_gate_metrics_carry_the_bundle_digest_field(self) -> None:
+        """Present even when there is no bundle file, and saying so.
+
+        A field that vanishes when it has no value is indistinguishable from a
+        field somebody forgot, which is the same rule the absent archive digest
+        follows.
+        """
+
+        run, _ = await self.run_with_a_finding_at_the_first_block()
+
+        gate = run.assessment.gate("boundary_parent_verified")
+        self.assertIn("boundary_bundle_sha256", gate.metrics)
+        self.assertEqual(gate.metrics["boundary_bundle_sha256"], "None")
