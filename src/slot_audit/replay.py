@@ -48,6 +48,7 @@ from .evidence import (
     verify_manifest,
 )
 from .groundtruth import (
+    DIGEST_ABSENT,
     PINNED_EPOCH_GROUND_TRUTH,
     ArchivalProbeWindow,
     BoundaryEvidence,
@@ -354,7 +355,20 @@ def reconstruct_ground_truth(evidence_dir: str | Path) -> GroundTruth:
             blockhash=str(boundary_payload["blockhash"]),
             origin=str(boundary_payload["origin"]),
             artifact_name=str(boundary_payload["artifact_name"]),
-            artifact_sha256=str(boundary_payload["artifact_sha256"]),
+            artifact_root_cid=str(boundary_payload["artifact_root_cid"]),
+            artifact_sha256=(
+                None
+                if boundary_payload.get("artifact_sha256") is None
+                else str(boundary_payload["artifact_sha256"])
+            ),
+            artifact_sha256_provenance=str(
+                boundary_payload.get("artifact_sha256_provenance", DIGEST_ABSENT)
+            ),
+            bundle_sha256=(
+                None
+                if boundary_payload.get("bundle_sha256") is None
+                else str(boundary_payload["bundle_sha256"])
+            ),
             extractor=ExtractorIdentity(
                 name=str(extractor_payload.get("name", "")),
                 version=str(extractor_payload.get("version", "")),

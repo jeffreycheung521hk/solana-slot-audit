@@ -168,6 +168,13 @@ class DerivationAgainstPublishedBytesTests(unittest.TestCase):
         self.assertFalse(extractor.identity.validated_against_published_car)
 
 
+#: Slot 43,199,999, the last block of epoch 99 and the parent of epoch 100's
+#: first. Derived on 2026-08-24 by walking the officially published epoch-99
+#: root, and reported by both audited providers on 2026-08-22 -- which is why the
+#: assertion about it points the opposite way to the ones above.
+BOUNDARY_BLOCKHASH = "47PrqQ4MJrT4G2GB7uHk5CdZadTKspB5HgDszzxHPJc2"
+
+
 class BlindnessOfTheOracleTests(unittest.TestCase):
     """Which of the three confirmations were predictions, checked rather than said.
 
@@ -233,6 +240,53 @@ class BlindnessOfTheOracleTests(unittest.TestCase):
         for slot in (43_200_001, 43_200_002):
             with self.subTest(slot=slot):
                 self.assertEqual(self._artifacts_naming(RPC_CONFIRMED[slot]), [])
+
+    def test_the_boundary_hash_was_here_before_the_bundle_was_carved(self) -> None:
+        """The same check as the first, on the slot the whole boundary exists for.
+
+        Slot 43,199,999's blockhash was in this repository on 2026-08-22, in four
+        retained preflight responses from both audited providers. The bundle that
+        derives it from published epoch-99 bytes was carved on 2026-08-25.
+        Whoever carved it knew the answer and knew which block to take.
+
+        **Two claims that must not merge.** True: the value is derived by walking
+        officially published bytes from their published root, and is not taken
+        from a provider under audit. False, and the more impressive sentence:
+        that deriving it and finding it agreed with two providers was a blind
+        prediction. What happened is a confirmation -- official bytes agreeing
+        with what two providers said three days earlier. That is worth having; it
+        is not a second independent oracle, and it says nothing about whether the
+        derivation rule generalises.
+
+        The assertion points the opposite way to the others in this class: this
+        value MUST appear in the pre-derivation corpus, and the day it stops
+        doing so, the claim written around it has changed and this test says so.
+        `E19` is what happens when a correction like this lives in prose.
+        """
+
+        found = self._artifacts_naming(BOUNDARY_BLOCKHASH)
+
+        self.assertEqual(len(found), 4, "the boundary hash left the earlier corpus")
+        self.assertTrue(any("preflight-2026-08-22" in name for name in found))
+        # Both audited providers, so it is not one endpoint's answer.
+        self.assertTrue(any("provider-a" in name for name in found))
+        self.assertTrue(any("provider-b" in name for name in found))
+
+    def test_the_boundary_hash_is_not_derived_from_that_corpus(self) -> None:
+        """Known in advance is not the same as taken from there.
+
+        The value the bundle carries comes from walking published epoch-99 bytes.
+        `BOUNDARY_ORIGIN_AUDITED_PROVIDER` is a recognised origin that
+        constructing boundary evidence refuses, so the prior knowledge cannot
+        become the source however convenient that would be.
+        """
+
+        from slot_audit.groundtruth import (
+            ACCEPTED_BOUNDARY_ORIGINS,
+            BOUNDARY_ORIGIN_AUDITED_PROVIDER,
+        )
+
+        self.assertNotIn(BOUNDARY_ORIGIN_AUDITED_PROVIDER, ACCEPTED_BOUNDARY_ORIGINS)
 
 
 class ProbeAgainstPublishedBytesTests(unittest.TestCase):

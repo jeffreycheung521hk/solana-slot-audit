@@ -1973,7 +1973,7 @@ def build_assessment(
         boundary_detail = (
             f"slot {boundary.slot} blockhash {boundary.blockhash} from "
             f"{boundary.origin}, read from {boundary.artifact_name} "
-            f"(sha256 {boundary.artifact_sha256[:12]}...)"
+            f"(root {boundary.artifact_root_cid[:16]}...)"
         )
     gates.append(
         build_gate(

@@ -35,10 +35,13 @@ from slot_audit.assessment import GateStatus, RunResult
 from slot_audit.continuity import LinkOutcome
 from slot_audit.evidence import EvidenceStore, sha256_hex
 from slot_audit.groundtruth import (
+    ACCEPTED_DIGEST_PROVENANCE,
     BOUNDARY_BUNDLE_SCHEMA,
     BOUNDARY_ORIGIN_AUDITED_PROVIDER,
     BOUNDARY_ORIGIN_IN_ARCHIVE,
     BOUNDARY_ORIGIN_SEALED_BUNDLE,
+    DIGEST_ABSENT,
+    DIGEST_LOCALLY_MEASURED,
     BoundaryEvidence,
     CarBlockHeaderExtractor,
     ExtractorIdentity,
@@ -59,13 +62,21 @@ EXTRACTOR = ExtractorIdentity(
 )
 
 
+#: Published by Old Faithful; no epoch has a published SHA-256, which is why the
+#: digest field is optional and this one is not.
+OFFICIAL_EPOCH_99_ROOT = "bafyreiaeafkdrqruc56zdfirgqnnbw6btvnr3xm7yhteoedttbj2ses42e"
+
+
 def _evidence(blockhash: str, *, slot: int, origin: str = BOUNDARY_ORIGIN_SEALED_BUNDLE):
     return BoundaryEvidence(
         slot=slot,
         blockhash=blockhash,
         origin=origin,
         artifact_name="epoch-99.car",
-        artifact_sha256="c" * 64,
+        # The officially published root of epoch 99, decoded from Old Faithful's
+        # metadata.yaml. A real value even in a fixture, because the whole point
+        # of this field is that it is a citation rather than a local computation.
+        artifact_root_cid=OFFICIAL_EPOCH_99_ROOT,
         extractor=EXTRACTOR,
         note="last block node of the preceding epoch's archive",
     )
@@ -128,7 +139,7 @@ class SealedBundleTests(unittest.TestCase):
             "blockhash": self.epoch.predecessor.blockhash,
             "origin": BOUNDARY_ORIGIN_SEALED_BUNDLE,
             "artifact_name": "epoch-99.car",
-            "artifact_sha256": "c" * 64,
+            "artifact_root_cid": OFFICIAL_EPOCH_99_ROOT,
             "extractor": {
                 "name": EXTRACTOR.name,
                 "version": EXTRACTOR.version,
@@ -159,11 +170,123 @@ class SealedBundleTests(unittest.TestCase):
     def test_a_bundle_missing_a_field_is_refused(self) -> None:
         path = self._write()
         payload = json.loads(path.read_text())
-        del payload["artifact_sha256"]
+        del payload["artifact_root_cid"]
         path.write_text(json.dumps(payload), encoding="utf-8")
 
-        with self.assertRaisesRegex(GroundTruthError, "is missing artifact_sha256"):
+        with self.assertRaisesRegex(GroundTruthError, "is missing artifact_root_cid"):
             load_boundary_evidence(path)
+
+    def test_a_bundle_with_no_archive_digest_is_accepted(self) -> None:
+        """Absent is the honest value, and it is the value epoch 99 has.
+
+        Old Faithful publishes no SHA-256 for any epoch. Requiring one would
+        leave two ways to satisfy the field: download 56.5 GB for a number with
+        no external authority -- reproducing on epoch 99 the exact gap `L2`
+        leaves open on epoch 100 -- or write something that is not that file's
+        digest.
+        """
+
+        boundary = load_boundary_evidence(self._write())
+
+        self.assertIsNone(boundary.artifact_sha256)
+        self.assertEqual(boundary.artifact_sha256_provenance, DIGEST_ABSENT)
+        self.assertEqual(boundary.artifact_root_cid, OFFICIAL_EPOCH_99_ROOT)
+
+    def test_a_digest_without_its_provenance_is_refused(self) -> None:
+        """"Locally measured" is a field, not a note a reader may skim past."""
+
+        with self.assertRaisesRegex(GroundTruthError, "disagree"):
+            load_boundary_evidence(self._write(artifact_sha256="c" * 64))
+
+    def test_a_provenance_without_its_digest_is_refused(self) -> None:
+        """The other direction: a measurement nobody made."""
+
+        with self.assertRaisesRegex(GroundTruthError, "disagree"):
+            load_boundary_evidence(
+                self._write(artifact_sha256_provenance=DIGEST_LOCALLY_MEASURED)
+            )
+
+    def test_a_locally_measured_digest_is_carried_with_its_marker(self) -> None:
+        boundary = load_boundary_evidence(
+            self._write(
+                artifact_sha256="c" * 64,
+                artifact_sha256_provenance=DIGEST_LOCALLY_MEASURED,
+            )
+        )
+
+        self.assertEqual(boundary.artifact_sha256, "c" * 64)
+        self.assertEqual(
+            boundary.artifact_sha256_provenance, DIGEST_LOCALLY_MEASURED
+        )
+        self.assertIn("locally_measured", boundary.to_payload()["artifact_sha256_provenance"])
+
+    def test_there_is_no_way_to_say_a_digest_was_published(self) -> None:
+        """No epoch has one, so a vocabulary entry naming that would have no
+        honest use. It is added on the day one exists, not before."""
+
+        self.assertEqual(
+            set(ACCEPTED_DIGEST_PROVENANCE),
+            {DIGEST_ABSENT, DIGEST_LOCALLY_MEASURED},
+        )
+        for invented in ("published", "official", "verified"):
+            with self.subTest(value=invented):
+                with self.assertRaisesRegex(GroundTruthError, "not one of"):
+                    load_boundary_evidence(
+                        self._write(
+                            artifact_sha256="c" * 64,
+                            artifact_sha256_provenance=invented,
+                        )
+                    )
+
+    def test_a_root_cid_this_reader_cannot_check_is_refused(self) -> None:
+        """The lock has to be one the walk can actually turn.
+
+        Both refusals come from `Cid.decode`: one for a string that is not a CID
+        at all, one for a CID whose multihash cannot be checked against bytes.
+        The second is the `rewards` sentinel `U13` was about -- a real CID that
+        appears in every published block node, decodable and unverifiable -- so
+        it is exactly the value someone might paste in believing it valid.
+        """
+
+        from slot_audit.car import RAW_CODEC, Cid
+
+        unverifiable = Cid(1, RAW_CODEC, 0x00, b"").encode()
+
+        for value in ("not-a-cid", unverifiable):
+            with self.subTest(root=value):
+                with self.assertRaisesRegex(
+                    GroundTruthError, "not a CID this reader can read"
+                ):
+                    load_boundary_evidence(self._write(artifact_root_cid=value))
+
+    def test_a_digest_of_the_wrong_shape_is_refused(self) -> None:
+        """Optional does not mean unchecked. When a digest is stated it must be
+        a digest, and both fields that can carry one are held to it."""
+
+        for field in ("artifact_sha256", "bundle_sha256"):
+            for bad in ("c" * 63, "c" * 65, "C" * 64, "z" * 64):
+                with self.subTest(field=field, value=bad[:8]):
+                    overrides = {field: bad}
+                    if field == "artifact_sha256":
+                        overrides["artifact_sha256_provenance"] = DIGEST_LOCALLY_MEASURED
+                    with self.assertRaisesRegex(
+                        GroundTruthError, f"{field} must be 64 lowercase hex"
+                    ):
+                        load_boundary_evidence(self._write(**overrides))
+
+    def test_a_well_formed_digest_is_accepted_in_either_field(self) -> None:
+        """Assert the corpus: a check that refused everything would pass above."""
+
+        boundary = load_boundary_evidence(
+            self._write(
+                artifact_sha256="c" * 64,
+                artifact_sha256_provenance=DIGEST_LOCALLY_MEASURED,
+                bundle_sha256="d" * 64,
+            )
+        )
+
+        self.assertEqual(boundary.artifact_sha256, "c" * 64)
+        self.assertEqual(boundary.bundle_sha256, "d" * 64)
 
     def test_a_bundle_claiming_a_provider_origin_is_refused(self) -> None:
         with self.assertRaisesRegex(GroundTruthError, "audited provider"):
@@ -464,7 +587,17 @@ class BoundaryEvidenceIsSealedTests(unittest.IsolatedAsyncioTestCase):
         payload = run.ground_truth.to_payload()
         self.assertTrue(payload["boundary_available"])
         self.assertEqual(payload["boundary"]["origin"], BOUNDARY_ORIGIN_SEALED_BUNDLE)
-        self.assertEqual(payload["boundary"]["artifact_sha256"], "c" * 64)
+        # The lock that reaches the evidence is the published root CID. The
+        # archive digest is absent and says so, which is the honest record for an
+        # archive nobody has hashed -- and it is sealed as absent rather than
+        # omitted, so a reader cannot mistake a missing field for a lost one.
+        self.assertEqual(
+            payload["boundary"]["artifact_root_cid"], OFFICIAL_EPOCH_99_ROOT
+        )
+        self.assertIsNone(payload["boundary"]["artifact_sha256"])
+        self.assertEqual(
+            payload["boundary"]["artifact_sha256_provenance"], DIGEST_ABSENT
+        )
         self.assertEqual(
             payload["boundary"]["extractor"]["source_commit"], EXTRACTOR.source_commit
         )
