@@ -486,6 +486,92 @@ commits beneath it**, which is the silent-cargo case and the one place the rule
 needs help.
 
 
+## Branch 4 — `enumeration-claim`
+
+**Reviewed tip:** `e279a8a` (`7e423ce..e279a8a`)
+**Verdict:** `ACCEPT`, after one fix round
+**Recorded:** 2026-08-29, per `date`.
+**Method:** worktree at the reviewed tip with `slot_audit.__file__` asserted
+inside before every run; the author's two mutations reproduced against the
+reviewer's own anchors and conditions.
+
+### Round 1 — `FIX REQUIRED` at `44763f6`
+
+`NoCoverageFigureMovesWhenCorroborationIsPresentTests::test_the_figures_are_identical_with_and_without_a_record`
+**was vacuous.** It constructed a `CorroborationRecord`, passed it to nothing, and
+compared two `run_audit` calls with identical arguments — asserting only that the
+orchestrator is deterministic.
+
+Its docstring called it *"the assertion that would survive a redesign"* and the
+author had pointed the reviewer at it as the record's strongest. **That is what
+made it blocking rather than a note:** a reader relying on that sentence would
+believe `L15`'s third refusal was held by a property test when it was held by two
+refusals and a tautology, and a later change would have been checked against a
+test that passes whatever it does.
+
+A second overclaim the review did not reach: `L15` said *"the sealed payload says
+so in a field rather than only in prose"* while nothing in `src/` referenced the
+type outside its own definition. The test and the entry asserted the same
+non-existent integration.
+
+### The fix, and why it was not either option offered
+
+The reviewer offered relabelling or deleting, preferring the first. **Neither was
+taken.** Both leave `L15`'s third refusal held by nothing and both still require
+correcting `L15`, so neither closes the second overclaim. Correcting one
+overclaim and leaving another standing in the log is worse than either.
+
+`run_epoch_audit` now accepts records, `AuditRun` carries them, `to_payload`
+seals them beside the providers. The reviewer's ruling on the scope: *"taking the
+integration was right and I would not revert it"*, with the cost named — this
+became a review of new production surface rather than a check that a docstring
+changed.
+
+### Round 2 — `ACCEPT` at `e279a8a`
+
+| | |
+| --- | --- |
+| suite | 675 passed, 394 subtests, ruff clean |
+| `v01-record-dropped-on-the-way-in` | **killed**, 1 node |
+| `v02-record-not-sealed-in-the-payload` | **killed**, 1 node |
+
+Both killed by the test that could not fail when the reviewer found it, which is
+the direct measure of the fix.
+
+**The isolation is structural, and that is stronger than the test.** Inside
+`run_epoch_audit` the corroboration parameter appears exactly twice — the
+signature and the `AuditRun` construction. Nothing else. `classify_epoch` takes
+`collections` and nothing more. So *"no coverage figure moves"* is not a property
+the test establishes; it is a property the parameter's two uses guarantee, and the
+test confirms what the code shape already forbids. **The record enters, is
+carried, is sealed, and reaches no computation — by construction rather than by
+assertion.**
+
+### An observation about the detector, not about the branch
+
+`v01` and `v02` have **identical killing sets** — one test node each, the same
+node — so `distinct.py` would call them one condition. They are not: they fail
+*different assertions inside that method*.
+
+So the detector works at **test-node granularity**, and two conditions separated
+by different assertions within one test method read as identical. That
+*undercounts* distinctness — the opposite direction from the `SUBFAILED`
+under-recording, and unrelated to pytest 9; it is inherent to keying on node ids.
+
+**Not a defect to fix.** Splitting the test so the detector sees two would be
+scoring, by the criterion settled on `r05`/`r06`. What it means is that an
+identical pair is one more thing the detector can be wrong about, in a third way,
+and the standing rule still covers it: *resolve by a code-level argument, never by
+the set identity.* Here the argument is the two assertions.
+
+### Not checked, named rather than left silent
+
+`REVIEW-VERDICTS.md`'s transcription of the six verdicts other than branch 1's;
+the ledger tests' identifier-uniqueness half; the tiling and denominator work
+beyond its design; `E33`–`E37`'s text. Nothing in `e279a8a` touches any of them.
+
+---
+
 ## The six original commits — `changes requested`, 2026-08-24
 
 **Reviewed state:** `03d1b52` (`45f7485..03d1b52`, six commits: `1f0c276`,
