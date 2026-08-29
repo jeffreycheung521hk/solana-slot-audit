@@ -2250,6 +2250,28 @@ fetch date is therefore part of the claim, and the pins are `MEASURED_ARTIFACT_F
 about a copy taken on a day rather than statements about the publisher's current
 state — the same distinction the 62.9 GB digest carries, one level down.
 
+**The one classification worth arguing in prose, because a mapping cannot hold
+the argument.** `source_commit` is `FORMAT_GUARANTEE`, and the reviewer's
+question is whether it makes a world claim at all: the value is this project's
+choice of which schema version to implement against, which pulls toward `POLICY`,
+while what it asserts is publisher-established, which pulls toward the format
+class. Both readings are available and neither is obviously wrong.
+
+It is classified by what the field asserts rather than by how the value was
+chosen, because the taxonomy classes claims. The claim is *the node shapes this
+reader implements are the ones `ledger.ipldsch` declares at `a69a0d2e`*, and the
+`wrong_breaks` axis settles it: being wrong about that misreads every conforming
+archive, where a `POLICY` being wrong costs one run. Choosing a different commit
+to pin would be a policy choice; being wrong about what the pinned one says is
+not a policy failure at all.
+
+What the field does **not** claim is that this archive was produced by that
+commit's code. Old Faithful publishes no producer version per epoch and the
+manifest carries none, so nothing here establishes it. That was the third
+mislabel, and the class now says which of the two things is being claimed --
+which is the question a later reader meeting a pinned commit hash labelled
+`format_guarantee` will actually have.
+
 **Two claims this entry used to make that were true and are now false**, corrected
 rather than dropped: that no citation existed, and that nobody had held the
 archive. The archive **was** held — downloaded in full and hashed. It has never
@@ -3624,7 +3646,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | provider identity | `enumeration-claim` | `d75ce88` | `56d6b06` | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L15` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 675 |
 | the composition invariant | `constants-trace-to-the-published-manifest` | — | — | 08-29 | the ordering a merge broke that neither side got wrong: `main` appended a new `L14` at the end of section 3 while `enumeration-claim` renumbered the enumeration entry to `L15` in place, both locally correct, and the composition read `L13, L15, L14`; no review could see it because the defect existed in neither tree, so it is asserted as a test — `U`/`L`/`P` ascending in document order, `E` excluded because its rows are partitioned by authorship and ascend nowhere, and ascending rather than contiguous because the old `L14`'s number was reused and the next retirement opens a gap | 676 |
 | published manifest fixtures | `constants-trace-to-the-published-manifest` | — | — | 08-29 | `100.slots.txt` and `metadata.yaml` ship as published-bytes fixtures on the `epoch-99-boundary-path.car` principle; the DECOMPRESSED sha256 is the load-bearing pin because a digest of the compressed file attests the compression and would be satisfied by a different slot list compressed; three of epoch 100's constants are reconciled against them by the route each provenance register names, and the SHA-256 is pinned as the one that cannot be, by a test that fails the day a digest is published | 684 |
-| the taxonomy in code | `constants-trace-to-the-published-manifest` | — | — | 08-29 | the four-class vocabulary becomes six, closed and justified rather than fixed in size: `FORMAT_GUARANTEE` arrives as the note at `groundtruth.py` promised it would, and `DERIVED_FROM_PUBLISHED` is the register the epoch-100 length and counts actually occupy; every class carries a `reason`, a `scope`, and two axes drawn from declared sets — who **established** it and what its being wrong **breaks** — because the classes are not totally ordered and the neighbour clause the guard first asked for would have written an invented line into a field a test then made authoritative; the test refuses an UNLISTED label rather than a fifth one, and refuses an off-set value on either axis; three mislabels corrected — block-local ordering, the schema pin, and a provenance note that had outlived its facts | 693 |
+| the taxonomy in code | `constants-trace-to-the-published-manifest` | — | — | 08-29 | the four-class vocabulary becomes six, closed and justified rather than fixed in size: `FORMAT_GUARANTEE` arrives as the note at `groundtruth.py` promised it would, and `DERIVED_FROM_PUBLISHED` is the register the epoch-100 length and counts actually occupy; every class carries a `reason`, a `scope`, and two axes drawn from declared sets — who **established** it and what its being wrong **breaks** — because the classes are not totally ordered and the neighbour clause the guard first asked for would have written an invented line into a field a test then made authoritative; the test refuses an UNLISTED label rather than a fifth one, and refuses an off-set value on either axis. **The vocabulary alone was not the item, and the first tip proved it:** the reviewer relabelled `EPOCH_99_ROOT_CID` from published to measured -- opposite establishers, opposite failure modes -- and the suite passed, because the taxonomy labelled one constant and nothing checked even that one; the application is what closes it, `PinnedConstant` carrying class and evidence, `CONSTANT_CLASSES` classifying every module constant with `OUTSIDE_THE_TAXONOMY` stating why each of the rest makes no world claim, `ConstantProvenance.constants` classifying every field the epoch-100 spec pins because they do not share one class, and the classes sealed into the payload and read back by replay, under the reviewer's deciding rule that a class names the strongest route a reader of the repository can re-perform; three mislabels corrected — block-local ordering, the schema pin, and a provenance note that had outlived its facts | 708 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test

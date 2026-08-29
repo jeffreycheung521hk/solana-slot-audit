@@ -57,6 +57,7 @@ from .groundtruth import (
     ExtractorIdentity,
     GroundTruth,
     GroundTruthHeader,
+    PinnedConstant,
     TrustStep,
 )
 from .transport import TransportError, TransportResponse
@@ -275,6 +276,18 @@ def reconstruct_spec(evidence_dir: str | Path) -> tuple[EpochGroundTruthSpec, st
                 provenance_payload.get("verified_against_archive", False)
             ),
             note=str(provenance_payload.get("note", "")),
+            # Read back rather than defaulted to empty. The classes are sealed
+            # per constant, so a run sealed under a different classification
+            # than this build pins fails the equality check below instead of
+            # replaying as though the two agreed.
+            constants=tuple(
+                PinnedConstant(
+                    str(entry.get("name", "")),
+                    str(entry.get("provenance_class", "")),
+                    str(entry.get("evidence", "")),
+                )
+                for entry in provenance_payload.get("constants", ())
+            ),
         ),
     )
     if recorded.epoch in PINNED_EPOCH_GROUND_TRUTH:

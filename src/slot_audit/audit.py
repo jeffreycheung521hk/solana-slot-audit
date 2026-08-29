@@ -57,6 +57,7 @@ from .evidence import (
 )
 from .groundtruth import (
     DIGEST_HEARTBEAT_BYTES,
+    MEASURED_ARTIFACT_FACT,
     PARSE_HEARTBEAT_SECTIONS,
     BoundaryEvidence,
     CarBlockHeaderExtractor,
@@ -2424,6 +2425,18 @@ def build_assessment(
             metrics={
                 "source": constants.source,
                 "verified_against_archive": str(constants.verified_against_archive),
+                # What a reader can re-perform, and what they cannot. A run that
+                # concludes on constants nobody downstream can check should say
+                # so in the gate rather than only in a note.
+                "constants_classified": str(len(constants.constants)),
+                "constants_not_reproducible_by_a_reader": ", ".join(
+                    sorted(
+                        constant.name
+                        for constant in constants.constants
+                        if constant.provenance_class == MEASURED_ARTIFACT_FACT
+                    )
+                )
+                or "none",
                 "car_sha256": spec.car_sha256,
                 "produced_blocks": str(spec.produced_blocks),
             },

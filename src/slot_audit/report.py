@@ -18,6 +18,7 @@ from pathlib import Path
 from .assessment import GateStatus
 from .audit import AuditRun
 from .evidence import MANIFEST_NAME, EvidenceRef
+from .groundtruth import PROVENANCE_CLASSES
 
 SUMMARY_NAME = "summary.md"
 RESULT_NAME = "result.json"
@@ -238,6 +239,18 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
         add("")
     else:
         add(f"- Constants provenance: verified — {provenance.source}")
+    if provenance.constants:
+        add("")
+        add("| Pinned value | Provenance class | Established by | Wrong breaks |")
+        add("| --- | --- | --- | --- |")
+        for constant in provenance.constants:
+            klass = PROVENANCE_CLASSES.get(constant.provenance_class)
+            add(
+                f"| `{constant.name}` | {constant.provenance_class} | "
+                f"{klass.established_by if klass else 'UNLISTED'} | "
+                f"{klass.wrong_breaks if klass else 'UNLISTED'} |"
+            )
+        add("")
     add(f"- Pinned CAR sha256: `{truth.spec.car_sha256}`")
     add(f"- Observed CAR sha256: `{truth.car_sha256}`")
     add(f"- Pinned CAR root CID: `{truth.spec.car_root_cid}`")

@@ -367,6 +367,191 @@ PROVENANCE_CLASSES: Mapping[str, ProvenanceClass] = {
 
 
 @dataclass(frozen=True, slots=True)
+class PinnedConstant:
+    """One pinned value, the class its claim is made under, and its evidence.
+
+    **The class names the strongest route a reader of THIS repository can
+    re-perform.** That rule, not a judgement call per constant, is what decides
+    the hard cases, and it decides them the same way twice.
+
+    Take the one that forced it. ``EPOCH_100_ARCHIVE_BYTES`` is
+    ``DERIVED_FROM_PUBLISHED`` -- summed from ``metadata.yaml``'s piece sizes,
+    because the manifest states no total. On 2026-08-29 the publisher's own
+    ``HEAD`` for ``epoch-100.car`` answered ``content-length: 62937661471``,
+    which is that constant to the byte. The publisher does state it, so
+    ``PUBLISHED_BY_AUTHORITY`` looks defensible. It is not: no reader of this
+    repository can re-perform a header read from 2026-08-29, while every reader
+    can redo the arithmetic over the shipped manifest. Labelling it published
+    would name a route nobody downstream can take, which is the failure the
+    taxonomy exists to prevent one level up. The header is corroboration by a
+    route that shares none of the derivation's inputs, and that belongs in
+    ``evidence`` with its date -- not in the class.
+
+    ``evidence`` is required and non-empty for the same reason ``scope`` is on
+    ``ProvenanceClass``: a label with nothing behind it is a label a reader
+    trusts and cannot check.
+    """
+
+    name: str
+    provenance_class: str
+    evidence: str
+
+    def __post_init__(self) -> None:
+        for field_name in ("name", "evidence"):
+            if not getattr(self, field_name).strip():
+                raise GroundTruthError(
+                    f"pinned constant {self.name!r} has an empty {field_name}; a "
+                    "class with no evidence behind it is a label, not provenance"
+                )
+        if self.provenance_class not in PROVENANCE_CLASSES:
+            raise GroundTruthError(
+                f"pinned constant {self.name!r} claims the UNLISTED provenance "
+                f"class {self.provenance_class!r}; the vocabulary is closed, and "
+                "adding to it means adding a ProvenanceClass with its reason"
+            )
+
+    def to_payload(self) -> dict[str, str]:
+        return {
+            "name": self.name,
+            "provenance_class": self.provenance_class,
+            "evidence": self.evidence,
+        }
+
+
+def _pinned(
+    name: str, provenance_class: str, evidence: str
+) -> tuple[str, PinnedConstant]:
+    return name, PinnedConstant(name, provenance_class, evidence)
+
+
+#: Every module-level constant here that makes a claim about the world, with the
+#: class it makes that claim under.
+#:
+#: The comment above used to say the remaining constants were "unlabelled until
+#: that branch; a known gap, not a claim that they need no label". This is that
+#: branch, and this is how the gap closes: not by writing labels into comments,
+#: which is where the last three mislabels lived and survived, but into a mapping
+#: a test enumerates. A relabel here fails a test that states the class
+#: independently; a new constant that appears in neither this mapping nor
+#: `OUTSIDE_THE_TAXONOMY` fails for being unclassified at all.
+CONSTANT_CLASSES: Mapping[str, PinnedConstant] = dict(
+    (
+        _pinned(
+            "EPOCH_99_ROOT_CID",
+            PUBLISHED_BY_AUTHORITY,
+            "decoded from the base64 originalCarHeader in epoch 99's "
+            "metadata.yaml, fetched 2026-08-24; Old Faithful published it and no "
+            "specification guarantees it",
+        ),
+        _pinned(
+            "EPOCH_99_LAST_SLOT",
+            DERIVED_FROM_PUBLISHED,
+            "43,200,000 minus one: the position before epoch 100's first, which "
+            "is arithmetic over a published boundary rather than a published "
+            "figure",
+        ),
+        _pinned(
+            "EPOCH_100_ARCHIVE_BYTES",
+            DERIVED_FROM_PUBLISHED,
+            "summed from the three carPieces contentSize values plus "
+            "originalCarHeaderSize in the shipped metadata.yaml, re-performed by "
+            "tests/test_published_manifest.py; the manifest states no total. "
+            "Corroborated 2026-08-29 by the publisher's HEAD for epoch-100.car "
+            "answering content-length 62937661471, a route no reader can repeat",
+        ),
+        _pinned(
+            "EPOCH_NODE_KIND",
+            FORMAT_GUARANTEE,
+            "ledger.ipldsch at a69a0d2e numbers the node kinds; being wrong "
+            "misreads every conforming archive, not one",
+        ),
+        _pinned("SUBSET_NODE_KIND", FORMAT_GUARANTEE, "as EPOCH_NODE_KIND"),
+        _pinned("BLOCK_NODE_KIND", FORMAT_GUARANTEE, "as EPOCH_NODE_KIND"),
+        _pinned("ENTRY_NODE_KIND", FORMAT_GUARANTEE, "as EPOCH_NODE_KIND"),
+        _pinned(
+            "EPOCH_NODE_FIELDS",
+            FORMAT_GUARANTEE,
+            "the tuple arity ledger.ipldsch declares for this node kind",
+        ),
+        _pinned("SUBSET_NODE_FIELDS", FORMAT_GUARANTEE, "as EPOCH_NODE_FIELDS"),
+        _pinned("BLOCK_NODE_FIELDS", FORMAT_GUARANTEE, "as EPOCH_NODE_FIELDS"),
+        _pinned("ENTRY_NODE_FIELDS", FORMAT_GUARANTEE, "as EPOCH_NODE_FIELDS"),
+        _pinned("SLOT_META_FIELDS", FORMAT_GUARANTEE, "as EPOCH_NODE_FIELDS"),
+        _pinned(
+            "DAG_CBOR_CODEC",
+            FORMAT_GUARANTEE,
+            "0x71 is dag-cbor in the multicodec table, which is published and "
+            "applies to every archive rather than to this one",
+        ),
+        _pinned(
+            "BLOCK_NODE_SCHEMA",
+            POLICY,
+            "this project's name for what its extractor implements; changing it "
+            "invalidates no measurement, only the runs sealed under it",
+        ),
+        _pinned("BOUNDARY_BUNDLE_SCHEMA", POLICY, "as BLOCK_NODE_SCHEMA"),
+        _pinned(
+            "BOUNDARY_BUNDLE_RESOURCE",
+            POLICY,
+            "the filename this package ships the carved path under; a choice, "
+            "and no fact about the archive depends on it",
+        ),
+        _pinned(
+            "STREAM_CHUNK_BYTES",
+            POLICY,
+            "a read size chosen for throughput; a different value changes how "
+            "long a run takes and nothing it concludes",
+        ),
+        _pinned("DIGEST_HEARTBEAT_BYTES", POLICY, "as STREAM_CHUNK_BYTES"),
+        _pinned("PARSE_HEARTBEAT_SECTIONS", POLICY, "as STREAM_CHUNK_BYTES"),
+    )
+)
+
+
+#: Module-level constants that carry no provenance class, each with why -- so an
+#: exemption is a stated argument rather than a name quietly missing from
+#: `CONSTANT_CLASSES`. The completeness test requires every constant to appear in
+#: exactly one of the two.
+OUTSIDE_THE_TAXONOMY: Mapping[str, str] = {
+    "PUBLISHED_BY_AUTHORITY": "a class name; it is the vocabulary, not a claim",
+    "PINNED_IMPLEMENTATION_INVARIANT": "as PUBLISHED_BY_AUTHORITY",
+    "MEASURED_ARTIFACT_FACT": "as PUBLISHED_BY_AUTHORITY",
+    "POLICY": "as PUBLISHED_BY_AUTHORITY",
+    "FORMAT_GUARANTEE": "as PUBLISHED_BY_AUTHORITY",
+    "DERIVED_FROM_PUBLISHED": "as PUBLISHED_BY_AUTHORITY",
+    "ESTABLISHED_BY": "an axis of the vocabulary",
+    "WRONG_BREAKS": "an axis of the vocabulary",
+    "PROVENANCE_CLASSES": "the vocabulary itself",
+    "CONSTANT_CLASSES": "the mapping that carries the classes",
+    "OUTSIDE_THE_TAXONOMY": "this mapping",
+    "EPOCH_99_ROOT_CID_PROVENANCE": (
+        "not a constant with a class but a class assignment, now read out of "
+        "CONSTANT_CLASSES so the two cannot drift apart"
+    ),
+    "BOUNDARY_ORIGIN_IN_ARCHIVE": (
+        "an internal vocabulary token naming a case this code distinguishes; it "
+        "asserts nothing about the world that could be right or wrong"
+    ),
+    "BOUNDARY_ORIGIN_SEALED_BUNDLE": "as BOUNDARY_ORIGIN_IN_ARCHIVE",
+    "BOUNDARY_ORIGIN_AUDITED_PROVIDER": "as BOUNDARY_ORIGIN_IN_ARCHIVE",
+    "ACCEPTED_BOUNDARY_ORIGINS": "as BOUNDARY_ORIGIN_IN_ARCHIVE",
+    "DIGEST_ABSENT": "as BOUNDARY_ORIGIN_IN_ARCHIVE",
+    "DIGEST_LOCALLY_MEASURED": "as BOUNDARY_ORIGIN_IN_ARCHIVE",
+    "ACCEPTED_DIGEST_PROVENANCE": "as BOUNDARY_ORIGIN_IN_ARCHIVE",
+    "PACKAGED_BOUNDARY_BUNDLE": "as BOUNDARY_ORIGIN_IN_ARCHIVE",
+    "UNVERIFIED_PROVENANCE": (
+        "a composite; the safe default carries no constants at all, which is "
+        "what makes it safe"
+    ),
+    "EPOCH_100_GROUND_TRUTH": (
+        "a composite whose pinned fields carry their own classes, one each, in "
+        "its provenance.constants"
+    ),
+    "PINNED_EPOCH_GROUND_TRUTH": "as EPOCH_100_GROUND_TRUTH",
+}
+
+
+@dataclass(frozen=True, slots=True)
 class ConstantProvenance:
     """Where the pinned constants came from, and whether anyone checked them.
 
@@ -383,13 +568,45 @@ class ConstantProvenance:
     source: str
     verified_against_archive: bool
     note: str
+    #: One entry per pinned field of the spec this provenance belongs to, each
+    #: naming the class its claim is made under. A spec's constants do not share
+    #: one class -- epoch 100's root CID is published, its counts are derived and
+    #: its SHA-256 is measured -- so a single label on the whole record would be
+    #: wrong about two of the three whichever value it took.
+    constants: tuple[PinnedConstant, ...] = ()
+
+    def __post_init__(self) -> None:
+        seen: set[str] = set()
+        for constant in self.constants:
+            if constant.name in seen:
+                raise GroundTruthError(
+                    f"{constant.name!r} is classified twice in one provenance "
+                    "record; two classes for one value is no class"
+                )
+            seen.add(constant.name)
+        if self.verified_against_archive and not self.constants:
+            raise GroundTruthError(
+                "provenance claims verified_against_archive with no constants "
+                "classified; the flag is the conclusion and the per-constant "
+                "evidence is what a reader checks it against, so a bare True is "
+                "the one shape this record must not take"
+            )
 
     def to_payload(self) -> dict[str, object]:
         return {
             "source": self.source,
             "verified_against_archive": self.verified_against_archive,
             "note": self.note,
+            "constants": [constant.to_payload() for constant in self.constants],
         }
+
+    def classification(self, name: str) -> PinnedConstant | None:
+        """The class a named field's claim is made under, if it carries one."""
+
+        for constant in self.constants:
+            if constant.name == name:
+                return constant
+        return None
 
 
 #: The safe default. A spec that does not state its provenance is unverified.
@@ -603,6 +820,90 @@ EPOCH_100_GROUND_TRUTH = EpochGroundTruthSpec(
             "recorded as L12. Editing these constants to match a file you already "
             "hold still does not resolve anything -- it inverts the check."
         ),
+        constants=(
+            PinnedConstant(
+                "epoch",
+                POLICY,
+                "which epoch this build audits is a choice, not a fact about "
+                "the world; changing it invalidates no measurement, only the "
+                "runs sealed under it. Classified rather than skipped, so the "
+                "coverage test needs no exemption list of its own",
+            ),
+            PinnedConstant(
+                "car_root_cid",
+                PUBLISHED_BY_AUTHORITY,
+                "decoded from the base64 originalCarHeader in the shipped "
+                "metadata.yaml; test_published_manifest re-performs the decode "
+                "and separately asserts the pin is the publisher's canonical "
+                "base32 spelling",
+            ),
+            PinnedConstant(
+                "car_sha256",
+                MEASURED_ARTIFACT_FACT,
+                "measured over a full copy of the 62.9 GB archive on a rented "
+                "machine on 2026-08-24. Old Faithful publishes no digest for "
+                "either epoch -- asserted as a test that fails the day one "
+                "appears -- so NO reader of this repository can re-perform it, "
+                "and the date is part of the claim",
+            ),
+            PinnedConstant(
+                "produced_blocks",
+                DERIVED_FROM_PUBLISHED,
+                "counted from the shipped 100.slots.txt, which lists the "
+                "predecessor as well, so the count is the lines that fall inside "
+                "the epoch rather than the line count",
+            ),
+            PinnedConstant(
+                "skipped_slots",
+                DERIVED_FROM_PUBLISHED,
+                "scheduled_slot_positions minus produced_blocks, over the same "
+                "published list",
+            ),
+            PinnedConstant(
+                "scheduled_slot_positions",
+                DERIVED_FROM_PUBLISHED,
+                "last_slot minus first_slot plus one, over published bounds",
+            ),
+            PinnedConstant(
+                "first_slot",
+                DERIVED_FROM_PUBLISHED,
+                "the smallest in-epoch slot in the published list",
+            ),
+            PinnedConstant(
+                "last_slot",
+                DERIVED_FROM_PUBLISHED,
+                "first_slot plus the published epoch length, minus one",
+            ),
+            PinnedConstant(
+                "predecessor_boundary_slot",
+                DERIVED_FROM_PUBLISHED,
+                "first_slot minus one; the position the boundary bundle exists "
+                "to establish",
+            ),
+            PinnedConstant(
+                "slots_file_name",
+                PUBLISHED_BY_AUTHORITY,
+                "the name Old Faithful serves the slot list under at "
+                "files.old-faithful.net/100/",
+            ),
+            PinnedConstant(
+                "source_commit",
+                FORMAT_GUARANTEE,
+                "a69a0d2e pins ledger.ipldsch in rpcpool/yellowstone-faithful, "
+                "which is the SCHEMA this reader implements. That THIS archive "
+                "came from that commit's code is a different claim and is not "
+                "made: Old Faithful publishes no producer version per epoch",
+            ),
+            PinnedConstant(
+                "probe_window",
+                PUBLISHED_BY_AUTHORITY,
+                "43,200,019 through 43,200,023 appear in the shipped slot list "
+                "and 43,200,024 does not; the window is read off it. That a "
+                "five-slot span also exercises the narrower endpoint's chunk "
+                "ceiling is POLICY -- a choice about which published window to "
+                "take, not a fact about the epoch",
+            ),
+        ),
     ),
 )
 
@@ -716,7 +1017,7 @@ ACCEPTED_BOUNDARY_ORIGINS = (BOUNDARY_ORIGIN_IN_ARCHIVE, BOUNDARY_ORIGIN_SEALED_
 #: **It lives here rather than in the bundle, and that is the whole argument.**
 #: A bundle that carried its own root would be checked against itself.
 EPOCH_99_ROOT_CID = "bafyreiaeafkdrqruc56zdfirgqnnbw6btvnr3xm7yhteoedttbj2ses42e"
-EPOCH_99_ROOT_CID_PROVENANCE = PUBLISHED_BY_AUTHORITY
+EPOCH_99_ROOT_CID_PROVENANCE = CONSTANT_CLASSES["EPOCH_99_ROOT_CID"].provenance_class
 
 #: The slot the boundary bundle exists to establish: the last of epoch 99, and
 #: the parent of epoch 100's first block.

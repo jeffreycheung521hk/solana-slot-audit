@@ -55,12 +55,14 @@ from .groundtruth import (
     BLOCK_NODE_KIND,
     ENTRY_NODE_KIND,
     EPOCH_NODE_KIND,
+    MEASURED_ARTIFACT_FACT,
     SUBSET_NODE_KIND,
     ArchivalProbeWindow,
     CarBlockHeaderExtractor,
     ConstantProvenance,
     EpochGroundTruthSpec,
     GroundTruthHeader,
+    PinnedConstant,
 )
 from .transport import AuditRpcClient, ScriptedRpcError, ScriptedTransport
 from .verdict import Verdict
@@ -304,6 +306,28 @@ def build_simulated_epoch(
             note=(
                 "The digest and root CID are computed from the archive bytes that "
                 "were just built, so they describe this archive by construction."
+            ),
+            constants=tuple(
+                PinnedConstant(
+                    name,
+                    MEASURED_ARTIFACT_FACT,
+                    "computed by build_simulated_epoch from the bytes it had "
+                    "just written, in this process",
+                )
+                for name in (
+                    "epoch",
+                    "first_slot",
+                    "last_slot",
+                    "scheduled_slot_positions",
+                    "produced_blocks",
+                    "skipped_slots",
+                    "predecessor_boundary_slot",
+                    "slots_file_name",
+                    "car_root_cid",
+                    "car_sha256",
+                    "source_commit",
+                    "probe_window",
+                )
             ),
         ),
     )
