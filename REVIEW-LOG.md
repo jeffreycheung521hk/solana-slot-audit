@@ -2507,28 +2507,53 @@ opened, and — because of this entry's own limit — would pass. That is the sh
 exists to make visible, and until the digest is recomputed the only thing standing
 against it is that somebody would have to write the false provenance by hand.
 
-### L14 — A trust step that cannot fail is still in the chain
-
-`predecessor_boundary_row` is appended with `passed=True` and a count that may be
-zero: `f"filtered {filtered} row(s)"`. Since
-[`U11`](#u11--the-archive-was-required-to-contain-a-block-from-the-epoch-before-it)
-made zero the expected value for a published archive, the step reports a number
-and asserts nothing. It can still fail on one narrow path — two conflicting rows
-at the boundary slot — which is why it was not deleted along with the requirement
-it used to enforce, and why it now needs either that narrow claim stated in its
-own words or removal. Recorded rather than fixed: it belongs to a code change, and
-this entry is written on a documentation branch.
-
-**Discharged on `the-record-says-what-the-derivation-did`, not yet merged.** The
-always-true step is removed from the chain. The narrow claim it could still make
-keeps its failing step where the conflict is detected, and the count is reported
-as `filtered_predecessor_rows` in the derivation record — data, not a passed
-check. Pinned by
-`tests/test_groundtruth.py::SuccessfulDerivationTests::test_no_step_of_a_passing_chain_is_one_that_could_not_have_failed`.
-Delete this entry when that branch merges; it is kept until then because a limit
-discharged only on an unreviewed branch is still a limit in merged history.
 
 ---
+
+### L14 — The chronology covers merges, not every commit on `main`
+
+**A scope statement rather than a defect**, recorded so that what the chronology
+does *not* claim is written down instead of inferred. Settled between author and
+reviewer before the seven-branch merge round and adopted as the rule:
+
+> Every merge on `main` is cited by a chronology row, and every citing row cites a
+> review. **Direct commits to `main` are out of scope of the chronology and are
+> counted as a stated exemption, not rowed.**
+
+**The count is the whole of the mechanism.** A list would be a second record to
+drift; a count is one number anybody can reproduce:
+
+```
+git log main --first-parent --no-merges --format="%H %ad" --date=short \
+  | awk '$2 >= "2026-08-22"' | wc -l
+```
+
+2026-08-22 is the date of the first cited merge, so the window starts where the
+convention does. **The count is 8 before this round's housekeeping commit and 9
+after it** — that commit is itself a direct commit and takes its own place in the
+number, which is what makes the exemption visible rather than silent.
+
+**Two facts about those eight that a reader should not have to discover.**
+`45f7485` is simultaneously `main`'s tip before this round, one of the eight, and
+**the base every one of the seven branches is built on** — so the exemption is
+structural rather than historical, and merging a reviewed stack does not change
+that its floor was never reviewed. And `8f35977`, cited elsewhere as the precedent
+for committing directly to `REVIEW-LOG` on `main`, is itself one of the eight: the
+precedent is an instance of the category it licenses.
+
+**What this entry does not license.** It is a statement about the chronology's
+coverage, not a permission. A direct commit that changes `src/` is still work that
+reached `main` without review, and the count is where that is visible. The entry
+exists so a reader asking "does this table cover everything on `main`" gets *no*,
+with a number, rather than a table that looks complete.
+
+**Discharge condition.** This entry is deleted the day the chronology covers every
+commit — which would require rows for the eight, and those rows would need reviews
+that were never written. It is more likely to be superseded than discharged, and
+saying so is more honest than leaving it open-ended.
+
+---
+
 
 ## 4. Findings assessed and deferred
 
@@ -3207,17 +3232,17 @@ separate table. Test counts are the whole suite at the merge commit.
 | CAR reader / unverifiable links | `car-reader-carries-cids-it-cannot-verify` | — | — | 08-24 | measured against the real epoch-100 archive: no `Block` node decoded at all; awaiting review | 428 |
 | extractor reads the real shape | `extractor-reads-the-shape-the-archive-has` | — | — | 08-24 | tuple nodes, blockhash derived from the last entry; first fixture of published bytes; awaiting review | 452 |
 | boundary is evidence | `boundary-is-evidence-not-a-row` | — | — | 08-24 | epoch coverage split from the cross-epoch link; new mandatory gate `boundary_parent_verified`; awaiting review | 482 |
-| documentation | `document-what-the-archive-taught` | — | — | 08-24 | `U13`, `U14`, `U15`, `P8`, `P9`, `E17`-`E19`; `L1`-`L3` revised, `L12`-`L14` added | 484 |
+| documentation | `document-what-the-archive-taught` | — | — | 08-24 | `U13`, `U14`, `U15`, `P8`, `P9`, `E17`-`E19`; `L1`-`L3` revised, `L12`-`L14` added (`L14` deleted on merge, per its own instruction) | 484 |
 | documentation, corrected | `document-what-the-archive-taught` | — | — | 08-24 | reviewer findings on the branch itself: `E19`'s citation corrected, `E20` added, `BlindnessOfTheOracleTests` scoped to runs predating the derivation | 484 |
-| transport and provider capabilities | `transport-and-provider-capabilities` | — | — | 08-24 | `U16`, `U17`, `U18`, `E21`; error codes read from non-2xx answers, `getBlocks` batch size becomes a per-provider capability, the preflight window is pinned to the audited epoch; awaiting review | 507 |
-| gate status is three-valued | `gate-status-not-evaluated` | — | — | 08-24 | `U19`; a gate whose subject never happened says so in its own word, blocks while mandatory, and is never listed among the gates that failed; the criterion is whether its input was produced, not whether the input is empty; awaiting review | 527 |
-| the derivation record | `the-record-says-what-the-derivation-did` | — | — | 08-24 | `U20`; retention becomes one funnel outside the fourteen early exits, the record carries the trust chain and the census, `derived_row_count` counts what it wrote, the always-true boundary step leaves the chain, and both passes read one descriptor; discharges `L14`; awaiting review | 549 |
-| reachability from the pinned root | `reachability-from-the-pinned-root` | — | — | 08-25 | `U21`; a block the root does not reach is no longer ground truth, the fixture gains the Subset layer the published archive has, and 394,514 real bytes of epoch 99's boundary path join the suite; awaiting review | 566 |
-| anchor before collection | `anchor-before-collection` | — | — | 08-25 | `U22`; the order becomes cost-ascending, an anchor that cannot verify spends nothing, the derivation reports where it has got to, and a zero-call store replays — discharging the second half of `U20`; `P10`, `P11` and `E22` recorded; awaiting review | 583 |
-| 2c corrected | `anchor-before-collection` | — | — | 08-25 | reviewer findings on the branch itself: the parse heartbeat interval gained the guard its digest counterpart already had, `load_exchanges`'s new condition gained a test in the module that owns it rather than incidental coverage, and every anchor-failure exit is asserted to cost the same rather than the one that was easiest to construct | 591 |
-| 2c corrected again | `anchor-before-collection` | — | — | 08-25 | the digest interval's clamp is load-bearing where the guard is observer-scoped, and was untested; the comment claiming both intervals are consulted only when observed is corrected | 592 |
-| the lock on a CAR | `the-lock-on-a-car-is-its-root-cid` | — | — | 08-25 | `U23`; the boundary bundle's required field becomes the officially published root CID, the archive digest becomes optional with its provenance as a field, and the bundle file's own digest is named as a third thing; `L13` reworded to "recorded, not walked", which has a discharge condition; the boundary hash is asserted to have been known before it was derived; `E23` records a harness display limit that had reached the retained record; awaiting review | 602 |
-| the boundary path is walked | `continuity-and-boundary` | — | — | 08-26 | `U24`; `boundary_bundle_path` becomes `packaged` and the bundle ships inside the package, resolved through the loader rather than a path; the run walks it from epoch 99's published root through membership at every level and derives the hash from `entries[-1]`; a missing bundle reaches the gate as `FAIL` rather than `NOT_EVALUATED`; the derived record names which artifact supplied slot 43,200,000's `previousBlockhash`; `L11` and `L13` discharged, the latter by two walks; awaiting review | 630 |
+| transport and provider capabilities | `transport-and-provider-capabilities` | `1e11c67` | `abd1dde` | 08-24 | `U16`, `U17`, `U18`, `E21`; error codes read from non-2xx answers, `getBlocks` batch size becomes a per-provider capability, the preflight window is pinned to the audited epoch; awaiting review | 507 |
+| gate status is three-valued | `gate-status-not-evaluated` | `44235c0` | `447a17f` | 08-24 | `U19`; a gate whose subject never happened says so in its own word, blocks while mandatory, and is never listed among the gates that failed; the criterion is whether its input was produced, not whether the input is empty; awaiting review | 527 |
+| the derivation record | `the-record-says-what-the-derivation-did` | `49d0f74` | `7b9881c` | 08-24 | `U20`; retention becomes one funnel outside the fourteen early exits, the record carries the trust chain and the census, `derived_row_count` counts what it wrote, the always-true boundary step leaves the chain, and both passes read one descriptor; discharges `L14`; awaiting review | 549 |
+| reachability from the pinned root | `reachability-from-the-pinned-root` | `8e2af5c` | `c00b03b` | 08-25 | `U21`; a block the root does not reach is no longer ground truth, the fixture gains the Subset layer the published archive has, and 394,514 real bytes of epoch 99's boundary path join the suite; awaiting review | 566 |
+| anchor before collection | `anchor-before-collection` | `17b23fd` | — | 08-25 | `U22`; the order becomes cost-ascending, an anchor that cannot verify spends nothing, the derivation reports where it has got to, and a zero-call store replays — discharging the second half of `U20`; `P10`, `P11` and `E22` recorded; awaiting review | 583 |
+| 2c corrected | `anchor-before-collection` | `78c1d9f` | — | 08-25 | reviewer findings on the branch itself: the parse heartbeat interval gained the guard its digest counterpart already had, `load_exchanges`'s new condition gained a test in the module that owns it rather than incidental coverage, and every anchor-failure exit is asserted to cost the same rather than the one that was easiest to construct | 591 |
+| 2c corrected again | `anchor-before-collection` | `3d273e3` | `24d4180` | 08-25 | the digest interval's clamp is load-bearing where the guard is observer-scoped, and was untested; the comment claiming both intervals are consulted only when observed is corrected | 592 |
+| the lock on a CAR | `the-lock-on-a-car-is-its-root-cid` | `e9cb2aa` | `6774e80` | 08-25 | `U23`; the boundary bundle's required field becomes the officially published root CID, the archive digest becomes optional with its provenance as a field, and the bundle file's own digest is named as a third thing; `L13` reworded to "recorded, not walked", which has a discharge condition; the boundary hash is asserted to have been known before it was derived; `E23` records a harness display limit that had reached the retained record; awaiting review | 602 |
+| the boundary path is walked | `continuity-and-boundary` | `7e423ce` | `f3a28dd` | 08-26 | `U24`; `boundary_bundle_path` becomes `packaged` and the bundle ships inside the package, resolved through the loader rather than a path; the run walks it from epoch 99's published root through membership at every level and derives the hash from `entries[-1]`; a missing bundle reaches the gate as `FAIL` rather than `NOT_EVALUATED`; the derived record names which artifact supplied slot 43,200,000's `previousBlockhash`; `L11` and `L13` discharged, the latter by two walks; awaiting review | 630 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
