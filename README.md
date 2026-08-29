@@ -254,20 +254,73 @@ that an arbitrary file can satisfy answers nothing, so the binding is narrow.
    run rather than redefining the constant. **A digest a user typed can never
    bless a file.**
 
-   > **The epoch-100 constants are not verified, and the run is blocked because
-   > of it.** The values in this build (402,076 produced blocks, 29,924 skipped,
-   > CAR SHA-256 `9f6d63…ec5a`, root CID `bafyrei…mbs3i`, source commit
-   > `a69a0d2e…`) were supplied by the specification that commissioned the tool.
-   > No citation to an Old Faithful release or index came with them, and nobody
-   > here has held the archive, so the digest cannot have been measured. They are
-   > recorded as `verified_against_archive: false`, the mandatory
-   > `ground_truth_constants_provenance` gate fails, and **an epoch-100 run
-   > concludes nothing today.**
+   > **The epoch-100 constants trace to the publisher, and the run is no longer
+   > blocked on them.** One sentence per fact, one provenance class per sentence,
+   > because an earlier version of this block collapsed four different situations
+   > into "nobody here has held the archive" — which is now false and was
+   > load-bearing.
    >
-   > The fix is to reconcile the values against a published Old Faithful source
-   > and set the provenance. Editing the constants to match a file you already
-   > hold is *not* the fix — it inverts the check and turns the anchor into
-   > whatever archive you started with.
+   > - **Root CID** `bafyrei…mbs3i` — `PUBLISHED_BY_AUTHORITY`. Decoded from
+   >   `originalCarHeader` in the shipped `metadata.yaml`.
+   > - **Archive length** 62,937,661,471 bytes — `DERIVED_FROM_PUBLISHED`. The
+   >   sum of that manifest's three `contentSize` values and
+   >   `originalCarHeaderSize`; the manifest states the parts and never the total.
+   > - **402,076 produced / 29,924 skipped** — `DERIVED_FROM_PUBLISHED`. From the
+   >   shipped `100.slots.txt`, whose first row is epoch 99's boundary block and
+   >   is not an epoch-100 position.
+   > - **CAR SHA-256** `9f6d63…ec5a` — `MEASURED_ARTIFACT_FACT`. The archive
+   >   **was held**: downloaded in full and hashed on a rented machine on
+   >   2026-08-24. Old Faithful publishes no digest for either epoch, so nothing
+   >   in this repository can re-derive it and the date is part of the claim.
+   > - **Source commit** `a69a0d2e…` — `FORMAT_GUARANTEE`, and it pins the
+   >   **schema**, not this archive's producer. That the shapes match
+   >   `ledger.ipldsch` is citable upstream; that this archive came from that
+   >   commit's code is not established anywhere.
+   >
+   > **Held is not parsed.** The archive was downloaded in full and hashed; it
+   > has never been read block by block, which is a separate claim and is `L12`.
+   >
+   > **Eleven of the twelve pinned fields trace to Old Faithful by a route you
+   > can re-perform against bytes this repository ships.** They are recorded as
+   > `verified_against_archive: true`, and the mandatory
+   > `ground_truth_constants_provenance` gate passes.
+   >
+   > **The twelfth is the SHA-256 and it traces nowhere.** No published digest
+   > exists to check it against.
+   >
+   > **The flag is about the constants, not about the run's chain** — and an
+   > argument an earlier draft of this block made is wrong, so it is corrected
+   > here rather than deleted. The chain does check the archive's header and root
+   > node against the pinned root CID, which *is* published. But that check sits
+   > **after** the SHA-256 check and cannot fire independently of it: if the
+   > digest matches, the bytes are the copy hashed on 2026-08-24, so the header
+   > and every block match necessarily. On a spec whose digest and root describe
+   > the same archive, the root check can never fail — and a check that cannot
+   > fail proves nothing about the archive. "The chain proves this is the
+   > publisher's by content addressing" was over-claiming.
+   >
+   > **What the root check is actually for**, which is narrower and real: it is
+   > not evidence about the archive, it is a constraint on the *pins*. Without
+   > it, someone holding archive X edits `car_sha256` to X's digest — **one**
+   > edit, the run accepts X, and the manifest reconciliation still passes
+   > because `car_root_cid` was never touched. With it they must edit
+   > `car_root_cid` too, and that second edit is the one the manifest test
+   > refuses, because that CID is published and reconciled against shipped
+   > bytes. It converts one undetected edit into two, the second of which is
+   > detected. Both halves hold at once: it establishes nothing about what it
+   > examines, and it still forces an attacker off the undetected path.
+   >
+   > **What the flag does not say.** Not that the archive has been parsed — it
+   > has not (`L12`). Not that the SHA-256 was checked against a published
+   > counterpart — there is none. Not that the 2026-08-24 fetch matches what the
+   > CDN serves today. Not that a passing run establishes anything about the
+   > archive beyond its being byte-identical to that copy.
+   >
+   > **This is the one change in this repository that fails unsafe.** Every other
+   > guard, when wrong, makes the instrument refuse; a wrong flip here produces a
+   > well-evidenced false conclusion. Editing the constants to match a file you
+   > already hold is still *not* the fix for anything — it inverts the check and
+   > turns the anchor into whatever archive you started with.
 2. **The archive must be the archive.** It must hash to the pinned digest, parse
    as CAR v1, declare exactly the pinned root CID, contain that root block, and
    every block must be addressed by its own CID. A single flipped byte anywhere

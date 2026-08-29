@@ -209,6 +209,56 @@ class EveryIdentifierIsDefinedOnceAndResolvesTests(unittest.TestCase):
             "and a reader following one lands on whichever came first",
         )
 
+
+    #: `E` is deliberately absent. Its rows are partitioned across three tables by
+    #: AUTHORSHIP rather than by number, so document order jumps — 1, 2, 3, 4, 7,
+    #: 8, 9, 10, 11, 16, 25, 26 — and they do not ascend within their own tables
+    #: either, because new rows are inserted beside the rows they relate to rather
+    #: than appended. Measured on `main`: Author 27 rows not ascending, Reviewer 11
+    #: rows not ascending. `E` carries no ordering property, and a check that
+    #: included it would go red on correct work, which is `E27` in the instrument
+    #: written to prevent a different defect.
+    ORDERED_SERIES = ("U", "L", "P")
+
+    def test_identifiers_appear_in_ascending_order(self) -> None:
+        """The invariant a merge broke that neither side got wrong.
+
+        `main` appended a new `L14` at the end of section 3; `enumeration-claim`
+        renumbered the enumeration entry to `L15` in its own position. Both edits
+        were locally correct and faithfully applied, git composed them correctly,
+        and the result read `L13, L15, L14`.
+
+        **No review could have caught it.** The reviewer read the branch; the
+        author read `main`; the defect existed in neither and appeared only in
+        their composition. It is an invariant owned by the whole and enforced by
+        no part: git composes regions, and a property over the document is
+        invisible to it by construction rather than by oversight.
+
+        Which is why this is a test and not a review instruction. A whole-document
+        invariant can only be checked after composition, so review is structurally
+        the wrong instrument — there is no moment at which anyone stands in the
+        right place to see it.
+
+        **Ascending, not contiguous.** There are no gaps today, but the old `L14`
+        was deleted and its number reused; the next retirement without reuse opens
+        one, and a contiguity check would then be permanently red on correct work.
+        The invariant that broke was ordering, so ordering is what is asserted.
+        """
+
+        for series in self.ORDERED_SERIES:
+            numbers = [
+                int(n) for n in re.findall(rf"^#{{3}} {series}(\d+) ", self.text, re.M)
+            ]
+            with self.subTest(series=series):
+                self.assertTrue(numbers, f"no {series} entries found; the pattern drifted")
+                self.assertEqual(
+                    numbers,
+                    sorted(numbers),
+                    f"{series} identifiers are out of order in the document. This log "
+                    "is read by following references, and an entry a reader cannot "
+                    "find is a reference that does not resolve in practice",
+                )
+
     def test_every_referenced_identifier_has_an_entry(self) -> None:
         """Backticked references, which is how this log actually cites itself."""
 

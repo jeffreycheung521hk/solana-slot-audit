@@ -2208,11 +2208,73 @@ stands.
 
 ### L2 — The epoch-100 constants are unverified
 
-`verified_against_archive=False`. The mandatory gate
-`ground_truth_constants_provenance` fails, so an epoch-100 run concludes nothing.
-Pinned by `tests/test_epoch_audit.py::ConstantProvenanceGateTests::test_the_shipped_epoch_100_constants_are_unverified_today`,
-whose failure message says that flipping it means updating the README status
-block in the same change.
+**DISCHARGED on `constants-trace-to-the-published-manifest`, and this heading is
+kept rather than rewritten so the record reads in the order it happened.** The
+flag is now `verified_against_archive=True` and the mandatory gate passes. What
+remains true is below, and it is narrower than the heading.
+
+The old test — `test_the_shipped_epoch_100_constants_are_unverified_today` — said
+in its own failure message that flipping the flag meant updating the README
+status block in the same change. That is exactly what happened, and the test is
+now `test_the_shipped_epoch_100_constants_now_trace_to_the_publisher`, which
+asserts not that the flag is true but that it still says what it does not cover:
+that `car_sha256` traces nowhere, that the root CID carries the anchor instead,
+and that the flag makes no claim about parsing, about a published digest, or
+about what the CDN serves today.
+
+**This is the one change in this repository that fails UNSAFE**, which is why it
+is the last commit of the branch and why it carries its evidence in a field
+rather than in prose. Every other guard here, when wrong, makes the instrument
+refuse; a wrong flip produces a well-evidenced false conclusion. `verified_by` is
+required non-empty whenever the flag is set, so the conclusion cannot be asserted
+without saying what asserted it.
+
+**What the flip rests on, after the first argument for it was refuted.** The
+draft argued that the run's chain carries it: `derive_ground_truth` requires the
+archive's header and root node to match the pinned root CID, that CID is
+published, so an archive satisfying the chain is the publisher's by content
+addressing — a stronger claim than a digest match. The reviewer refused it, and
+the refusal is right. That check sits **after** the SHA-256 check and cannot fire
+independently of it. If the digest matches, the bytes are the copy hashed on
+2026-08-24, so the header and every block match necessarily. On a spec whose
+digest and root describe the same archive the root check can never fail, and a
+check that cannot fail proves nothing about the archive.
+
+**So the flip rests on the provenance of the CONSTANTS, which is what this flag
+is about.** `ConstantProvenance`'s own docstring says it: *"the archive hashes to
+the pinned value" only means something if the pinned value itself traces to an
+authority*. That is a claim about the constants, not about which check gates a
+run — and it is true. Eleven of twelve reach the publisher by a route a reader
+can re-perform against shipped bytes; the twelfth is the SHA-256 and is named as
+tracing nowhere.
+
+**What the root check IS for, which the sweep measured rather than assumed.** The
+reviewer predicted `f07` — deleting the root check — would survive, since no
+archive passing the digest can fail the root. It was **killed**, by
+`test_a_wrong_root_cid_is_rejected_even_with_a_valid_archive`. Reading that test
+resolves the disagreement in both directions: it rebuilds a deterministic archive
+so the digest matches, then replaces `car_root_cid` alone. So the check is
+reachable only through a spec whose digest and root describe **different**
+archives — an edited pin. Which is exactly the failure mode the provenance note
+warns about: someone who swaps in an archive they already hold and updates
+`car_sha256` to match is caught, because `car_root_cid` is published and
+reconciled against shipped bytes.
+
+**The resolution, which is neither position and is sharper than both.** Trace it
+without the root check: someone holding archive X edits `car_sha256` to X's
+digest. **One** edit, the run accepts X, and the manifest reconciliation still
+passes because `car_root_cid` was never touched — nothing catches it. With the
+root check they must edit `car_root_cid` too, and that second edit is the one
+`tests/test_published_manifest.py` refuses. The check converts one undetected
+edit into two, the second of which is detected.
+
+So both halves hold at once, and the log carries both: the check **establishes
+nothing about the archive**, because it cannot fail on a consistent spec; and it
+is **load-bearing against tampering**, because inconsistency is what tampering
+produces. It is not evidence about the archive; it is a constraint on the pins.
+`f07`'s only route to reachability — a spec whose digest and root describe
+different archives — is exactly the tampered shape, which is why the mutation
+dies where it does.
 
 **Editing the constants to match a file you already hold is not the fix** — it
 inverts the check (`src/slot_audit/groundtruth.py`, `EPOCH_100_GROUND_TRUTH`
@@ -2226,10 +2288,57 @@ published Old Faithful source on a rented machine and measured there: length
 29,924 against the published slot list — every pinned constant, matching. This is
 the reconciliation the note asks for and it is **not** the prohibited move: the
 constants were not edited to fit a file, a file was fetched and found to fit the
-constants. `verified_against_archive` is nevertheless still `False` in the source
-tree, because flipping it is a change to the code and to the README status block
-in the same commit, and neither has been made. Until then the gate still fails and
-the run still concludes nothing.
+constants. `verified_against_archive` remained `False` in the source tree for
+five days after that, because flipping it was a change to the code and to the
+README status block in the same commit, and neither had been made. Both are made
+now, in the last commit of this branch.
+
+**Narrowed on `constants-trace-to-the-published-manifest`, not yet discharged.**
+Three of the four constants no longer rest on that measurement at all. Old
+Faithful's `metadata.yaml` and `100.slots.txt` now ship at
+`tests/data/epoch-100-metadata.yaml` and `epoch-100-slots.txt.xz`, and the root
+CID is **decoded** from the first while the archive length and both block counts
+are **derived** from the pair — so each is re-runnable in the suite rather than
+recorded here. What is left is the SHA-256 alone, which has no published
+counterpart because Old Faithful publishes no digest for either epoch, pinned by
+a test that fails the day one appears.
+
+**The bound on what the shipped artefacts prove, which is narrower than it
+looks.** The reviewer cross-checked both against `epoch99-recon/` — the 2026-08-24
+fetch itself — and found them byte-identical. That establishes **the shipment is
+that fetch**. It does *not* establish that the 2026-08-24 fetch matches what
+`files.old-faithful.net` serves today, and nothing short of re-fetching would. The
+fetch date is therefore part of the claim, and the pins are `MEASURED_ARTIFACT_FACT`
+about a copy taken on a day rather than statements about the publisher's current
+state — the same distinction the 62.9 GB digest carries, one level down.
+
+**The one classification worth arguing in prose, because a mapping cannot hold
+the argument.** `source_commit` is `FORMAT_GUARANTEE`, and the reviewer's
+question is whether it makes a world claim at all: the value is this project's
+choice of which schema version to implement against, which pulls toward `POLICY`,
+while what it asserts is publisher-established, which pulls toward the format
+class. Both readings are available and neither is obviously wrong.
+
+It is classified by what the field asserts rather than by how the value was
+chosen, because the taxonomy classes claims. The claim is *the node shapes this
+reader implements are the ones `ledger.ipldsch` declares at `a69a0d2e`*, and the
+`wrong_breaks` axis settles it: being wrong about that misreads every conforming
+archive, where a `POLICY` being wrong costs one run. Choosing a different commit
+to pin would be a policy choice; being wrong about what the pinned one says is
+not a policy failure at all.
+
+What the field does **not** claim is that this archive was produced by that
+commit's code. Old Faithful publishes no producer version per epoch and the
+manifest carries none, so nothing here establishes it. That was the third
+mislabel, and the class now says which of the two things is being claimed --
+which is the question a later reader meeting a pinned commit hash labelled
+`format_guarantee` will actually have.
+
+**Two claims this entry used to make that were true and are now false**, corrected
+rather than dropped: that no citation existed, and that nobody had held the
+archive. The archive **was** held — downloaded in full and hashed. It has never
+been fully *parsed*, which is a different claim and is [`L12`](#l12--the-single-pass-derivation-has-not-been-run-over-a-whole-archive).
+Holding the two apart is the whole of item 4's correction to the README.
 
 ### L3 — The derivation rule is validated on two blocks; the flag that would say so is not
 
@@ -2439,6 +2548,38 @@ standalone dry run was planned for this and is retired: since
 [`U22`](#u22--the-cheapest-way-to-fail-was-the-last-thing-the-run-tried) a failing
 anchor costs a real run exactly what the dry run cost and leaves a sealed record
 the dry run would not.
+
+**Could a published index have replaced the pass? Measured 2026-08-29, and the
+first answer was wrong.** The cheap check was to ask whether Old Faithful ships a
+ready-made epoch-100 index, since one that maps slot to CID would remove the
+reason this entry exists. Four `.index` URLs returned 404 and the finding was
+first written down as *no index is published*. That is not what was measured, and
+it is false. `epoch-100-gsfa.index.tar.zstd` returns `200` at 1,778,742,084 bytes
+and its first four bytes are `28 b5 2f fd`, the zstd magic — so an index **is**
+published for this epoch. It is the get-signatures-for-address index, which
+answers a question this instrument does not ask.
+
+What was actually measured is narrower and holds: at the nine names probed, the
+three index kinds that would help — `cid-to-offset-and-size`, `slot-to-cid`,
+`sig-to-cid` — are absent, each 404 carrying the storage backend's
+`{"code": "not_found"}` body rather than a soft error page. The probe was
+calibrated in the same run: `metadata.yaml`, `100.slots.txt` and `epoch-100.car`
+all returned `200`, so the 404s distinguish an absent file from an unreachable
+host. All of it is `MEASURED_ARTIFACT_FACT` about those URLs on that date, and
+the negative is [`P11`](#p11--nothing-measured-and-nothing-found-are-the-same-bytes)
+once more: an index that is not published and an index at a name nobody guessed
+return the same 404. Nine names is not the name space. The entry stands because
+no *useful* index was found, which is a weaker sentence than the one first
+written and is the one the evidence supports.
+
+One thing fell out of the calibration. `epoch-100.car` answered `HEAD` with
+`content-length: 62937661471`, which is `EPOCH_100_ARCHIVE_BYTES` to the byte —
+a figure this repository derives by arithmetic over `metadata.yaml`'s piece
+sizes, not one the publisher states in the manifest. The publisher does state it,
+in a response header, and the two agree. That does not reclassify the constant:
+it is still `DERIVED_FROM_PUBLISHED`, because the derivation is what the code
+does and a header read on one day is not a shipped artefact. It is corroboration
+of the arithmetic by a route that does not share its inputs.
 
 ### L13 — A boundary bundle's artifact root is recorded, not walked
 
@@ -3481,6 +3622,19 @@ autobiography, not a review record.
 
 **The method rule that survives all of it, three times for three:** an identical-set finding is resolved by a code-level argument, never by the set identity itself. `n10`/`n11` and `m12b`/`m12c` by naming the separating state; `r05`/`r06` by finding that `facts.census` has one writer and one reader. The sets were the prompt every time and the proof none of them, which is why no conclusion moves when the figures do. Found by the reviewer reproducing branch 1, where a mutant whose only evidence was three subtest assertions was reported a survivor and was a kill.
 
+**And that remedy turned out to be load-bearing for a later finding's
+verification, which is the first time in this engagement that has happened.**
+Branch 5's fix round answers the reviewer's relabel attack --
+`EPOCH_99_ROOT_CID` from published to measured -- and the test that kills it is a
+`subTest` loop over the constants, one per name. Measured on the sweep's own
+logs: `a01` and `a02` each emit **zero** `FAILED` lines and exactly one
+`SUBFAILED`. Under the parser as it stood before the branch-1 fix, both were
+red-but-unattributed, and `survived` being `status != "killed"` would have
+counted the flagship mutation of the round -- the one criterion 1 names, the one
+the reviewer proposed, the one the whole finding is about -- as a **survivor**.
+The fix round would have read as a failure. That is the concrete answer to
+whether reproducing a months-old sweep was worth the time.
+
 The second pair is worth stating precisely rather than dramatically. Both mutants dying only to an orchestrator-level test means that gate has no direct test. That is not a hole today — mutate the gate and something catches it. It is a hole one refactor away: the day the orchestrator stops routing through that gate, the gate is untested and nothing says so. It is `P6`-shaped and it is not `P6`, because [`t07`](#u22--the-cheapest-way-to-fail-was-the-last-thing-the-run-tried) was a mutation caught by *nothing* and this is one caught only indirectly. Latent, not open.
 
 **Why one sweep overlapped and the other did not is plan composition, not care.** Branch 1 attacked each guard once and produced 15 distinct sets from 15 mutants. `44235c0` deliberately attacked one condition two ways — the two capability replacements are two spellings of "the capability is wrong" by construction — and produced overlap by design. So the overlap rate is a property of how a plan is written and is predictable before any of it runs, which means the check belongs at planning time and not only afterwards. The harness README carried `14/16` and `15/16` side by side without saying they describe different passes; corrected there too |
@@ -3565,6 +3719,9 @@ separate table. Test counts are the whole suite at the merge commit.
 | the lock on a CAR | `the-lock-on-a-car-is-its-root-cid` | `e9cb2aa` | `6774e80` | 08-25 | `U23`; the boundary bundle's required field becomes the officially published root CID, the archive digest becomes optional with its provenance as a field, and the bundle file's own digest is named as a third thing; `L13` reworded to "recorded, not walked", which has a discharge condition; the boundary hash is asserted to have been known before it was derived; `E23` records a harness display limit that had reached the retained record; awaiting review | 602 |
 | the boundary path is walked | `continuity-and-boundary` | `7e423ce` | `f3a28dd` | 08-26 | `U24`; `boundary_bundle_path` becomes `packaged` and the bundle ships inside the package, resolved through the loader rather than a path; the run walks it from epoch 99's published root through membership at every level and derives the hash from `entries[-1]`; a missing bundle reaches the gate as `FAIL` rather than `NOT_EVALUATED`; the derived record names which artifact supplied slot 43,200,000's `previousBlockhash`; `L11` and `L13` discharged, the latter by two walks; awaiting review | 630 |
 | provider identity | `enumeration-claim` | `d75ce88` | `56d6b06` | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L15` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 675 |
+| the composition invariant | `constants-trace-to-the-published-manifest` | — | — | 08-29 | the ordering a merge broke that neither side got wrong: `main` appended a new `L14` at the end of section 3 while `enumeration-claim` renumbered the enumeration entry to `L15` in place, both locally correct, and the composition read `L13, L15, L14`; no review could see it because the defect existed in neither tree, so it is asserted as a test — `U`/`L`/`P` ascending in document order, `E` excluded because its rows are partitioned by authorship and ascend nowhere, and ascending rather than contiguous because the old `L14`'s number was reused and the next retirement opens a gap | 676 |
+| published manifest fixtures | `constants-trace-to-the-published-manifest` | — | — | 08-29 | `100.slots.txt` and `metadata.yaml` ship as published-bytes fixtures on the `epoch-99-boundary-path.car` principle; the DECOMPRESSED sha256 is the load-bearing pin because a digest of the compressed file attests the compression and would be satisfied by a different slot list compressed; three of epoch 100's constants are reconciled against them by the route each provenance register names, and the SHA-256 is pinned as the one that cannot be, by a test that fails the day a digest is published | 684 |
+| the taxonomy in code | `constants-trace-to-the-published-manifest` | — | — | 08-29 | the four-class vocabulary becomes six, closed and justified rather than fixed in size: `FORMAT_GUARANTEE` arrives as the note at `groundtruth.py` promised it would, and `DERIVED_FROM_PUBLISHED` is the register the epoch-100 length and counts actually occupy; every class carries a `reason`, a `scope`, and two axes drawn from declared sets — who **established** it and what its being wrong **breaks** — because the classes are not totally ordered and the neighbour clause the guard first asked for would have written an invented line into a field a test then made authoritative; the test refuses an UNLISTED label rather than a fifth one, and refuses an off-set value on either axis. **The vocabulary alone was not the item, and the first tip proved it:** the reviewer relabelled `EPOCH_99_ROOT_CID` from published to measured -- opposite establishers, opposite failure modes -- and the suite passed, because the taxonomy labelled one constant and nothing checked even that one; the application is what closes it, `PinnedConstant` carrying class and evidence, `CONSTANT_CLASSES` classifying every module constant with `OUTSIDE_THE_TAXONOMY` stating why each of the rest makes no world claim, `ConstantProvenance.constants` classifying every field the epoch-100 spec pins because they do not share one class, and the classes sealed into the payload and read back by replay, under the reviewer's deciding rule that a class names the strongest route a reader of the repository can re-perform. **The fourth instance of the same shape, found in the fix round's own review and closed with it:** the classes reached the sealed payload, which is what a machine reads, and the printed trust-chain table, which is what a person reads, was rendered by nothing that asserted it -- and this branch exists so a person can tell what a constant rests on, so the unguarded copy was the one that mattered. `tiling_defects` called from nothing, `CorroborationRecord` unintegrated, the taxonomy unapplied, the taxonomy applied everywhere except where a human reads it: each time the built thing is good and something using it is unguarded, and each time the gap sits one layer further out than the last; three mislabels corrected — block-local ordering, the schema pin, and a provenance note that had outlived its facts | 713 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test

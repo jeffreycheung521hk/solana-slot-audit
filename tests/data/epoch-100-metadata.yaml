@@ -1,0 +1,19 @@
+car_pieces_meta:
+  originalCarHeaderSize: 59
+  originalCarHeader: omVyb290c4HYKlglAAFxEiAwnptYuxK67imYPdXu3XyCnJa66vhQOQBH5gerR7Ay2md2ZXJzaW9uAQ==
+  carPieces:
+  - name: /storage/car/100/sp-epoch-100-baga6ea4seaqiogvxkc4cjgbimal52zgaqwo5ugcvy2bc72nrerro3wtzy47jepi.car
+    commP: baga6ea4seaqiogvxkc4cjgbimal52zgaqwo5ugcvy2bc72nrerro3wtzy47jepi
+    paddedSize: 34359738368
+    headerSize: 26
+    contentSize: 30000000770
+  - name: /storage/car/100/sp-epoch-100-baga6ea4seaqowdba7qkhqxw3umullabn7mx377we7vu3klguccuderfqclzpsiy.car
+    commP: baga6ea4seaqowdba7qkhqxw3umullabn7mx377we7vu3klguccuderfqclzpsiy
+    paddedSize: 34359738368
+    headerSize: 26
+    contentSize: 30000000055
+  - name: /storage/car/100/sp-epoch-100-baga6ea4seaqhky3ydiwp5toduhxpzt7oxm5cctuvrjbmkq5gzf3s6arayindoii.car
+    commP: baga6ea4seaqhky3ydiwp5toduhxpzt7oxm5cctuvrjbmkq5gzf3s6arayindoii
+    paddedSize: 4294967296
+    headerSize: 26
+    contentSize: 2937660587
