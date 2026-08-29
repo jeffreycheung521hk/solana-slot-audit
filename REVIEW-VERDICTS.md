@@ -395,3 +395,109 @@ one at `:88`, so provenance is checked in the suite rather than only in prose.
 Both directions of the reachability check confirmed in the branch's own tree at
 `groundtruth.py:1009-1020` — derived-minus-reachable and reachable-minus-derived
 failing separately.
+
+
+---
+
+## Branches 2c, 2d and 3 — confirmations at their tips
+
+These three had verdicts already, written by reading with targeted checks. They
+are re-confirmed here **by execution**, which is the standard this round set and
+the earlier verdicts did not meet.
+
+**Recorded:** 2026-08-29, per `date`. Each run in its own worktree under that
+tip's own declared toolchain, `slot_audit.__file__` asserted inside before the
+run.
+
+| branch | tip | toolchain | measured | chronology row |
+| --- | --- | --- | --- | --- |
+| 2c | `78c1d9f` | pytest 8.4.2 | 591 passed, 370 subtests, ruff clean | 591 |
+| 2c | `3d273e3` | pytest 8.4.2 | 592 passed, 370 subtests, ruff clean | 592 |
+| 2d | `e9cb2aa` | pytest 8.4.2 | 602 passed, 384 subtests, ruff clean | 602 |
+| 3 | `7e423ce` | pytest 9.1.1 | 630 passed, 385 subtests, ruff clean | 630 |
+
+`78c1d9f` was confirmed **because leaving it out would have exercised the hole in
+this project's own ledger test.** See below.
+
+Branch 3 is the only one of the seven that is like-for-like without a separate
+venv: `7e423ce` declares `pytest>=9.0.3,<10` and 9.1.1 was run. The other two
+declare `pytest>=8.2,<9` and got 8.4.2.
+
+2c's four findings were checked **individually in the tree** rather than inferred
+from commit subjects: the parse-interval guard exists with its own message;
+`test_replay.py` names the store, `MANIFEST_NAME` and "not a sealed evidence
+store"; `test_every_way_of_failing_the_anchor_costs_the_same` exists; and the
+clamp is covered by the `observer=None` with `heartbeat_bytes=0` case.
+
+### Which state 2c's rows may name, and why it matters
+
+The `Reviewed` column names *"the state the round's report was written against"*.
+2c has three chronology rows and they are **not** in the same position:
+
+| row | tests | state | standing |
+| --- | --- | --- | --- |
+| 583 | 583 | `17b23fd` | what the 2c report was written against — exact |
+| 591 | 591 | `78c1d9f` | a *product* of that review — **confirmed by execution 2026-08-29** |
+| 592 | 592 | `3d273e3` | likewise, and the tip that merges |
+
+The three findings `78c1d9f` answers were checked present in that tree: the
+parse-interval guard with its own message, `MANIFEST_NAME` in `test_replay.py`
+(14 occurrences), and `test_every_way_of_failing_the_anchor_costs_the_same`.
+
+On the original review alone the column could honestly name `17b23fd` and could
+**not** honestly name `3d273e3`: doing so would claim a report that was never
+written against that state.
+
+**What changed is the confirmation recorded here**, which *is* a report written
+against `3d273e3`. So row 592 may name it — on the strength of this confirmation
+and not of the 2c report — and the row says which. A later reader taking that
+value to mean the 2c report examined that state would be wrong, and the
+difference is the one this file exists to keep.
+
+**The choice between the two honest options was forced rather than preferred.**
+`f20f6d6` added `test_no_round_reached_merged_history_without_a_review_artifact`:
+any row citing a merge must cite a review. 2c's merge hash lands on row 592,
+since `3d273e3` is the tip that merges — so leaving that row at `—` would put a
+merge beside an absent review and the suite would refuse it. The instrument posed
+the question; the reviewer's execution is what allowed the answer to be yes rather
+than a blocked merge.
+
+**Row 591 was not forced, and that is why it matters.** The author's first layout
+left it at `—`, reasoning that it is a product of the review rather than a state
+reviewed. The suite would have *passed*: the ledger check examines rows that cite
+a merge, and row 591 cites none. So `78c1d9f` would have entered merged history
+with both columns empty and nothing to notice it — **the exact hole recorded in
+`f20f6d6`'s own commit message**, exercised on the first round after it was
+written, by the author who wrote it.
+
+The reviewer closed it by execution instead of by argument. The general remedy —
+a merge message stating what its review covers — is right and stays; but where a
+gap can be closed by forty seconds of running a suite rather than by prose,
+closing it is better. *The prose lives in one merge message; the row is where a
+reader looks.*
+
+### What a merge row covers
+
+One merge brings every commit beneath it, and the rule — every merge cited by a
+row citing a review — does not by itself say *what that review covered*. Each
+merge message therefore states it: 2c's covers the branch at `3d273e3` including
+`78c1d9f` and `17b23fd`; branch 1's covers `1e11c67` **including the six original
+commits beneath it**, which is the silent-cargo case and the one place the rule
+needs help.
+
+
+### What remains an exception, and it is the operator's to price
+
+The six original commits under branch 1 — `1f0c276`, `4044de7`, `8a529d6`,
+`8d3b0ef`, `578168b`, `03d1b52` — have chronology rows reading `Reviewed = —`,
+will carry `Merge = —`, and enter merged history under branch 1's merge.
+
+**No amount of running suites fixes that**, and the distinction matters: row 591
+lacked a *measurement*, which forty seconds of execution supplied. These lack a
+*review*. They received "changes requested"; the correction batch is the response
+to that, which is a good argument that the stack as a whole answers it and is not
+an argument that a verdict on branch 1 is a verdict on them.
+
+The whole of the remedy available is branch 1's merge message saying so
+explicitly, which it does. This is flagged separately so it is not mistaken for
+the kind of gap the reviewer closed above.

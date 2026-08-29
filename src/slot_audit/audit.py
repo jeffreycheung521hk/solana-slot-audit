@@ -460,6 +460,95 @@ def findings_denominator(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class CorroborationRecord:
+    """A third party's sample, structurally unable to raise a coverage figure.
+
+    **The operator's constraint, in their words:** a public endpoint may
+    corroborate a small sample as a third party, but may not be used to fill
+    positions an audited provider did not answer with the union then reported as
+    that provider's coverage. `L15` records why that would be violated helpfully
+    -- covering 432,000 positions takes about 72,000 `getBlocks` calls at the
+    narrower ceiling, any rate-limited batch leaves a hole, and patching it from a
+    public endpoint makes coverage read complete.
+
+    **The separation is enforced in three places and named in none of them alone.**
+    A distinct class is a label, and this project's ledger says every label has
+    been bypassed while every refusal has held:
+
+    1. `classify_epoch` refuses anything that is not a `ProviderCollection`, at
+       the point the coverage union is actually formed. That is what stops a
+       record like this participating, and it was measured accepting a duck-typed
+       one before the check existed -- credited with 32 covered positions and
+       driving every position to `EXISTS`.
+    2. This type has no `covers`, no `state_at` and no `covered_count`. Not as a
+       guarantee -- duck typing defeats that -- but so the omission is visible to
+       a reader deciding whether to add one.
+    3. `__post_init__` refuses an endpoint that is under audit, by fingerprint and
+       by name, because a corroborator that *is* one of the two audited providers
+       is not a third party and the whole value of the record is its
+       independence.
+
+    **What it is for.** A sample, deliberately small, from an endpoint nobody is
+    auditing, recorded so a reader can see that someone outside the audited set
+    agreed or disagreed at those positions. It is evidence about the *finding*,
+    never about the *coverage*, and the sealed payload labels it as such.
+    """
+
+    endpoint: str
+    endpoint_fingerprint: str
+    sampled_positions: tuple[int, ...]
+    present_positions: frozenset[int]
+    audited_endpoints: tuple[str, ...] = ()
+    audited_fingerprints: tuple[str, ...] = ()
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.sampled_positions:
+            raise AuditError(
+                "a corroboration record with no sampled positions corroborates "
+                "nothing; omit it rather than sealing an empty one"
+            )
+        if self.endpoint in self.audited_endpoints:
+            raise AuditError(
+                f"{self.endpoint!r} is under audit, so it cannot corroborate: a "
+                "third party that is one of the audited providers is not a third "
+                "party, and the record's whole value is its independence"
+            )
+        if self.endpoint_fingerprint in self.audited_fingerprints:
+            raise AuditError(
+                f"the corroborating endpoint fingerprints as one of the audited "
+                f"providers ({self.endpoint_fingerprint}). Two names for one "
+                "endpoint is the same defect as using an audited provider "
+                "outright, and harder to see"
+            )
+        stray = sorted(self.present_positions - set(self.sampled_positions))
+        if stray:
+            raise AuditError(
+                f"{len(stray)} position(s) reported present were never sampled: "
+                f"{stray[:3]}. A corroborator cannot report on what it was not "
+                "asked, and a record that does is not a sample"
+            )
+
+    @property
+    def sampled_count(self) -> int:
+        return len(self.sampled_positions)
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "endpoint": self.endpoint,
+            "endpoint_fingerprint": self.endpoint_fingerprint,
+            "sampled_positions": self.sampled_count,
+            "present_positions": len(self.present_positions),
+            "note": self.note,
+            # Stated in the artifact, not only in the code, because a reader six
+            # months on meets this field beside per-provider coverage figures and
+            # would otherwise have no way to know it is not one of them.
+            "is_coverage": False,
+            "basis": "third_party_sample_not_coverage",
+        }
+
+
 def _chunks(first: int, last: int, size: int) -> list[tuple[int, int]]:
     if size < 1:
         raise AuditError("getBlocks chunk size must be at least one")

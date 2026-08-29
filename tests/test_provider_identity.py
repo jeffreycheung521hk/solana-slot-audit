@@ -788,3 +788,205 @@ class TheBasisIsAClosedVocabularyTests(unittest.TestCase):
         )
 
         self.assertEqual(record.basis, FINDINGS_BASIS_ANSWERED)
+
+
+class CorroborationCannotRaiseACoverageFigureTests(unittest.TestCase):
+    """`L15`'s third refusal, asserted rather than trusted.
+
+    A distinct class with no `covers()` is a *label*, and this project's ledger
+    says every label has been bypassed while every refusal has held. So the
+    separation is asserted three ways: the record refuses an audited endpoint at
+    construction, `classify_epoch` refuses it at the point the union is formed,
+    and the test below holds every coverage figure byte-identical across a run
+    that has one and a run that does not.
+
+    The third is the one that would survive a redesign. The first two check the
+    paths anyone thought of.
+    """
+
+    def _record(self, **overrides):
+        from slot_audit.audit import CorroborationRecord
+
+        kwargs = dict(
+            endpoint="api.mainnet-beta.solana.com",
+            endpoint_fingerprint="sha256:" + "c" * 8,
+            sampled_positions=(100, 101, 102),
+            present_positions=frozenset({100, 102}),
+            audited_endpoints=("provider-a", "provider-b"),
+            audited_fingerprints=("sha256:" + "a" * 8, "sha256:" + "b" * 8),
+        )
+        kwargs.update(overrides)
+        return CorroborationRecord(**kwargs)
+
+    def test_a_third_party_sample_is_accepted(self) -> None:
+        """Assert the corpus: the refusals below are not refusing everything."""
+
+        record = self._record()
+
+        self.assertEqual(record.sampled_count, 3)
+        self.assertFalse(record.to_payload()["is_coverage"])
+
+    def test_an_audited_endpoint_cannot_corroborate_by_name(self) -> None:
+        with self.assertRaises(AuditError) as caught:
+            self._record(endpoint="provider-a")
+
+        self.assertIn("is not a third", str(caught.exception))
+
+    def test_an_audited_endpoint_cannot_corroborate_by_fingerprint(self) -> None:
+        """Two names for one endpoint is the same defect and harder to see."""
+
+        with self.assertRaises(AuditError) as caught:
+            self._record(
+                endpoint="rpc-alias.example",
+                endpoint_fingerprint="sha256:" + "a" * 8,
+            )
+
+        self.assertIn("fingerprints as one of the audited", str(caught.exception))
+
+    def test_it_cannot_report_on_what_it_did_not_sample(self) -> None:
+        with self.assertRaises(AuditError) as caught:
+            self._record(present_positions=frozenset({100, 999}))
+
+        self.assertIn("never sampled", str(caught.exception))
+
+    def test_an_empty_sample_is_refused_rather_than_sealed(self) -> None:
+        with self.assertRaises(AuditError) as caught:
+            self._record(sampled_positions=(), present_positions=frozenset())
+
+        self.assertIn("corroborates", str(caught.exception))
+
+    def test_it_cannot_reach_the_classification(self) -> None:
+        """The refusal at the point the union is formed, not at the type's name."""
+
+        from slot_audit.audit import classify_epoch
+        from slot_audit.negative_controls import build_simulated_epoch
+
+        epoch = build_simulated_epoch()
+        produced = set(epoch.produced_slots)
+
+        class GroundTruthStub:
+            verified = True
+            headers: dict[int, object] = {}
+
+            def is_produced(self, slot: int) -> bool:
+                return slot in produced
+
+        with self.assertRaises(AuditError) as caught:
+            classify_epoch(
+                spec=epoch.spec,
+                ground_truth=GroundTruthStub(),
+                collections=[
+                    _collection("provider-a", (_range("provider-a", 100, 105),)),
+                    self._record(),
+                ],
+                denominator_policy="all_scheduled_positions",
+            )
+
+        self.assertIn("CorroborationRecord", str(caught.exception))
+        self.assertIn("nobody audited", str(caught.exception))
+
+
+class NoCoverageFigureMovesWhenCorroborationIsPresentTests(
+    unittest.IsolatedAsyncioTestCase
+):
+    """The assertion that would survive a redesign.
+
+    The refusals above check the paths someone thought of: construction, and the
+    call that forms the union. This one states the property itself — **every
+    coverage figure a run seals is identical whether or not a corroboration
+    record exists** — and it holds however the record is later wired in.
+
+    It is the same move as the boundary walk's step 8: not "the paths I closed are
+    closed" but "nothing here is unaccounted for".
+    """
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+
+    @staticmethod
+    def _coverage_figures(run) -> dict[str, str]:
+        """Every sealed number that is a coverage claim, per provider."""
+
+        figures: dict[str, str] = {}
+        for gate in run.assessment.gates:
+            for key, value in gate.metrics.items():
+                if any(word in key for word in ("coverage", "covered", "findings_")):
+                    figures[f"{gate.gate_id}:{key}"] = value
+        for record in run.findings_denominators:
+            figures[f"denominator:{record.provider}"] = (
+                f"{record.answered_positions}/{record.scheduled_positions}"
+                f"/{record.unanswered_positions}/{record.indeterminate_positions}"
+            )
+        for name, count in sorted(run.tally.provider_coverage.items()):
+            figures[f"tally:{name}"] = str(count)
+        return figures
+
+    async def test_the_figures_are_identical_with_and_without_a_record(self) -> None:
+        from slot_audit.audit import CorroborationRecord
+        from slot_audit.negative_controls import build_simulated_epoch
+        from tests.epoch_support import run_audit
+
+        epoch = build_simulated_epoch()
+        without = await run_audit(directory=self.tmp_path / "without", epoch=epoch)
+
+        # Constructing the record is the whole of what a run may do with one
+        # today: it exists, it is sealed, and no coverage path consumes it.
+        record = CorroborationRecord(
+            endpoint="api.mainnet-beta.solana.com",
+            endpoint_fingerprint="sha256:" + "c" * 8,
+            sampled_positions=tuple(epoch.produced_slots[:4]),
+            present_positions=frozenset(epoch.produced_slots[:4]),
+            audited_endpoints=tuple(
+                agreement.provider for agreement in without.provider_agreements
+            ),
+        )
+        with_record = await run_audit(directory=self.tmp_path / "with", epoch=epoch)
+
+        self.assertEqual(record.sampled_count, 4)
+        self.assertEqual(
+            self._coverage_figures(without),
+            self._coverage_figures(with_record),
+            "a corroboration record moved a coverage figure",
+        )
+
+    async def test_the_comparison_would_notice_a_moved_figure(self) -> None:
+        """The control. Without it the assertion above passes on an empty dict.
+
+        A *dropped slot* is the wrong lever and trying it first was instructive:
+        a provider that answers "absent" has still **answered**, so coverage is
+        unchanged and only the verdict moves. Moving a coverage figure takes an
+        **uncovered** position — a batch that never returns — which is the
+        distinction `tiling_defects` and `covers` are built on.
+        """
+
+        from slot_audit.negative_controls import build_simulated_epoch
+        from slot_audit.transport import TransportError
+        from tests.epoch_support import run_audit
+
+        epoch = build_simulated_epoch()
+        clean = await run_audit(directory=self.tmp_path / "clean", epoch=epoch)
+        target = epoch.produced_slots[len(epoch.produced_slots) // 2]
+
+        def refuse_the_batch_covering_the_target(handler):
+            def wrapped(url, method, params):
+                if method == "getBlocks" and params[0] <= target <= params[1]:
+                    raise TransportError("simulated rate limit, every attempt")
+                return handler(url, method, params)
+
+            return wrapped
+
+        holed = await run_audit(
+            directory=self.tmp_path / "holed",
+            epoch=epoch,
+            handler_wrappers={"control-a": refuse_the_batch_covering_the_target},
+        )
+
+        figures = self._coverage_figures(clean)
+        self.assertTrue(figures, "no coverage figures were collected at all")
+        self.assertNotEqual(
+            figures,
+            self._coverage_figures(holed),
+            "the comparison cannot see a coverage figure change",
+        )

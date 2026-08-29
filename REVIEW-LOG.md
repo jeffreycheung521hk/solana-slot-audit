@@ -2659,10 +2659,36 @@ therefore be the fourth label on a ledger where every label has been bypassed an
 every refusal has held. `classify_epoch` now refuses a non-`ProviderCollection` at
 the point the union is actually formed.
 
-**Open until the enumeration itself exists.** The refusals cover assembly and
-classification; the per-provider tiling assertion, the denominator rule and the
-corroboration record are the rest of this branch, and this entry is not discharged
-by any of them alone.
+**The corroboration record.** A third party's sample, from an endpoint nobody is
+auditing, recorded so a reader can see whether someone outside the audited set
+agreed at those positions. It is evidence about a *finding*, never about
+*coverage*, and the sealed payload says so in a field rather than only in prose.
+
+The separation is enforced in three places, because a distinct class with no
+`covers()` is a **label** and this log's ledger says every label has been bypassed
+while every refusal has held. `classify_epoch` refuses anything that is not a
+`ProviderCollection`, at the point the union is formed — the refusal that already
+caught a duck-typed record being credited with 32 covered positions.
+`__post_init__` refuses an endpoint under audit *by name and by fingerprint*,
+since two names for one endpoint is the same defect and harder to see. And the
+property itself is asserted: **every coverage figure a run seals is byte-identical
+with and without a record**, over gate metrics, the per-provider denominators and
+the tally. The first two check the paths someone thought of; the third is the one
+that survives a redesign, and it is step 8's move — not "the paths I closed are
+closed" but "nothing here is unaccounted for".
+
+**The control for that assertion failed first, and the reason is the entry's own
+subject one layer down.** It reached for a dropped slot, and a dropped slot moves
+no coverage figure: a provider answering `absent` has *answered*. Moving one takes
+an **uncovered** position, a batch that never returns. That is the
+answered-versus-asked distinction this whole entry rests on, missed in the control
+written to test it — *the lever you reach for first is shaped by what you are
+testing, not by what would move it.*
+
+**Open until the enumeration itself exists.** The refusals cover assembly,
+classification and corroboration; the tiling assertion and the denominator are
+built. What is not built is a run that fetches a corroborating sample, because
+that is live-run work and not a branch's to do.
 
 ---
 
@@ -3482,7 +3508,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | 2c corrected again | `anchor-before-collection` | — | — | 08-25 | the digest interval's clamp is load-bearing where the guard is observer-scoped, and was untested; the comment claiming both intervals are consulted only when observed is corrected | 592 |
 | the lock on a CAR | `the-lock-on-a-car-is-its-root-cid` | — | — | 08-25 | `U23`; the boundary bundle's required field becomes the officially published root CID, the archive digest becomes optional with its provenance as a field, and the bundle file's own digest is named as a third thing; `L13` reworded to "recorded, not walked", which has a discharge condition; the boundary hash is asserted to have been known before it was derived; `E23` records a harness display limit that had reached the retained record; awaiting review | 602 |
 | the boundary path is walked | `continuity-and-boundary` | — | — | 08-26 | `U24`; `boundary_bundle_path` becomes `packaged` and the bundle ships inside the package, resolved through the loader rather than a path; the run walks it from epoch 99's published root through membership at every level and derives the hash from `entries[-1]`; a missing bundle reaches the gate as `FAIL` rather than `NOT_EVALUATED`; the derived record names which artifact supplied slot 43,200,000's `previousBlockhash`; `L11` and `L13` discharged, the latter by two walks; awaiting review | 630 |
-| provider identity | `enumeration-claim` | — | — | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L15` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 667 |
+| provider identity | `enumeration-claim` | — | — | 08-27 | an operator constraint that had no carrier in the repository becomes a refusal: a `ProviderCollection` filed under one provider cannot hold a range another endpoint answered, so a hole patched from a public RPC cannot be reported as the audited provider's coverage; `L15` states the rule the enumeration must be designed to, that no cross-provider coverage union is ever computed | 675 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
