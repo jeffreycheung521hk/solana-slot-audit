@@ -889,15 +889,28 @@ class CorroborationCannotRaiseACoverageFigureTests(unittest.TestCase):
 class NoCoverageFigureMovesWhenCorroborationIsPresentTests(
     unittest.IsolatedAsyncioTestCase
 ):
-    """The assertion that would survive a redesign.
+    """Every coverage figure is identical with and without a record.
 
-    The refusals above check the paths someone thought of: construction, and the
-    call that forms the union. This one states the property itself — **every
-    coverage figure a run seals is identical whether or not a corroboration
-    record exists** — and it holds however the record is later wired in.
+    The refusals elsewhere check the paths someone thought of: construction, and
+    the call that forms the union. This states the property itself, over gate
+    metrics, the per-provider denominators and the tally.
 
-    It is the same move as the boundary walk's step 8: not "the paths I closed are
-    closed" but "nothing here is unaccounted for".
+    **A first version of this test was vacuous and was described as the strongest
+    assertion here**, which is the worse half of the defect. It constructed a
+    record, never passed it to anything, and compared two identical `run_audit`
+    calls — asserting that the orchestrator is deterministic. Nothing in `src/`
+    could accept a record at the time, so the property was unexercisable and the
+    docstring said it "would survive a redesign". A reader relying on that
+    sentence would have believed `L15`'s third refusal was held by a property
+    test when it was held by two refusals and a tautology.
+
+    The fix was to make the property exercisable rather than to relabel the test:
+    `run_epoch_audit` now accepts records, seals them in the payload, and passes
+    them to nothing else. So the run below genuinely carries one.
+
+    What it does NOT prove is that a record could not affect coverage through a
+    path that does not exist yet — no assertion can prove that about future code.
+    It proves that the path which now exists does not.
     """
 
     def setUp(self) -> None:
@@ -931,8 +944,6 @@ class NoCoverageFigureMovesWhenCorroborationIsPresentTests(
         epoch = build_simulated_epoch()
         without = await run_audit(directory=self.tmp_path / "without", epoch=epoch)
 
-        # Constructing the record is the whole of what a run may do with one
-        # today: it exists, it is sealed, and no coverage path consumes it.
         record = CorroborationRecord(
             endpoint="api.mainnet-beta.solana.com",
             endpoint_fingerprint="sha256:" + "c" * 8,
@@ -942,9 +953,18 @@ class NoCoverageFigureMovesWhenCorroborationIsPresentTests(
                 agreement.provider for agreement in without.provider_agreements
             ),
         )
-        with_record = await run_audit(directory=self.tmp_path / "with", epoch=epoch)
+        with_record = await run_audit(
+            directory=self.tmp_path / "with", epoch=epoch, corroboration=(record,)
+        )
 
-        self.assertEqual(record.sampled_count, 4)
+        # The runs genuinely differ, or the comparison below is against itself.
+        self.assertEqual(with_record.corroboration, (record,))
+        self.assertEqual(without.corroboration, ())
+        self.assertEqual(
+            [item["endpoint"] for item in with_record.to_payload()["corroboration"]],
+            ["api.mainnet-beta.solana.com"],
+        )
+
         self.assertEqual(
             self._coverage_figures(without),
             self._coverage_figures(with_record),

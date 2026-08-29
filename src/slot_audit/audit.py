@@ -1218,6 +1218,9 @@ class AuditRun:
     spec: EpochGroundTruthSpec
     ground_truth: GroundTruth
     collections: tuple[ProviderCollection, ...]
+    #: Third-party samples. Sealed in the payload and consumed by nothing: they
+    #: are evidence about a finding, never about coverage.
+    corroboration: tuple[CorroborationRecord, ...]
     #: What "no findings" was measured over, per provider. On `AuditRun` rather
     #: than only in gate metrics because the summary must render the sealed
     #: figures, not reverse-parse a flat namespace on "." -- a provider name may
@@ -1254,6 +1257,10 @@ class AuditRun:
             "findings_denominators": [
                 item.to_payload() for item in self.findings_denominators
             ],
+            # Sealed beside the providers and labelled apart from them. Each
+            # record carries `is_coverage: false` in its own payload, because a
+            # reader meets this list next to per-provider coverage figures.
+            "corroboration": [item.to_payload() for item in self.corroboration],
             "frozen_provider_only_inference": self.frozen_inference.to_payload(),
             "classification": self.tally.to_payload(),
             "agreement": {
@@ -1426,6 +1433,12 @@ async def run_epoch_audit(
     anchor_heartbeat_bytes: int = DIGEST_HEARTBEAT_BYTES,
     anchor_heartbeat_sections: int = PARSE_HEARTBEAT_SECTIONS,
     resume_events: Sequence[ResumeEvent] = (),
+    #: Third-party samples, sealed and otherwise inert. They reach the record and
+    #: NOTHING else -- not `classify_epoch`, which refuses them by type, and not
+    #: any coverage figure. Accepting them here is what makes that assertable:
+    #: while no run could hold one, the test claiming coverage is unaffected by a
+    #: record compared a run against itself.
+    corroboration: Sequence[CorroborationRecord] = (),
 ) -> AuditRun:
     """Run one complete single-epoch audit and self-assess it.
 
@@ -1890,6 +1903,7 @@ async def run_epoch_audit(
         spec=chosen_spec,
         ground_truth=ground_truth,
         collections=tuple(collections),
+        corroboration=tuple(corroboration),
         findings_denominators=findings_denominators,
         frozen_inference=frozen,
         tally=tally,

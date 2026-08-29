@@ -72,6 +72,7 @@ async def run_audit(
     anchor_heartbeat_sections: int | None = None,
     now: object | None = None,
     resume_events: object | None = None,
+    corroboration: object = (),
     evidence: object | None = None,
     interrupt: object | None = None,
 ) -> AuditRun:
@@ -126,6 +127,7 @@ async def run_audit(
 
     return await run_epoch_audit(
         resolved,
+        corroboration=corroboration,
         evidence=store,
         client_factory=client_factory,
         results_dir=directory,
