@@ -21,6 +21,7 @@ stop that degrading into "add it to the list first":
 from __future__ import annotations
 
 import dataclasses
+import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -519,3 +520,90 @@ class TheFlipCarriesItsEvidenceTests(unittest.TestCase):
             )
 
         self.assertIn("without saying what verified it", str(caught.exception))
+
+
+class EveryCitedFixturePathResolvesTests(unittest.TestCase):
+    """The fixtures clause, as a check rather than as prose.
+
+    Rule 2 now reads "a reader of this repository, INCLUDING ITS TEST FIXTURES".
+    Operationally that means the provenance prose cites repository paths, and a
+    citation to a path that does not exist is worth less than no citation --
+    a reader follows it, finds nothing, and cannot tell a moved file from a
+    fabricated one.
+
+    Only repository-relative paths are checked. ``metadata.yaml``,
+    ``100.slots.txt`` and ``epoch-100.car`` are the PUBLISHER's names for files
+    served from `files.old-faithful.net`, and ``ledger.ipldsch`` lives upstream
+    in `rpcpool/yellowstone-faithful`; none of them is a path into this tree and
+    asserting their existence here would be asserting the wrong thing.
+    """
+
+    #: A token that names something in this repository rather than in someone
+    #: else's: it has a directory component, and that component is ours.
+    CITED = re.compile(r"\b(?:tests|src)/[A-Za-z0-9_./-]+\.[A-Za-z]+")
+
+    def _prose(self) -> dict[str, str]:
+        spec = EPOCH_100_GROUND_TRUTH
+        prose = {
+            "provenance.source": spec.provenance.source,
+            "provenance.note": spec.provenance.note,
+            "provenance.verified_by": spec.provenance.verified_by,
+        }
+        for constant in spec.provenance.constants:
+            prose[f"provenance.constants[{constant.name}]"] = constant.evidence
+        for name, constant in CONSTANT_CLASSES.items():
+            prose[f"CONSTANT_CLASSES[{name}]"] = constant.evidence
+        return prose
+
+    def test_every_repository_path_cited_in_provenance_exists(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+
+        cited = {
+            (where, path)
+            for where, text in self._prose().items()
+            for path in self.CITED.findall(text)
+        }
+
+        self.assertTrue(cited, "no repository path is cited at all")
+        for where, path in sorted(cited):
+            with self.subTest(cited_in=where, path=path):
+                self.assertTrue(
+                    (root / path).exists(), f"{where} cites {path}, which is absent"
+                )
+
+    def test_rule_two_says_which_reader_it_means(self) -> None:
+        """A presence check on prose, and labelled as one.
+
+        It proves the clause is there. It cannot prove the clause is right --
+        nothing could, and `f02`/`f08`/`f09` on the previous branch are the same
+        kind. It is here because the ambiguity it closes was a KNOWN, recorded
+        deferral rather than an oversight: without the clause, a repository
+        reader re-performs the epoch-100 length against shipped bytes under a
+        pinned digest and a wheel reader re-performs it against a live fetch
+        whose date is part of the claim. Same constant, two classes, decided by
+        who is holding it.
+        """
+
+        # Whitespace-normalised, because the sentence is wrapped across lines
+        # and a raw substring match would assert the line width rather than the
+        # wording -- a test that fails on reformatting and passes on deletion.
+        doc = " ".join((PinnedConstant.__doc__ or "").split())
+
+        self.assertIn("INCLUDING ITS TEST FIXTURES", doc)
+        # And the reason, not only the clause: a later reader meeting the phrase
+        # should find why it is there rather than deleting it as noise.
+        self.assertIn("class that varies by reader is not a class", doc)
+
+    def test_the_shipped_fixtures_are_among_the_paths_cited(self) -> None:
+        """The clause is about these two files specifically.
+
+        If a later edit stops naming them -- by paraphrasing the source, say --
+        the prose would still be true and the reader would lose the route. That
+        is the failure the clause exists to prevent, so it is asserted rather
+        than trusted to survive editing.
+        """
+
+        prose = " ".join(self._prose().values())
+
+        self.assertIn("tests/data/epoch-100-metadata.yaml", prose)
+        self.assertIn("epoch-100-slots.txt.xz", prose)

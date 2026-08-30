@@ -54,6 +54,7 @@ from .evidence import (
     STREAM_CHUNK_BYTES,
     EvidenceRef,
     EvidenceStore,
+    is_sha256_hex,
     sha256_file,
     sha256_stream,
 )
@@ -374,8 +375,30 @@ class PinnedConstant:
 
     1. *The taxonomy classes CLAIMS, not values.* It says what is being
        classified.
-    2. *The class names the strongest route a reader of THIS repository can
-       re-perform.* It says which class that thing takes.
+    2. *The class names the strongest route a reader of THIS repository,
+       INCLUDING ITS TEST FIXTURES, can re-perform.* It says which class that
+       thing takes.
+
+    **The fixtures clause is not decoration, and it was added after the fact.**
+    ``tests/`` does not ship: ``pyproject.toml`` declares
+    ``packages = ["src/slot_audit"]``, so ``epoch-100-metadata.yaml``,
+    ``epoch-100-slots.txt.xz`` and ``tests/test_published_manifest.py`` are all
+    outside the wheel. Without the clause, "a reader of this repository" reads
+    two ways and they disagree.
+
+    A repository reader re-performs the epoch-100 length by arithmetic over the
+    shipped manifest -- offline, forever, against bytes under a pinned digest. A
+    wheel reader is NOT left with nothing, which is what makes the ambiguity
+    dangerous rather than merely loose: this module cites the publisher's URL, so
+    they have a route, and it is a live fetch whose date is part of the claim.
+    Same constant, two routes, two classes, decided by who is holding it. **A
+    class that varies by reader is not a class** -- and this is the one sentence
+    that decides every assignment nobody has written yet.
+
+    The clause fixes the reading to the fixtures, because that is what the
+    reconciliations actually re-perform against and what a digest pins. A reader
+    who has only the wheel cannot check these constants, which is a true and
+    separate fact about distribution, not a licence to relabel them.
 
     Rule 2 without rule 1 classifies the wrong object. Applied to
     ``source_commit`` it would classify "``a69a0d2e`` is the commit we chose",
@@ -745,8 +768,8 @@ class EpochGroundTruthSpec:
             raise GroundTruthError(
                 "predecessor_boundary_slot must be the slot immediately before the epoch"
             )
-        if len(self.car_sha256) != 64:
-            raise GroundTruthError("car_sha256 must be 64 hex characters")
+        if not is_sha256_hex(self.car_sha256):
+            raise GroundTruthError("car_sha256 must be 64 lowercase hex characters")
         window = self.probe_window
         if not (self.contains(window.first_slot) and self.contains(window.last_slot)):
             raise GroundTruthError(
@@ -1248,10 +1271,7 @@ class BoundaryEvidence:
             ("artifact_sha256", self.artifact_sha256),
             ("bundle_sha256", self.bundle_sha256),
         ):
-            if digest is not None and (
-                len(digest) != 64
-                or any(character not in "0123456789abcdef" for character in digest)
-            ):
+            if digest is not None and not is_sha256_hex(digest):
                 raise GroundTruthError(f"{label} must be 64 lowercase hex characters")
         if self.artifact_sha256_provenance not in ACCEPTED_DIGEST_PROVENANCE:
             raise GroundTruthError(
