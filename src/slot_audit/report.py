@@ -60,11 +60,29 @@ def _endpoint_cell(text: str) -> str:
     provider failed, which is the failure `L9` names: a blank reads as data loss,
     where a named break is attributable.
 
-    So the text survives and its power to forge structure does not. A newline
-    ends a table row, a pipe ends a cell, and a backtick escapes the code span
-    the value sits in -- an endpoint that supplies all three writes rows of its
-    own into the document that judges it. Each is replaced by a visible token, so
-    a reader can see that the endpoint sent one rather than see its effect.
+    So the text survives and its power to forge structure does not. The report is
+    Markdown, so "structure" is enumerated in Markdown's terms and each entry is
+    a forgery an endpoint can attempt:
+
+    * a newline ends a table ROW, so an endpoint writes rows of its own;
+    * a pipe ends a CELL, so it writes columns;
+    * a backtick closes the code span the value sits in;
+    * ``[`` opens a link, so it chooses a clickable destination inside the
+      document that judges it;
+    * ``<`` opens raw HTML wherever this Markdown is rendered as HTML.
+
+    **The last two were missing and the omission was never a decision.** A
+    *strengthening* mutation adding them survived the whole suite, which is the
+    signal that nothing pinned the permissive behaviour either way -- it had not
+    been weighed and allowed, it had not been considered. Both shapes were
+    already named hostile four lines apart in the HOSTILE dictionary of the test
+    file covering this feature, so the same repository refused a link in the
+    version cell and passed it through the cell beside it: a rule enforced on one
+    of two paths, where the two paths are two cells of one table.
+
+    Escaping order is load-bearing. The backslash replacement runs FIRST, so a
+    supplied ``\\|`` becomes ``\\\\\\|`` and not ``\\\\|``; reversing those two lines
+    is itself a break-out.
     """
 
     # Each step below is load-bearing. An earlier version also replaced "\n",
@@ -76,7 +94,13 @@ def _endpoint_cell(text: str) -> str:
     cleaned = "".join(
         character if character.isprintable() else " " for character in text
     )
-    cleaned = cleaned.replace("\\", "\\\\").replace("`", "'").replace("|", "\\|")
+    cleaned = (
+        cleaned.replace("\\", "\\\\")
+        .replace("`", "'")
+        .replace("|", "\\|")
+        .replace("[", "\\[")
+        .replace("<", "\\<")
+    )
     if len(cleaned) > _CELL_LIMIT:
         cleaned = cleaned[:_CELL_LIMIT] + " [truncated]"
     return cleaned

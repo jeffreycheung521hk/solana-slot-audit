@@ -320,6 +320,55 @@ class BothCellsOfTheProviderTableTests(unittest.IsolatedAsyncioTestCase):
                 cells = re.split(r"(?<!\\)\|", row)[1:-1]
                 self.assertEqual(len(cells), 3, "the endpoint opened a cell")
 
+    async def test_a_link_and_raw_html_cannot_survive_the_reason_cell(self) -> None:
+        """`[` opens a link and `<` opens raw HTML. Both are Markdown structure.
+
+        Both shapes are named hostile in `HOSTILE` above -- and until this test
+        the repository refused them in the VERSION cell and passed them through
+        the cell beside it. Two cells of one table, a rule enforced on one: the
+        branch's own thesis failing inside a single feature.
+
+        The omission was never a decision. A *strengthening* mutation adding the
+        neutralisation survived the whole suite, which is the signal that nothing
+        pinned the permissive behaviour either -- so shipping the extension
+        without an assertion would leave the new behaviour exactly as unpinned as
+        the old, and a reverse mutation would survive.
+
+        **Asserted through the pipeline, not on the helper.** A unit call on
+        `_endpoint_cell` is what the version cell already had while the
+        collection pass was unguarded: the predicate passing says nothing about
+        whether anything calls it.
+
+        **And asserted as UNESCAPED occurrences.** `](` survives every candidate
+        neutralisation -- escaping to `\\[` leaves it, and substituting `(` for
+        `[` leaves it too -- so a substring test would be measuring the raw text
+        again rather than what a renderer does. What the guard claims is that no
+        `[` or `<` remains able to open anything.
+        """
+
+        attack = "down [click here](https://evil.invalid) <script>alert(1)</script>"
+
+        summary = await self._summary(
+            "link-and-html", hostile_get_version_error(attack)
+        )
+        rows = self._provider_rows(summary)
+
+        self.assertEqual(len(rows), 2, "the table grew or shrank a row")
+        for row in rows:
+            for cell in re.split(r"(?<!\\)\|", row)[1:-1]:
+                with self.subTest(cell=cell.strip()[:40]):
+                    self.assertIsNone(
+                        re.search(r"(?<!\\)\[", cell), "an unescaped [ can open a link"
+                    )
+                    self.assertIsNone(
+                        re.search(r"(?<!\\)<", cell), "an unescaped < can open HTML"
+                    )
+
+        # The evidence still survives, which is the whole reason this cell
+        # neutralises rather than refuses.
+        self.assertIn("click here", summary)
+        self.assertIn("evil.invalid", summary)
+
     async def test_the_honest_provider_is_unaffected_by_its_neighbour(self) -> None:
         """The control. A report that rendered nothing would pass every
         assertion above for the wrong reason."""
