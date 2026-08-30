@@ -69,7 +69,13 @@ from .groundtruth import (
     pinned_spec,
 )
 from .progress import NULL_PROGRESS, ProgressSink, build_event
-from .solana_codes import DENIAL_CODES, denies_block, describe, is_retention_limit
+from .solana_codes import (
+    DENIAL_CODES,
+    denies_block,
+    describe,
+    is_retention_limit,
+    validated_version,
+)
 from .transport import AuditRpcClient, RecordedCall
 from .verdict import ExistenceInference, GroundTruthState, ProviderSlotState, Verdict
 
@@ -188,6 +194,14 @@ class ProviderCollection:
     present_slots: frozenset[int]
     version_evidence: EvidenceRef | None
     version_text: str | None
+    #: The endpoint answered and its answer was REFUSED for shape. Distinct from
+    #: ``version_text is None``, which also covers a call that failed and one
+    #: that was never made. Without it the report says "not obtained ... no
+    #: getVersion error was recorded", which is literally true and substantively
+    #: false: the endpoint answered, and what it answered was rejected. The
+    #: preflight has carried this as a field since it was written; the collection
+    #: pass dropped it, which is the same asymmetry this module was fixed to end.
+    version_refused: bool = False
     errors: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -301,6 +315,7 @@ class ProviderCollection:
             "provider": self.provider,
             "endpoint_fingerprint": self.endpoint_fingerprint,
             "version": self.version_text,
+            "version_refused": self.version_refused,
             "version_evidence": (
                 None if self.version_evidence is None else self.version_evidence.to_payload()
             ),
@@ -573,10 +588,21 @@ async def collect_provider(
     """Enumerate one provider across the epoch, retaining every batch answer."""
 
     version_call = await client.get_version()
-    version_text: str | None = None
-    if isinstance(version_call.result, Mapping):
-        raw_version = version_call.result.get("solana-core")
-        version_text = str(raw_version) if raw_version is not None else None
+    # Through the SAME predicate the preflight uses. This path used to do
+    # str(result.get("solana-core")) with no shape check, so one endpoint met two
+    # standards in one run and the weaker one reached report.py, which
+    # interpolates the value into a Markdown table cell. A refused version is
+    # dropped, not repaired: the raw response is retained either way, so nothing
+    # is lost but the endpoint's opportunity to write into the report judging it.
+    version_text, refused_for_shape = validated_version(version_call.result)
+    # A call that FAILED did not answer badly -- it did not answer. Both give
+    # ``version_text is None`` and ``validated_version`` refuses a failed call's
+    # ``None`` result like any other non-Mapping, so without this clause the flag
+    # says "the endpoint answered and its answer was refused" about an endpoint
+    # that answered nothing. The rendered report hid it: the reason cell prefers
+    # a "getVersion:" error string, so the refusal sentence was never reached on
+    # that path. The SEALED record has no such precedence and stated it plainly.
+    version_refused = refused_for_shape and not version_call.failed
 
     ranges: list[RangeResponse] = []
     present: set[int] = set()
@@ -633,6 +659,7 @@ async def collect_provider(
         present_slots=frozenset(present),
         version_evidence=version_call.raw_ref,
         version_text=version_text,
+        version_refused=version_refused,
         errors=tuple(errors),
     )
 

@@ -42,6 +42,76 @@ def _status_word(status: GateStatus) -> str:
     return status.value
 
 
+#: Longest endpoint-supplied string this report will render in a table cell.
+#: Not a security boundary on its own -- neutralising is -- but a four-kilobyte
+#: "version" is a denial of readability, and a reader skims what they can see.
+_CELL_LIMIT = 200
+
+
+def _endpoint_cell(text: str) -> str:
+    """Neutralise endpoint-controlled text for a Markdown table cell.
+
+    **Neutralised, not refused, and the difference is deliberate.** A node
+    version has a shape, so one that does not match it is *dropped*
+    (``solana_codes.validated_version``): nothing is lost, because a malformed
+    version tells a reader nothing the raw retained response does not. An error
+    *message* has no shape -- it is free text by construction, and it is the
+    evidence. Dropping it would delete the only human-readable account of why a
+    provider failed, which is the failure `L9` names: a blank reads as data loss,
+    where a named break is attributable.
+
+    So the text survives and its power to forge structure does not. The report is
+    Markdown, so "structure" is enumerated in Markdown's terms and each entry is
+    a forgery an endpoint can attempt:
+
+    * a newline ends a table ROW, so an endpoint writes rows of its own;
+    * a pipe ends a CELL, so it writes columns;
+    * a backtick closes the code span the value sits in;
+    * ``[`` opens a link, so it chooses a clickable destination inside the
+      document that judges it;
+    * ``<`` opens raw HTML wherever this Markdown is rendered as HTML.
+
+    **The last two were missing and the omission was never a decision.** A
+    *strengthening* mutation adding them survived the whole suite, which is the
+    signal that nothing pinned the permissive behaviour either way -- it had not
+    been weighed and allowed, it had not been considered. Both shapes were
+    already named hostile four lines apart in the HOSTILE dictionary of the test
+    file covering this feature, so the same repository refused a link in the
+    version cell and passed it through the cell beside it: a rule enforced on one
+    of two paths, where the two paths are two cells of one table.
+
+    Escaping order is load-bearing. The backslash replacement runs FIRST, so a
+    supplied ``\\|`` becomes ``\\\\\\|`` and not ``\\\\|``; reversing those two lines
+    is itself a break-out.
+    """
+
+    # Each step below is load-bearing. An earlier version also replaced "\n",
+    # "\r", "\r\n" and "\t" explicitly, and a mutation making every one of those
+    # a no-op SURVIVED -- because ``str.isprintable`` is False for all four, so
+    # the sweep below already handled them. Redundant guards are not free: they
+    # cannot be killed, so they read as tested when nothing tests them, and they
+    # hide which line is actually doing the work.
+    cleaned = "".join(
+        character if character.isprintable() else " " for character in text
+    )
+    # Truncate BEFORE escaping, so the marker is escaped like everything else.
+    # It used to be appended after, which left "[truncated]" holding an unescaped
+    # "[" -- and the endpoint chose whether that fired, by sending more than the
+    # limit. Not exploitable, since nothing defines a "[truncated]" reference,
+    # but the per-cell invariant the tests assert was false on input the audited
+    # party controls, which is the same defect one layer out.
+    if len(cleaned) > _CELL_LIMIT:
+        cleaned = cleaned[:_CELL_LIMIT] + " [truncated]"
+    cleaned = (
+        cleaned.replace("\\", "\\\\")
+        .replace("`", "'")
+        .replace("|", "\\|")
+        .replace("[", "\\[")
+        .replace("<", "\\<")
+    )
+    return cleaned
+
+
 def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
     """Render ``summary.md`` from the authoritative assessment and conclusion."""
 
@@ -372,11 +442,19 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
         if collection.version_text is not None:
             add(f"| `{collection.provider}` | `{collection.version_text}` | — |")
             continue
+        # An endpoint that ANSWERED and was refused is not an endpoint that
+        # said nothing. Reporting the second for the first is the most
+        # attributable break there is, described as an absence.
         reason = next(
             (item for item in collection.errors if item.startswith("getVersion:")),
-            "no getVersion error was recorded",
+            (
+                "the endpoint answered and the answer was refused: it did not "
+                "match the accepted version shape"
+                if collection.version_refused
+                else "no getVersion error was recorded"
+            ),
         )
-        add(f"| `{collection.provider}` | **not obtained** | {reason} |")
+        add(f"| `{collection.provider}` | **not obtained** | {_endpoint_cell(reason)} |")
     add("")
 
     add("## Request cost and limits")

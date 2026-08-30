@@ -847,6 +847,42 @@ class ProviderProseTests(PreflightTestCase):
         self.assertNotIn(self.LEAK, json.dumps(payload["params"]))
         self.assertEqual(len(payload["endpoint_fingerprint"]), 64)
 
+    async def test_a_dead_getVersion_is_not_recorded_as_a_refused_version(
+        self,
+    ) -> None:
+        """"Refused" must mean answered-and-rejected here too.
+
+        This module is cited as the one that got the version guard right, and the
+        collection pass was given its `version_refused` field by copying this
+        shape -- including the half this module had wrong. `validated_version`
+        refuses a failed call's `None` result like any other non-Mapping, so
+        without a guard both modules recorded "the endpoint answered and its
+        answer was refused" about an endpoint that answered nothing.
+
+        Fixing only the copy would have left the original defective and the
+        citation in its docstring misleading, which is the asymmetry the whole
+        branch is about. The mutation removing this guard survived until this
+        test existed.
+        """
+
+        directory = self.tmp_path / "dead-version"
+        report = await run_preflight_fixture(
+            directory=directory,
+            behaviours={
+                "control-a": EndpointBehaviour(dead_methods=frozenset({"getVersion"}))
+            },
+        )
+
+        endpoint = next(item for item in report.endpoints if item.provider == "control-a")
+
+        self.assertIsNone(endpoint.node_version)
+        self.assertFalse(
+            endpoint.node_version_refused,
+            "an endpoint that answered nothing was recorded as having been refused",
+        )
+        # Sealed, not only in memory.
+        self.assertFalse(endpoint.to_payload()["node_version_refused"])
+
     async def test_a_version_string_that_is_not_a_version_is_refused(self) -> None:
         directory = self.tmp_path / "version"
         report = await run_preflight_fixture(
