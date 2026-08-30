@@ -891,6 +891,87 @@ class AnchorReconstructionTests(ReplayTestCase):
         self.assertEqual(spec.epoch, epoch.spec.epoch)
         self.assertIn("not pinned", origin)
 
+    async def test_the_replayed_provider_carries_the_recorded_capability(
+        self,
+    ) -> None:
+        """One of the two tests owed since branch 1b's sweep.
+
+        `m12b` and `m12c` shared all fourteen of their killing tests, so 14
+        mutants proved 12 things. `E24`'s rule is that an identical-set finding
+        is resolved by a code-level argument and never by the set identity, and
+        the argument here is that the two break DIFFERENT things: `m12b` resolves
+        a WRONG capability, so replay chunks differently from the run it claims
+        to re-perform; `m12c` omits the key entirely, so the configuration model
+        refuses before any chunking happens.
+
+        This test names the first. It reads the sealed scope and asserts the
+        rebuilt provider carries the value the record holds -- not merely that
+        rebuilding succeeded.
+        """
+
+        from slot_audit.replay import _resolved_from_scope
+
+        run, _epoch, _target = await self._sealed_run()
+        root = run.evidence_root
+        scope = json.loads(
+            (root / "artifacts" / "scope.json").read_text(encoding="utf-8")
+        )
+
+        resolved = _resolved_from_scope(scope, car_path=str(root / "artifacts"))
+
+        recorded = {
+            item["name"]: int(item["max_getblocks_positions"])
+            for item in scope["providers"]
+        }
+        self.assertTrue(recorded)
+        self.assertEqual(
+            {provider.name: provider.max_getblocks_positions
+             for provider in resolved.providers},
+            recorded,
+        )
+
+    async def test_a_scope_missing_the_capability_is_never_silently_defaulted(
+        self,
+    ) -> None:
+        """A missing capability must stop replay, not be filled in.
+
+        **What this test does NOT establish, measured rather than assumed.** It
+        was written expecting to separate `m12c` from `m12b`; it does not. It
+        kills neither, and the pair is distinguished by two pre-existing
+        derivation-record tests instead. It is kept because the property is real,
+        and it is labelled here so nobody reads it as the separator it is not.
+
+        **And the refusal it observes is weaker than "by name".** A mutation
+        giving `EpochProviderConfig.max_getblocks_positions` a default SURVIVES
+        this test, because `_resolved_from_scope` reads the raw scope mapping and
+        raises `KeyError` before the model's requiredness matters. So the guard
+        that actually stops a silent default is the raw-dict read, not the
+        schema -- and the failure a reader gets today is a `KeyError` whose text
+        happens to contain the field name rather than a `ReplayError` that
+        explains it. Naming it properly is a behaviour change and is not on this
+        branch's path; the gap is recorded rather than quietly closed.
+        """
+
+        from slot_audit.replay import _resolved_from_scope
+
+        run, _epoch, _target = await self._sealed_run()
+        root = run.evidence_root
+        scope = json.loads(
+            (root / "artifacts" / "scope.json").read_text(encoding="utf-8")
+        )
+        scope["providers"] = [
+            {k: v for k, v in item.items() if k != "max_getblocks_positions"}
+            for item in scope["providers"]
+        ]
+
+        with self.assertRaises(Exception) as caught:
+            _resolved_from_scope(scope, car_path=str(root / "artifacts"))
+
+        # The field is named in the failure, however it is raised. Asserting the
+        # exception TYPE would pin the KeyError this currently is, which is the
+        # thing worth changing rather than the thing worth pinning.
+        self.assertIn("max_getblocks_positions", str(caught.exception))
+
     async def test_an_unpinned_epoch_keeps_its_provenance_citation(self) -> None:
         """A citation that does not survive the trip is not carried by the
         sealed artifact, which is the only copy anybody reads afterwards.

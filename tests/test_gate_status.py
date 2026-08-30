@@ -321,6 +321,41 @@ class TheSameEmptySetMeansTwoThingsTests(unittest.IsolatedAsyncioTestCase):
         arguments["performed"] = performed
         return build_assessment(**arguments)
 
+    async def test_the_continuity_gate_reads_the_pass_flag_not_the_failure_list(
+        self,
+    ) -> None:
+        """The second of the two tests owed since branch 1b's sweep.
+
+        `n10` and `n11` shared all five of their killing tests, so the sweep
+        proved one thing where it reported two. The code-level argument that
+        separates them, per `E24`'s rule: `n10` breaks the GATE -- it drops the
+        `performed.hash_link_validation` conjunct, so a run with no chain
+        failures reports PASS whether or not any link was validated. `n11` breaks
+        the ORCHESTRATOR -- it hands the assessment `ALL_PASSES_PERFORMED`
+        regardless of whether the anchor verified.
+
+        Every existing test reached the gate THROUGH the orchestrator, so both
+        mutations arrived at the same observable and killed the same five. This
+        one calls `build_assessment` directly with a clean continuity result and
+        `hash_link_validation=False`, which is a state the orchestrator cannot
+        produce. `n11` is not on this path at all.
+
+        The distinction is the one the gate exists for: NOT_EVALUATED is not a
+        weaker PASS. A gate that approves of a measurement nobody made is the
+        defect this whole status was introduced to remove.
+        """
+
+        assessment = await self._assess(
+            "unvalidated", PerformedPasses(hash_link_validation=False)
+        )
+        gate = assessment.gate("hash_link_continuity")
+
+        self.assertIs(gate.status, GateStatus.NOT_EVALUATED)
+        self.assertIn("not evaluated", gate.detail)
+        # And the reason, not just the status: a reader must be able to tell an
+        # unmeasured link from a measured one that happened to be consistent.
+        self.assertIn("no link had anything to be consistent", gate.detail)
+
     async def test_zero_findings_after_a_performed_pass_is_a_pass(self) -> None:
         assessment = await self._assess("clean", ALL_PASSES_PERFORMED)
         gate = assessment.gate("finding_evidence_completeness")

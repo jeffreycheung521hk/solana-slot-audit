@@ -129,6 +129,56 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+#: The one contract, decided rather than inherited from whichever site was
+#: copied last. See ``is_sha256_hex``.
+_SHA256_HEX_ALPHABET = frozenset("0123456789abcdef")
+
+
+def is_sha256_hex(value: str) -> bool:
+    """Exactly 64 lowercase hexadecimal characters. Both halves, always.
+
+    **This replaced five hand-written copies that had drifted into three
+    contracts**, measured rather than read:
+
+    - ``config.validate_digest`` checked the CHARACTER SET and never the length
+      -- its length came from a pydantic ``Field`` on the same attribute, so the
+      validator's message claimed more than the validator checked. It also
+      accepted uppercase and silently lowercased it, while saying "lowercase".
+    - ``EpochGroundTruthSpec`` checked the LENGTH and never the character set, so
+      ``dataclasses.replace(EPOCH_100_GROUND_TRUTH, car_sha256="z" * 64)`` built
+      a specification.
+    - the two ``evidence.py`` sites and the one on the boundary branch checked
+      both and rejected uppercase.
+
+    **The decision, stated because consolidating silently would have picked a
+    winner without making one.** The contract is length AND character set, and
+    the case policy is REJECT, not normalise.
+
+    Rejecting is right for three reasons and the third is the one that decides
+    it. Three of the five sites already rejected, so it is the smaller change.
+    It makes ``config.py``'s existing message true, where today that message is
+    a guard claiming more than it checks -- the disease this repository names by
+    that phrase. And normalising is specifically wrong for THIS instrument: after
+    ``.strip().lower()``, a digest the operator typed correctly and one they
+    typed wrongly are the same bytes, so the record cannot tell them apart. That
+    is `P11` at the input boundary, on the one value whose entire job is to be
+    compared byte-for-byte against a pinned constant.
+
+    **The user-visible consequence, stated rather than discovered:** a ``.env``
+    carrying an uppercase digest, or one with surrounding whitespace, now fails
+    at configuration load instead of being silently corrected. The failure names
+    the value's shape and is cheap to fix; the silent correction was not
+    detectable at all.
+
+    Deliberately NOT a validator, an exception or a normaliser. It answers one
+    question so each caller can raise its own error naming its own field --
+    which is why five sites existed rather than one call, and why collapsing
+    their *messages* would have been the wrong consolidation.
+    """
+
+    return len(value) == 64 and _SHA256_HEX_ALPHABET.issuperset(value)
+
+
 def sha256_stream(
     stream: BinaryIO,
     *,
@@ -216,7 +266,7 @@ class EvidenceRef:
             raise EvidenceError("evidence path must be a non-empty relative path")
         if ".." in Path(self.relative_path).parts:
             raise EvidenceError("evidence path must not traverse outside the store")
-        if len(self.sha256) != 64 or any(c not in "0123456789abcdef" for c in self.sha256):
+        if not is_sha256_hex(self.sha256):
             raise EvidenceError("evidence sha256 must be 64 lowercase hex characters")
         if self.byte_length < 0:
             raise EvidenceError("evidence byte_length cannot be negative")
@@ -281,7 +331,7 @@ class ShardRef:
 
     def __post_init__(self) -> None:
         _validate_shard_id(self.shard_id)
-        if len(self.sha256) != 64 or any(c not in "0123456789abcdef" for c in self.sha256):
+        if not is_sha256_hex(self.sha256):
             raise EvidenceError("shard manifest sha256 must be 64 lowercase hex characters")
         if self.byte_length < 0 or self.entry_count < 0 or self.index < 0:
             raise EvidenceError("shard counters cannot be negative")

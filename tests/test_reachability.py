@@ -221,6 +221,59 @@ class TheStructureIsRecordedInOnePassTests(ReachabilityTestCase):
         self.assertEqual(kinds.count(3), 2, "two subset nodes")
         self.assertEqual(kinds.count(2), len(self.headers))
 
+    def test_the_fixture_epoch_NAMES_its_subsets_rather_than_merely_holding_them(
+        self,
+    ) -> None:
+        """Presence is not membership, and the test above only had presence.
+
+        Owed since `8e2af5c`, where the reviewer found it. The counts above are
+        satisfied by an archive whose epoch node links STRAIGHT TO BLOCKS with
+        the two subset nodes still emitted alongside -- one epoch, two subsets,
+        one block per header, all three counts pass, and the shape is the pre-`2b`
+        one `U21` exists to refuse. What the real archive is checked against is
+        membership: `_reachability_failure` walks from the pinned root and asks
+        what the epoch NAMES.
+
+        The route to finding it is the part worth keeping. The mutation severing
+        the subset layer killed 101 tests across eleven files and ZERO in this
+        module, while a milder mutation killed nine here. **A severer mutation
+        killing fewer of the tests that own the property is the signal** -- the
+        module whose name matches the defect is the one to check first, not last.
+        """
+
+        from slot_audit.car import iter_car_blocks, read_car_header
+
+        path = self.tmp_path / "fixture.car"
+        path.write_bytes(self.epoch.car_bytes)
+
+        epoch_node = None
+        subset_cids = set()
+        with path.open("rb") as stream:
+            read_car_header(stream)
+            for section in iter_car_blocks(stream):
+                node = section.decode()
+                if not (isinstance(node, list) and node):
+                    continue
+                if node[0] == 4:
+                    epoch_node = node
+                elif node[0] == 3:
+                    subset_cids.add(section.cid.encode())
+
+        self.assertIsNotNone(epoch_node, "no epoch node in the fixture")
+        assert epoch_node is not None
+        self.assertEqual(len(subset_cids), 2)
+
+        named = {link.encode() for link in epoch_node[2]}
+
+        # Equality, not containment. Containment passes for an epoch that names
+        # its subsets AND links blocks directly beside them, which is the hybrid
+        # the severing mutation would produce.
+        self.assertEqual(
+            named,
+            subset_cids,
+            "the epoch node must name exactly the subset nodes in the archive",
+        )
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

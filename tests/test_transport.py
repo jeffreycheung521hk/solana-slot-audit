@@ -383,5 +383,98 @@ class ScriptedTransportTests(TransportTestCase):
         self.assertIn("f" * 64, record)
 
 
+class RawBodyTransport:
+    """Replay a fixed script of (status, RAW BYTES) pairs, then repeat the last.
+
+    ``ScriptedStatusTransport`` JSON-encodes whatever it is given, so it cannot
+    produce the case under test here: a body that does not decode at all. A
+    gateway's HTML error page is the realistic instance and is what this sends.
+    """
+
+    def __init__(self, script: list[tuple[int, bytes]]) -> None:
+        self.script = script
+        self.sent: list[dict[str, Any]] = []
+        self.closed = False
+
+    async def post(self, url: str, payload) -> TransportResponse:  # type: ignore[no-untyped-def]
+        self.sent.append(dict(payload))
+        status, body = self.script[min(len(self.sent) - 1, len(self.script) - 1)]
+        return TransportResponse(status_code=status, body=body)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+GATEWAY_HTML = b"<html><head><title>502 Bad Gateway</title></head><body></body></html>"
+
+
+class AnUndecodableBodyIsJudgedByItsStatusTests(TransportTestCase):
+    """Owed since branch 1, and the row that owed it named what to assert.
+
+    `transport.py`'s response branch changed on
+    `transport-and-provider-capabilities`: the old `if error_message is None:`
+    guard let "response body is not valid JSON" short-circuit the status branch,
+    so a 5xx carrying a non-JSON body was NOT retryable. It is now, and the
+    change was right by construction rather than by check -- nothing exercised a
+    5xx whose body does not decode.
+
+    The pair below is the point. One test showing the 5xx retried would be
+    satisfied by "anything undecodable is retried", which is a different rule
+    with the same observable result on that one input. The 200 control is what
+    makes the first assertion discriminate: the status decides, not the
+    undecodability.
+    """
+
+    async def test_a_5xx_carrying_an_undecodable_body_is_retried(self) -> None:
+        good = b'{"jsonrpc":"2.0","id":1,"result":9}'
+        transport = RawBodyTransport([(502, GATEWAY_HTML)] * 2 + [(200, good)])
+        client = self.client(transport)
+
+        call = await client.call("getSlot", [])
+
+        self.assertEqual(call.result, 9)
+        self.assertFalse(call.failed)
+        self.assertTrue(call.retried)
+        self.assertEqual(call.attempts, 3)
+
+    async def test_a_200_carrying_an_undecodable_body_is_not_retried(self) -> None:
+        """The control. Undecodability alone must not make an answer retryable.
+
+        A 200 with a broken body is a provider that answered wrongly, not one
+        that was briefly unavailable; retrying it burns budget against an
+        endpoint that will say the same thing again.
+        """
+
+        transport = RawBodyTransport([(200, GATEWAY_HTML)])
+        client = self.client(transport)
+
+        call = await client.call("getSlot", [])
+
+        self.assertTrue(call.failed)
+        self.assertFalse(call.retried)
+        self.assertEqual(call.attempts, 1)
+        self.assertEqual(len(transport.sent), 1)
+
+    async def test_the_failure_says_the_body_did_not_decode_and_keeps_the_status(
+        self,
+    ) -> None:
+        """Two facts, not one -- the distinction `RpcOutcome` was built for.
+
+        A record keeping only "not valid JSON" cannot tell a broken gateway from
+        a broken provider, and one keeping only the status cannot say why a 502
+        was unusable.
+        """
+
+        transport = RawBodyTransport([(502, GATEWAY_HTML)])
+        client = self.client(transport, max_retries=0)
+
+        call = await client.call("getSlot", [])
+
+        self.assertTrue(call.failed)
+        self.assertEqual(call.error_message, "response body is not valid JSON")
+        self.assertEqual(call.http_status, 502)
+        self.assertIsNone(call.error_code)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
