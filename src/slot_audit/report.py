@@ -372,9 +372,17 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
         if collection.version_text is not None:
             add(f"| `{collection.provider}` | `{collection.version_text}` | — |")
             continue
+        # An endpoint that ANSWERED and was refused is not an endpoint that
+        # said nothing. Reporting the second for the first is the most
+        # attributable break there is, described as an absence.
         reason = next(
             (item for item in collection.errors if item.startswith("getVersion:")),
-            "no getVersion error was recorded",
+            (
+                "the endpoint answered and the answer was refused: it did not "
+                "match the accepted version shape"
+                if collection.version_refused
+                else "no getVersion error was recorded"
+            ),
         )
         add(f"| `{collection.provider}` | **not obtained** | {reason} |")
     add("")

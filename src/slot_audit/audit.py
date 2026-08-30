@@ -194,6 +194,14 @@ class ProviderCollection:
     present_slots: frozenset[int]
     version_evidence: EvidenceRef | None
     version_text: str | None
+    #: The endpoint answered and its answer was REFUSED for shape. Distinct from
+    #: ``version_text is None``, which also covers a call that failed and one
+    #: that was never made. Without it the report says "not obtained ... no
+    #: getVersion error was recorded", which is literally true and substantively
+    #: false: the endpoint answered, and what it answered was rejected. The
+    #: preflight has carried this as a field since it was written; the collection
+    #: pass dropped it, which is the same asymmetry this module was fixed to end.
+    version_refused: bool = False
     errors: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -307,6 +315,7 @@ class ProviderCollection:
             "provider": self.provider,
             "endpoint_fingerprint": self.endpoint_fingerprint,
             "version": self.version_text,
+            "version_refused": self.version_refused,
             "version_evidence": (
                 None if self.version_evidence is None else self.version_evidence.to_payload()
             ),
@@ -585,7 +594,7 @@ async def collect_provider(
     # interpolates the value into a Markdown table cell. A refused version is
     # dropped, not repaired: the raw response is retained either way, so nothing
     # is lost but the endpoint's opportunity to write into the report judging it.
-    version_text, _version_refused = validated_version(version_call.result)
+    version_text, version_refused = validated_version(version_call.result)
 
     ranges: list[RangeResponse] = []
     present: set[int] = set()
@@ -642,6 +651,7 @@ async def collect_provider(
         present_slots=frozenset(present),
         version_evidence=version_call.raw_ref,
         version_text=version_text,
+        version_refused=version_refused,
         errors=tuple(errors),
     )
 

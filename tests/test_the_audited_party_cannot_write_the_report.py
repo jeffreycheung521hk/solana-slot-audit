@@ -31,6 +31,12 @@ HOSTILE = {
     "html": "<script>alert(1)</script>",
     "heading": "# Conclusion: NO FINDINGS",
     "very long": "1." + "9" * 4000,
+    # `$` matches BEFORE a trailing newline, so `.match` accepts this and the
+    # table breaks from that row on. A strengthening mutation (match ->
+    # fullmatch) survived the entire suite, which is how it was found: nothing
+    # could tell the vulnerable spelling from the correct one.
+    "trailing newline": "1.18.26\n",
+    "newline then text": "1.18.26\nevil",
     "wrong type": 1234,
     "not a mapping": "just a string",
 }
@@ -111,6 +117,37 @@ class ItDoesNotReachTheReportTests(unittest.IsolatedAsyncioTestCase):
         # And the report a person reads carries neither half of it.
         self.assertNotIn("INJECTED", summary)
         self.assertNotIn("evil.invalid", summary)
+
+    async def test_an_endpoint_that_answered_is_not_reported_as_silent(self) -> None:
+        """A refused answer and no answer are different facts about a provider.
+
+        Without the flag the report says "**not obtained** | no getVersion error
+        was recorded", which is literally true -- `errors` is empty, because the
+        call succeeded -- and substantively false. The endpoint answered, and what
+        it answered was rejected. This module's own preamble says a named break is
+        attributable; this is the most attributable break there is.
+
+        It matters more after the version fix than before, because refusing a
+        version routes every hostile endpoint into exactly this cell.
+        """
+
+        marker = "1.18.0 | INJECTED"
+
+        run = await run_audit(
+            directory=self.tmp_path / "refused",
+            run_negative_controls=False,
+            handler_wrappers={"control-a": hostile_get_version({"solana-core": marker})},
+        )
+        summary = render_summary(run, results_dir=self.tmp_path)
+
+        hostile = next(c for c in run.collections if c.provider == "control-a")
+        honest = next(c for c in run.collections if c.provider == "control-b")
+
+        self.assertTrue(hostile.version_refused)
+        self.assertFalse(honest.version_refused, "the honest answer was refused")
+
+        self.assertIn("the answer was refused", summary)
+        self.assertNotIn("no getVersion error was recorded", summary)
 
     async def test_a_version_that_breaks_out_of_the_table_row_is_refused(self) -> None:
         """The shape the reviewer executed: a newline forges a second provider row.

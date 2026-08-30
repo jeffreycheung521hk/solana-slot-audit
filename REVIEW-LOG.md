@@ -2167,6 +2167,69 @@ entry said "25 of 31"; see [`E26`](#author). `tests/test_boundary_walk.py` holds
 
 ---
 
+### U25 — The audited party could write into the version cell of the report
+
+**Claim.** The node version printed beside each provider is a fact about that
+provider, obtained from it and reported about it. `preflight.py` had validated it
+since it was written, and its docstring named the threat exactly: *"nothing is
+lost but the opportunity for an endpoint to write arbitrary text into this
+report."*
+
+**Attacked.** A hostile `getVersion`, answering with shapes an endpoint may choose:
+a pipe, a newline, a Markdown link, a heading, a four-kilobyte string, a non-string
+JSON value, and a value under no `solana-core` key at all.
+
+**Failure.** The collection pass in `audit.py` did not use the guard. It called
+`str()` on whatever came back — which coerces even a non-string — and `report.py`
+renders the value straight into a Markdown table cell. So one endpoint met two
+standards inside a single run and the weaker path fed the document. A version
+carrying a newline and pipes emits a second table row: a report a person reads to
+judge providers gains a provider that does not exist, written by one that does.
+**This is `P11` in its cleanest form to date** — the guard was present, correct,
+documented, and reachable by exactly one of its two callers. A rule enforced on one
+of two paths is not a rule, and the unguarded path is reliably the one nobody
+thought about.
+
+**Fixed.** On `the-audited-party-must-not-write-the-report`. `validated_version`
+and `VERSION_PATTERN` now live in `solana_codes` — the module about what Solana
+returns, which exists because that knowledge was once spread across three others —
+and both callers go through it. A refused version is dropped, never repaired; the
+raw response is retained either way, so nothing is lost but the endpoint's
+opportunity to write into the document judging it.
+
+**The first test for it was vacuous and a mutation is what said so.** It passed
+`write_car=False`. With no archive the anchor never verifies, collection never
+runs, `getVersion` is never asked, and the hostile wrapper never fires — so the
+marker was absent from the summary because *nothing had happened*. `v01`, which
+restores the pre-branch code exactly, SURVIVED with the whole suite green: a fix
+whose test could not fail, inside the commit fixing a guard nothing exercised.
+
+**And the review found the guard itself did not hold.** `.match` accepts a trailing
+newline, because Python's `$` matches before one. `v03` — the *strengthening*
+`match` → `fullmatch` — survived all 732 tests, so nothing could tell the
+vulnerable spelling from the correct one. `validated_version({"solana-core":
+"1.18.26\n"})` returned `('1.18.26\n', False)`: accepted, not refused, and the
+table broken from that row on.
+
+**Second finding of the same review: a refused answer was reported as silence.**
+The flag was discarded, so the report said *"**not obtained** | no getVersion error
+was recorded"* — literally true, because `errors` is empty when the call succeeds,
+and substantively false. The endpoint answered and its answer was rejected. The
+preflight has carried `node_version_refused` as a field since it was written; the
+collection pass dropped it, which is the same asymmetry this entry is about, one
+level down. `ProviderCollection` now carries it and the report names it.
+
+**Residual.** [`L16`](#l16--the-reason-cell-of-the-same-table-takes-arbitrary-endpoint-text):
+the *reason* cell of the same table still takes arbitrary endpoint text by the
+identical `str()` idiom, and this fix routes every refused version into exactly
+that cell — so the safety fix makes the unfixed path more travelled. This entry is
+titled "the version cell" for that reason and not for a smaller one.
+
+**Verdict.** Fixed for the version cell, with the table's other path open and named.
+5/5 mutations killed, including `v01` and `v03`, which each survived a previous
+round. Nine hostile shapes refused and four legitimate versions accepted, so the
+guard is not one that refuses everything.
+
 ## 2. Claims that were attacked and held
 
 A log of only the falsified claims reads as though the tool was entirely broken.
@@ -2909,6 +2972,25 @@ that is live-run work and not a branch's to do.
 ---
 
 
+### L16 — The reason cell of the same table takes arbitrary endpoint text
+
+`transport.py` builds `error_message = str(rpc_error.get("message", "RPC error"))`
+— the endpoint's own JSON-RPC error message, `str()`, no shape check, the identical
+idiom `U24` closed on the version. It reaches `audit.py`'s
+`errors.append(f"getVersion: {...}")` and from there the *Why not* cell of the
+provider table. An endpoint failing `getVersion` with a message carrying pipes and
+a newline forges a whole provider row, version included — verified by the reviewer
+by execution.
+
+**And `U25`'s fix makes this path more travelled, not less.** Every refused version
+now routes into exactly the branch that renders this cell. A safety fix that
+increases traffic through an unfixed path beside it is worth naming as a shape: the
+fix is still right, and it changes where the remaining risk sits.
+
+Not closed here because it is a scope question the operator holds, not because it is
+smaller. What is recorded now is the claim it bounds: `U25` closes the version cell
+and **only** the version cell.
+
 ## 4. Findings assessed and deferred
 
 Raised in review, not built. Recorded so the reasoning is inspectable.
@@ -2956,39 +3038,6 @@ assumption, the slot, the block and the entry CID, so a failing run returns a
 nothing else — not the diagnosis, and not a better one. Against roughly 31
 minutes of download plus up to 1.55 hours of anchor whose loss is recoverable as
 information, the operator declined it.
-
-**`U24` — The audited party could write into the report, because a guard
-existed on one of two paths.**
-
-`preflight.py` validated the node version from the moment it was written, and its
-docstring named this exact threat: *"nothing is lost but the opportunity for an
-endpoint to write arbitrary text into this report."* The collection pass in
-`audit.py` did not. It took whatever `getVersion` returned and called `str()` on
-it, and `report.py` renders that value straight into a Markdown table cell:
-
-    add(f"| `{collection.provider}` | `{collection.version_text}` | — |")
-
-So one endpoint met two standards inside a single run, and the weaker path was the
-one feeding the document. A version carrying a newline and pipes emits a second
-table row — the report a person reads to judge providers gains a provider that
-does not exist, written by one that does.
-
-**This is `P11` in its cleanest form to date.** The guard was present, correct,
-documented, and reachable by only one of the two callers. A rule enforced on one
-of two paths is not a rule, and the unguarded path is reliably the one nobody
-thought about. The predicate now lives in `solana_codes`, the module about what
-Solana returns, and both callers go through it.
-
-**The test that proves it was vacuous first, and the mutation is what said so.**
-It passed `write_car=False`; with no archive the anchor never verifies, collection
-never runs, `getVersion` is never asked, and the hostile wrapper never fires. The
-marker was absent from the summary because *nothing had happened*. Reverting the
-guard to its exact pre-branch form left the whole suite green — a fix whose test
-could not fail, written into the commit that fixes a guard nothing exercised. With
-the archive written the pass runs, both providers are collected, and the same
-mutation dies. The control matters as much: `control-b` answers normally, because
-a summary containing no versions at all would satisfy the assertion for the wrong
-reason.
 
 ### Acceptance criteria for the live preflight
 
@@ -3824,7 +3873,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | published manifest fixtures | `constants-trace-to-the-published-manifest` | `2219aed` | `c5dae7f` | 08-29 | `100.slots.txt` and `metadata.yaml` ship as published-bytes fixtures on the `epoch-99-boundary-path.car` principle; the DECOMPRESSED sha256 is the load-bearing pin because a digest of the compressed file attests the compression and would be satisfied by a different slot list compressed; three of epoch 100's constants are reconciled against them by the route each provenance register names, and the SHA-256 is pinned as the one that cannot be, by a test that fails the day a digest is published | 684 |
 | the taxonomy in code | `constants-trace-to-the-published-manifest` | `2219aed` | `c5dae7f` | 08-29 | the four-class vocabulary becomes six, closed and justified rather than fixed in size: `FORMAT_GUARANTEE` arrives as the note at `groundtruth.py` promised it would, and `DERIVED_FROM_PUBLISHED` is the register the epoch-100 length and counts actually occupy; every class carries a `reason`, a `scope`, and two axes drawn from declared sets — who **established** it and what its being wrong **breaks** — because the classes are not totally ordered and the neighbour clause the guard first asked for would have written an invented line into a field a test then made authoritative; the test refuses an UNLISTED label rather than a fifth one, and refuses an off-set value on either axis. **The vocabulary alone was not the item, and the first tip proved it:** the reviewer relabelled `EPOCH_99_ROOT_CID` from published to measured -- opposite establishers, opposite failure modes -- and the suite passed, because the taxonomy labelled one constant and nothing checked even that one; the application is what closes it, `PinnedConstant` carrying class and evidence, `CONSTANT_CLASSES` classifying every module constant with `OUTSIDE_THE_TAXONOMY` stating why each of the rest makes no world claim, `ConstantProvenance.constants` classifying every field the epoch-100 spec pins because they do not share one class, and the classes sealed into the payload and read back by replay, under the reviewer's deciding rule that a class names the strongest route a reader of the repository can re-perform. **The fourth instance of the same shape, found in the fix round's own review and closed with it:** the classes reached the sealed payload, which is what a machine reads, and the printed trust-chain table, which is what a person reads, was rendered by nothing that asserted it -- and this branch exists so a person can tell what a constant rests on, so the unguarded copy was the one that mattered. `tiling_defects` called from nothing, `CorroborationRecord` unintegrated, the taxonomy unapplied, the taxonomy applied everywhere except where a human reads it: each time the built thing is good and something using it is unguarded, and each time the gap sits one layer further out than the last; three mislabels corrected — block-local ordering, the schema pin, and a provenance note that had outlived its facts | 713 |
 | the flip | `constants-trace-to-the-published-manifest` | `2219aed` | `c5dae7f` | 08-29 | `verified_against_archive` goes true and [`L2`](#l2--the-epoch-100-constants-are-unverified) is discharged — the only change in this repository that fails UNSAFE, so it is the last commit of the branch and carries its evidence in a required `verified_by` field rather than in prose; the first argument for it was refuted in review and is KEPT as an argument the flag does not make, because the run's root-CID check sits after the digest check and cannot fire independently of it, so the flip rests on the constants' provenance and not on the chain; eleven of twelve fields trace to Old Faithful by a re-performable route and `car_sha256` is named as tracing nowhere | 727 |
-| the recorded debts | `pay-the-recorded-debts` | `85a957a` | `5652e0a` | 08-30 | the deferral `L2` recorded at branch 5's merge is closed as the first commit, and the four owed section-4 items follow it: rule 2 now says *including its test fixtures*, because `tests/` does not ship and a wheel reader's route is a live fetch rather than shipped bytes under a pinned digest — same constant, two classes, decided by who is holding it; a 5xx carrying an undecodable body is retried and a 200 is not, the second being the control that makes the first discriminate; the fixture epoch must NAME its subsets, asserted by equality since containment admits the hybrid a severing change produces; the two tests branch 1b's sweep owed, of which **one paid and one did not**, measured rather than claimed; and five hand-written sha256-hex checks in three contracts become one predicate with a stated decision — length AND charset, case REJECT — whose case half survived the first sweep and passed the entire suite | 732 |
+| the recorded debts | `pay-the-recorded-debts` | `85a957a` | `5652e0a` | 08-30 | the deferral `L2` recorded at branch 5's merge is closed as the first commit, and the four owed section-4 items follow it: rule 2 now says *including its test fixtures*, because `tests/` does not ship and a wheel reader's route is a live fetch rather than shipped bytes under a pinned digest — same constant, two classes, decided by who is holding it; a 5xx carrying an undecodable body is retried and a 200 is not, the second being the control that makes the first discriminate; the fixture epoch must NAME its subsets, asserted by equality since containment admits the hybrid a severing change produces; the two tests branch 1b's sweep owed, of which **one paid and one did not**, measured rather than claimed; and five hand-written sha256-hex checks in three contracts become one predicate with a stated decision — length AND charset, case REJECT — whose case half survived the first sweep and passed the entire suite | 733 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test

@@ -296,6 +296,12 @@ def validated_version(result: Any) -> tuple[str | None, bool]:
     if not isinstance(result, Mapping):
         return None, True
     raw = result.get("solana-core")
-    if not isinstance(raw, str) or not VERSION_PATTERN.match(raw):
+    # fullmatch, not match. Python's ``$`` matches BEFORE a trailing newline, so
+    # ``match`` accepts "1.18.26\n" -- which report.py then writes into a table
+    # cell, breaking the table from that row on. A strengthening mutation
+    # (match -> fullmatch) SURVIVED the whole suite, which is the measurement
+    # that found this: no test could tell the vulnerable spelling from the
+    # correct one, so the guard this module exists to hold did not hold.
+    if not isinstance(raw, str) or not VERSION_PATTERN.fullmatch(raw):
         return None, True
     return raw, False
