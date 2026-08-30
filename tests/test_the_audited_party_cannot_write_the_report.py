@@ -14,7 +14,6 @@ unguarded path is always the one nobody thought about.
 
 from __future__ import annotations
 
-import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -46,6 +45,54 @@ HOSTILE = {
     "wrong type": 1234,
     "not a mapping": "just a string",
 }
+
+
+def unescaped(character: str, text: str) -> list[int]:
+    """Indices where ``character`` appears genuinely unescaped.
+
+    **A one-character lookbehind cannot decide this, and all three assertions in
+    this file used one until a mutation proved it.** ``(?<!\\\\)\\|`` asks whether the
+    PREVIOUS CHARACTER is a backslash. The question is whether the backslash RUN
+    is odd -- an even run is a sequence of escaped backslashes, and the character
+    after it is not escaped at all.
+
+    The two differ exactly where the code goes wrong. An endpoint sends ``a\\|b``:
+
+        backslash first (correct)   a\\\\\\|b   run 3, odd  -> escaped
+        pipe first      (reversed)  a\\\\\\\\|b  run 4, even -> UNESCAPED, the cell breaks
+
+    In both, the character before the pipe is a backslash, so the lookbehind
+    reports "escaped" for both -- including the one a renderer splits. The guard
+    was accidentally right and blind precisely when the escaping order was wrong,
+    which is the docstring in `report.py` claiming a property no test could see.
+
+    Found by mutation: reversing the escape order survived all 744 tests. The
+    reviewer's first measurement AGREED with the broken detector and contradicted
+    the prose; the disagreement is what prompted computing the parity by hand.
+    """
+
+    found = []
+    for index, current in enumerate(text):
+        if current != character:
+            continue
+        run = 0
+        cursor = index - 1
+        while cursor >= 0 and text[cursor] == "\\":
+            run += 1
+            cursor -= 1
+        if run % 2 == 0:
+            found.append(index)
+    return found
+
+
+def split_on_unescaped_pipes(row: str) -> list[str]:
+    """Cells of a Markdown table row, as a renderer would see them."""
+
+    boundaries = unescaped("|", row)
+    return [
+        row[start + 1:end]
+        for start, end in zip(boundaries, boundaries[1:], strict=False)
+    ]
 
 
 class ThePredicateRefusesEveryHostileShapeTests(unittest.TestCase):
@@ -317,7 +364,7 @@ class BothCellsOfTheProviderTableTests(unittest.IsolatedAsyncioTestCase):
                 # literal character and never as a cell break. The naive split
                 # measured the raw text; what the guard defends is the rendered
                 # table, so the assertion has to agree with the renderer.
-                cells = re.split(r"(?<!\\)\|", row)[1:-1]
+                cells = split_on_unescaped_pipes(row)
                 self.assertEqual(len(cells), 3, "the endpoint opened a cell")
 
     async def test_a_link_and_raw_html_cannot_survive_the_reason_cell(self) -> None:
@@ -355,19 +402,69 @@ class BothCellsOfTheProviderTableTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(rows), 2, "the table grew or shrank a row")
         for row in rows:
-            for cell in re.split(r"(?<!\\)\|", row)[1:-1]:
+            for cell in split_on_unescaped_pipes(row):
                 with self.subTest(cell=cell.strip()[:40]):
-                    self.assertIsNone(
-                        re.search(r"(?<!\\)\[", cell), "an unescaped [ can open a link"
+                    self.assertEqual(
+                        unescaped("[", cell), [], "an unescaped [ can open a link"
                     )
-                    self.assertIsNone(
-                        re.search(r"(?<!\\)<", cell), "an unescaped < can open HTML"
+                    self.assertEqual(
+                        unescaped("<", cell), [], "an unescaped < can open HTML"
                     )
 
         # The evidence still survives, which is the whole reason this cell
         # neutralises rather than refuses.
         self.assertIn("click here", summary)
         self.assertIn("evil.invalid", summary)
+
+    async def test_a_backslash_before_a_pipe_cannot_break_the_cell(self) -> None:
+        """The payload that makes the escaping ORDER visible.
+
+        `report.py` claims the backslash replacement must run first. It is true
+        and no test could see it: reversing those two lines survived all 744
+        tests, because every assertion here used a one-character lookbehind that
+        cannot tell an odd backslash run from an even one.
+
+        This is the input that separates them. The endpoint sends a backslash
+        immediately before a pipe:
+
+            backslash first (correct)   run 3, odd  -> the pipe is escaped
+            pipe first      (reversed)  run 4, even -> the pipe is LIVE
+
+        A renderer splits the second. `unescaped()` computes the run parity, so
+        the reversed order now fails here rather than passing everywhere.
+        """
+
+        summary = await self._summary("backslash", hostile_get_version_error("down a\\|b"))
+        rows = self._provider_rows(summary)
+
+        self.assertEqual(len(rows), 2, "the table grew or shrank a row")
+        for row in rows:
+            with self.subTest(row=row[:40]):
+                self.assertEqual(
+                    len(split_on_unescaped_pipes(row)), 3, "the endpoint opened a cell"
+                )
+
+        # The evidence survives the escaping, backslash and all.
+        self.assertIn("down a", summary)
+
+    async def test_a_truncated_cell_does_not_end_in_a_live_bracket(self) -> None:
+        """The marker is escaped like everything else, because it is text too.
+
+        It used to be appended AFTER escaping, so a cell over the limit ended in
+        an unescaped `[` -- and the endpoint decided whether that happened, by
+        sending more than the limit. The per-cell invariant the tests assert was
+        false on input the audited party controls.
+        """
+
+        summary = await self._summary("long", hostile_get_version_error("y" * 400))
+        rows = self._provider_rows(summary)
+
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            for cell in split_on_unescaped_pipes(row):
+                with self.subTest(cell=cell.strip()[:30]):
+                    self.assertEqual(unescaped("[", cell), [])
+        self.assertIn("truncated", summary)
 
     async def test_the_honest_provider_is_unaffected_by_its_neighbour(self) -> None:
         """The control. A report that rendered nothing would pass every

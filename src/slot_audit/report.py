@@ -94,6 +94,14 @@ def _endpoint_cell(text: str) -> str:
     cleaned = "".join(
         character if character.isprintable() else " " for character in text
     )
+    # Truncate BEFORE escaping, so the marker is escaped like everything else.
+    # It used to be appended after, which left "[truncated]" holding an unescaped
+    # "[" -- and the endpoint chose whether that fired, by sending more than the
+    # limit. Not exploitable, since nothing defines a "[truncated]" reference,
+    # but the per-cell invariant the tests assert was false on input the audited
+    # party controls, which is the same defect one layer out.
+    if len(cleaned) > _CELL_LIMIT:
+        cleaned = cleaned[:_CELL_LIMIT] + " [truncated]"
     cleaned = (
         cleaned.replace("\\", "\\\\")
         .replace("`", "'")
@@ -101,8 +109,6 @@ def _endpoint_cell(text: str) -> str:
         .replace("[", "\\[")
         .replace("<", "\\<")
     )
-    if len(cleaned) > _CELL_LIMIT:
-        cleaned = cleaned[:_CELL_LIMIT] + " [truncated]"
     return cleaned
 
 

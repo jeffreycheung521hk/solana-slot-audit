@@ -3057,6 +3057,33 @@ anything calls it. And `](` survives every candidate neutralisation — escaping
 have measured the raw text rather than what a renderer does. What the guard claims
 is that nothing remains able to *open* anything.
 
+**Round 4 replaced the detector, because the detector could not see the property
+the code had just been given.** `report.py` claims the backslash replacement must
+run first — a supplied `\|` becomes `\\\|` and not `\\|`, so reversing those two
+lines is itself a break-out. The claim is true and **no test could see it**:
+reversing the order survived all 744.
+
+The cause was not a missing test but the detector inside the tests that existed.
+All three assertions used `(?<!\\)`, a one-character lookbehind, which asks
+whether the previous character is a backslash where the question is whether the
+backslash **run is odd**. An even run is a sequence of escaped backslashes and the
+character after it is live. On both orderings the character before the pipe is a
+backslash, so the lookbehind said "escaped" for both — including the one a renderer
+splits. **The guard was accidentally right and blind exactly where the code goes
+wrong**: this branch's own thesis, now one level below the source, in the
+instrument doing the checking.
+
+A parity-aware `unescaped()` replaces it, shared by all three assertions, and the
+reversed order now dies. Before shipping it, it was diffed against an independent
+left-to-right escape-state walker sharing no machinery with it, over 10,922
+comparisons on generated backslash-and-pipe strings: zero disagreements.
+
+**And the truncation marker moved inside the escaping.** `" [truncated]"` was
+appended *after* escaping, so a cell over the limit ended in a live `[` — with the
+endpoint choosing whether that fired, by sending more than the limit. Not
+exploitable, since nothing defines a `[truncated]` reference, but the per-cell
+invariant the tests assert was false on input the audited party controls.
+
 An executed ghost-provider payload stays inside one cell, and the assertion
 counts cells split on **unescaped** pipes — a first version split on every pipe and
 reported five cells where the rendered table has three, because `\|` is an escaped
@@ -3802,6 +3829,27 @@ cost the count-based habit does not price.
 
 ---
 
+### P13 — A measurement that contradicts a careful claim is a fork, not an answer
+
+The reviewer's detector printed "the pipe is escaped" for a reversed escape order;
+`report.py`'s docstring said reversing the order is a break-out. One had to be
+wrong, and the default move is to believe the measurement and file the prose as an
+over-claim — a move that had been correct twice already on this branch, so the
+third instance would have looked like a pattern confirming itself.
+
+It was the measurement that was wrong. Both regexes shared the same one-character
+lookbehind, so **two tools agreed and were both blind**. What resolved it was
+computing the backslash-run parity by hand: a third method sharing no machinery
+with either.
+
+**So resolve a fork with a method that shares nothing with the tools that
+disagreed.** Two tools agreeing may be agreeing about their common defect. This is
+the sibling of [`E35`](#author)'s "two incomplete measurements agreeing is not
+agreement", and it is the same day's shape once more — a failed step masked by a
+successful one, reading identical to success. The applied form: the parity helper
+that fixed this was itself diffed against independent machinery over a generated
+corpus before being trusted.
+
 ## 6. Error log
 
 Both sides. A log recording only the author's errors is the reviewer's
@@ -3945,7 +3993,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | published manifest fixtures | `constants-trace-to-the-published-manifest` | `2219aed` | `c5dae7f` | 08-29 | `100.slots.txt` and `metadata.yaml` ship as published-bytes fixtures on the `epoch-99-boundary-path.car` principle; the DECOMPRESSED sha256 is the load-bearing pin because a digest of the compressed file attests the compression and would be satisfied by a different slot list compressed; three of epoch 100's constants are reconciled against them by the route each provenance register names, and the SHA-256 is pinned as the one that cannot be, by a test that fails the day a digest is published | 684 |
 | the taxonomy in code | `constants-trace-to-the-published-manifest` | `2219aed` | `c5dae7f` | 08-29 | the four-class vocabulary becomes six, closed and justified rather than fixed in size: `FORMAT_GUARANTEE` arrives as the note at `groundtruth.py` promised it would, and `DERIVED_FROM_PUBLISHED` is the register the epoch-100 length and counts actually occupy; every class carries a `reason`, a `scope`, and two axes drawn from declared sets — who **established** it and what its being wrong **breaks** — because the classes are not totally ordered and the neighbour clause the guard first asked for would have written an invented line into a field a test then made authoritative; the test refuses an UNLISTED label rather than a fifth one, and refuses an off-set value on either axis. **The vocabulary alone was not the item, and the first tip proved it:** the reviewer relabelled `EPOCH_99_ROOT_CID` from published to measured -- opposite establishers, opposite failure modes -- and the suite passed, because the taxonomy labelled one constant and nothing checked even that one; the application is what closes it, `PinnedConstant` carrying class and evidence, `CONSTANT_CLASSES` classifying every module constant with `OUTSIDE_THE_TAXONOMY` stating why each of the rest makes no world claim, `ConstantProvenance.constants` classifying every field the epoch-100 spec pins because they do not share one class, and the classes sealed into the payload and read back by replay, under the reviewer's deciding rule that a class names the strongest route a reader of the repository can re-perform. **The fourth instance of the same shape, found in the fix round's own review and closed with it:** the classes reached the sealed payload, which is what a machine reads, and the printed trust-chain table, which is what a person reads, was rendered by nothing that asserted it -- and this branch exists so a person can tell what a constant rests on, so the unguarded copy was the one that mattered. `tiling_defects` called from nothing, `CorroborationRecord` unintegrated, the taxonomy unapplied, the taxonomy applied everywhere except where a human reads it: each time the built thing is good and something using it is unguarded, and each time the gap sits one layer further out than the last; three mislabels corrected — block-local ordering, the schema pin, and a provenance note that had outlived its facts | 713 |
 | the flip | `constants-trace-to-the-published-manifest` | `2219aed` | `c5dae7f` | 08-29 | `verified_against_archive` goes true and [`L2`](#l2--the-epoch-100-constants-are-unverified) is discharged — the only change in this repository that fails UNSAFE, so it is the last commit of the branch and carries its evidence in a required `verified_by` field rather than in prose; the first argument for it was refuted in review and is KEPT as an argument the flag does not make, because the run's root-CID check sits after the digest check and cannot fire independently of it, so the flip rests on the constants' provenance and not on the chain; eleven of twelve fields trace to Old Faithful by a re-performable route and `car_sha256` is named as tracing nowhere | 727 |
-| the recorded debts | `pay-the-recorded-debts` | `85a957a` | `5652e0a` | 08-30 | the deferral `L2` recorded at branch 5's merge is closed as the first commit, and the four owed section-4 items follow it: rule 2 now says *including its test fixtures*, because `tests/` does not ship and a wheel reader's route is a live fetch rather than shipped bytes under a pinned digest — same constant, two classes, decided by who is holding it; a 5xx carrying an undecodable body is retried and a 200 is not, the second being the control that makes the first discriminate; the fixture epoch must NAME its subsets, asserted by equality since containment admits the hybrid a severing change produces; the two tests branch 1b's sweep owed, of which **one paid and one did not**, measured rather than claimed; and five hand-written sha256-hex checks in three contracts become one predicate with a stated decision — length AND charset, case REJECT — whose case half survived the first sweep and passed the entire suite | 744 |
+| the recorded debts | `pay-the-recorded-debts` | `85a957a` | `5652e0a` | 08-30 | the deferral `L2` recorded at branch 5's merge is closed as the first commit, and the four owed section-4 items follow it: rule 2 now says *including its test fixtures*, because `tests/` does not ship and a wheel reader's route is a live fetch rather than shipped bytes under a pinned digest — same constant, two classes, decided by who is holding it; a 5xx carrying an undecodable body is retried and a 200 is not, the second being the control that makes the first discriminate; the fixture epoch must NAME its subsets, asserted by equality since containment admits the hybrid a severing change produces; the two tests branch 1b's sweep owed, of which **one paid and one did not**, measured rather than claimed; and five hand-written sha256-hex checks in three contracts become one predicate with a stated decision — length AND charset, case REJECT — whose case half survived the first sweep and passed the entire suite | 746 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
