@@ -200,6 +200,25 @@ def realistic_noise(
     return wrapper
 
 
+def hostile_get_version(payload: Any) -> HandlerWrapper:
+    """Make ``getVersion`` answer with whatever the audited party likes.
+
+    The point of the audit is that the endpoint is the subject, not a trusted
+    collaborator. Its answers are evidence, and evidence is not permitted to
+    write into the document that judges it.
+    """
+
+    def wrapper(handler: Handler) -> Handler:
+        def wrapped(url: str, method: str, params: list[Any]) -> Any:
+            if method == "getVersion":
+                return payload
+            return handler(url, method, params)
+
+        return wrapped
+
+    return wrapper
+
+
 def failing_get_version() -> HandlerWrapper:
     """Make ``getVersion`` fail, so the node version cannot be obtained."""
 
@@ -291,6 +310,7 @@ __all__ = [
     "evidence_files",
     "failing_get_blocks",
     "failing_get_version",
+    "hostile_get_version",
     "SimulatedInterruption",
     "get_block_answers",
     "interrupt_after",

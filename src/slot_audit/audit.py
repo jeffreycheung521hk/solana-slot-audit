@@ -69,7 +69,13 @@ from .groundtruth import (
     pinned_spec,
 )
 from .progress import NULL_PROGRESS, ProgressSink, build_event
-from .solana_codes import DENIAL_CODES, denies_block, describe, is_retention_limit
+from .solana_codes import (
+    DENIAL_CODES,
+    denies_block,
+    describe,
+    is_retention_limit,
+    validated_version,
+)
 from .transport import AuditRpcClient, RecordedCall
 from .verdict import ExistenceInference, GroundTruthState, ProviderSlotState, Verdict
 
@@ -573,10 +579,13 @@ async def collect_provider(
     """Enumerate one provider across the epoch, retaining every batch answer."""
 
     version_call = await client.get_version()
-    version_text: str | None = None
-    if isinstance(version_call.result, Mapping):
-        raw_version = version_call.result.get("solana-core")
-        version_text = str(raw_version) if raw_version is not None else None
+    # Through the SAME predicate the preflight uses. This path used to do
+    # str(result.get("solana-core")) with no shape check, so one endpoint met two
+    # standards in one run and the weaker one reached report.py, which
+    # interpolates the value into a Markdown table cell. A refused version is
+    # dropped, not repaired: the raw response is retained either way, so nothing
+    # is lost but the endpoint's opportunity to write into the report judging it.
+    version_text, _version_refused = validated_version(version_call.result)
 
     ranges: list[RangeResponse] = []
     present: set[int] = set()

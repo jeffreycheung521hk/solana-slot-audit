@@ -25,8 +25,11 @@ Solana would need a population this instrument does not have.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,3 +263,39 @@ __all__ = [
     "is_retryable",
     "semantics_for",
 ]
+
+#: Accepted shape for a node version string before it is copied into anything a
+#: person reads. Anything else is refused and recorded as refused.
+VERSION_PATTERN = re.compile(r"^[0-9]{1,4}(?:\.[0-9]{1,6}){0,3}[A-Za-z0-9.+-]{0,32}$")
+
+
+def validated_version(result: Any) -> tuple[str | None, bool]:
+    """Extract a node version, or refuse it. Never copy it unchecked.
+
+    Returns ``(version, refused)``. A version that does not match the expected
+    shape is dropped rather than pasted into a document people read: the raw
+    response is retained either way, so nothing is lost but the opportunity for
+    an endpoint to write arbitrary text into this report.
+
+    **It lives here, and it did not always.** The preflight had this check from
+    the start; the collection pass at ``audit.py`` did not, and did
+    ``str(result.get("solana-core"))`` instead. So the same endpoint was held to
+    two different standards by the same run, and the weaker one fed
+    ``report.py``, which interpolates the value into a Markdown table cell. An
+    endpoint answering ``getVersion`` with a pipe, a newline, or a link could
+    write rows into the audit's own report -- the audited party editing the
+    document that judges it.
+
+    Two guards existed and one was reachable. That is why this is a module-level
+    function in the module about what Solana returns, rather than a private
+    helper in whichever module happened to need it first: a rule enforced in one
+    of two paths is not a rule, and the second path is always the one nobody
+    thought about.
+    """
+
+    if not isinstance(result, Mapping):
+        return None, True
+    raw = result.get("solana-core")
+    if not isinstance(raw, str) or not VERSION_PATTERN.match(raw):
+        return None, True
+    return raw, False

@@ -60,7 +60,7 @@ from .evidence import (
     utc_now,
 )
 from .groundtruth import ArchivalProbeWindow
-from .solana_codes import TABLE_PROVENANCE, RpcErrorCode, describe, is_retryable
+from .solana_codes import TABLE_PROVENANCE, RpcErrorCode, describe, is_retryable, validated_version
 from .transport import MAX_RETRIES, AuditRpcClient, RecordedCall
 
 
@@ -91,11 +91,6 @@ MAX_PREFLIGHT_ATTEMPTS = 32
 #: The default leaves room above :data:`MIN_PREFLIGHT_ATTEMPTS` for the
 #: transient faults a real endpoint has, without leaving room for a runaway.
 DEFAULT_PREFLIGHT_ATTEMPTS = 16
-
-#: Accepted shape for a version string before it is copied into the report.
-#: Anything else is refused and recorded as refused, because the alternative is
-#: pasting whatever an endpoint felt like sending into a document people read.
-_VERSION_PATTERN = re.compile(r"^[0-9]{1,4}(?:\.[0-9]{1,6}){0,3}[A-Za-z0-9.+-]{0,32}$")
 
 #: The one integer worth lifting out of a -32001 message. Nothing else from the
 #: message is kept.
@@ -630,23 +625,6 @@ class PreflightReport:
 # -- performing the plan ----------------------------------------------------
 
 
-def _validated_version(result: Any) -> tuple[str | None, bool]:
-    """Extract a node version, or refuse it. Never copy it unchecked.
-
-    Returns ``(version, refused)``. A version that does not match the expected
-    shape is dropped rather than pasted into a document people read: the raw
-    response is retained either way, so nothing is lost but the opportunity for
-    an endpoint to write arbitrary text into this report.
-    """
-
-    if not isinstance(result, Mapping):
-        return None, True
-    raw = result.get("solana-core")
-    if not isinstance(raw, str) or not _VERSION_PATTERN.match(raw):
-        return None, True
-    return raw, False
-
-
 def _served_block(result: Any) -> bool:
     """Whether a ``getBlock`` result is shaped like a block at all.
 
@@ -779,7 +757,7 @@ async def probe_endpoint(
     first_available: int | None = None
 
     version_call = await client.get_version()
-    node_version, version_refused = _validated_version(version_call.result)
+    node_version, version_refused = validated_version(version_call.result)
     observations.append(
         _observe(
             "endpoint_version",
