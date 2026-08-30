@@ -8,13 +8,16 @@ from decimal import Decimal
 from pathlib import Path
 
 import yaml
+from pydantic import ValidationError
 
 from slot_audit.config import (
     ConfigError,
     EpochAuditConfig,
+    GroundTruthConfig,
     load_epoch_config,
     resolve_epoch_config,
 )
+from slot_audit.evidence import is_sha256_hex
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -366,6 +369,78 @@ class ShippedConfigTests(unittest.TestCase):
         for key, value in raw["thresholds"].items():
             with self.subTest(threshold=key):
                 self.assertIsInstance(value, str)
+
+
+class TheDigestPredicateHasOneContractTests(unittest.TestCase):
+    """`is_sha256_hex`, and the case policy it decides, tested where it bites.
+
+    The predicate replaced five hand-written copies that had drifted into three
+    contracts. Two were incomplete in complementary directions: this validator
+    checked the CHARACTER SET and never the length -- its length came from a
+    pydantic `Field` on the same attribute, so its message claimed more than the
+    code it sat in did -- while `EpochGroundTruthSpec` checked the LENGTH and
+    never the character set.
+
+    **The case policy is the part that needed deciding rather than merging.**
+    This site accepted uppercase and silently lowercased it while its message
+    said "lowercase"; the other four rejected it. Consolidating without choosing
+    would have picked whichever site was copied. The decision is REJECT, and this
+    is where it is asserted, because a mutation restoring `.strip().lower()`
+    survived every other test in the suite.
+    """
+
+    def _digest(self, value: str) -> str:
+        return GroundTruthConfig.model_validate(
+            {**VALID["ground_truth"], "car_sha256": value}
+        ).car_sha256
+
+    def test_a_correct_digest_passes_through_unchanged(self) -> None:
+        good = str(VALID["ground_truth"]["car_sha256"])
+
+        self.assertEqual(self._digest(good), good)
+
+    def test_an_uppercase_digest_is_REFUSED_rather_than_corrected(self) -> None:
+        """The user-visible consequence of the decision, stated as a test.
+
+        A `.env` carrying an uppercase digest now fails at configuration load
+        instead of being silently corrected. That is the point: after
+        `.strip().lower()` a digest the operator typed correctly and one they
+        typed wrongly are the same bytes, so the record cannot tell them apart --
+        `P11` at the input boundary, on the one value whose whole job is to be
+        compared byte-for-byte against a pinned constant.
+        """
+
+        upper = str(VALID["ground_truth"]["car_sha256"]).upper()
+
+        with self.assertRaises(ValidationError) as caught:
+            self._digest(upper)
+
+        self.assertIn("64 lowercase hexadecimal characters", str(caught.exception))
+
+    def test_surrounding_whitespace_is_refused_too(self) -> None:
+        """The other half of what `.strip()` used to hide."""
+
+        padded = f"  {VALID['ground_truth']['car_sha256']}  "
+
+        with self.assertRaises(ValidationError):
+            self._digest(padded)
+
+    def test_the_predicate_itself_requires_both_halves(self) -> None:
+        """Length AND character set, so neither incomplete contract can return.
+
+        Asserted on the predicate rather than only through the validator: the
+        five sites raise five different errors naming five different fields, and
+        what they must share is the question, not the message.
+        """
+
+        good = "9f6d631833a8dfe0a4253ceede8e4af18a63603f0131a71ca5e947ba77eaec5a"
+
+        self.assertTrue(is_sha256_hex(good))
+        self.assertFalse(is_sha256_hex(good.upper()), "case")
+        self.assertFalse(is_sha256_hex("z" * 64), "character set, right length")
+        self.assertFalse(is_sha256_hex(good[:-1]), "right character set, short")
+        self.assertFalse(is_sha256_hex(good + "a"), "right character set, long")
+        self.assertFalse(is_sha256_hex(""), "empty")
 
 
 if __name__ == "__main__":  # pragma: no cover

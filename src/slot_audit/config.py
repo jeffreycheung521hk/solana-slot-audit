@@ -35,6 +35,8 @@ from pydantic import (
     model_validator,
 )
 
+from .evidence import is_sha256_hex
+
 _PROVIDER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -227,10 +229,16 @@ class GroundTruthConfig(BaseModel):
     @field_validator("car_sha256")
     @classmethod
     def validate_digest(cls, value: str) -> str:
-        lowered = value.strip().lower()
-        if any(character not in "0123456789abcdef" for character in lowered):
+        # Both halves checked HERE, by the predicate the message names. The
+        # length used to come from this field's pydantic constraint while this
+        # validator checked only the character set, so the message claimed more
+        # than the code it sits in did. And the old body normalised with
+        # .strip().lower(), which accepted uppercase while saying "lowercase"
+        # and left a correctly typed digest and a wrongly typed one identical
+        # afterwards. Rejected rather than corrected: see is_sha256_hex.
+        if not is_sha256_hex(value):
             raise ValueError("must be 64 lowercase hexadecimal characters")
-        return lowered
+        return value
 
 
 #: The widest inclusive ``getBlocks`` span this build will ever request of any
