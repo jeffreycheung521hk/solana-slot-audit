@@ -2219,6 +2219,48 @@ preflight has carried `node_version_refused` as a field since it was written; th
 collection pass dropped it, which is the same asymmetry this entry is about, one
 level down. `ProviderCollection` now carries it and the report names it.
 
+**Round 2 closed three more, and two of the three were found the same way.**
+
+*The reason cell*, `L16`, is closed by NEUTRALISING rather than refusing, and the
+difference is deliberate. A version has a shape, so a bad one is dropped and
+nothing is lost — the retained raw response says everything a malformed version
+could. An error message has no shape: it is free text and it *is* the evidence, so
+dropping it would delete the only account of why a provider failed, which is `L9`'s
+defect exactly. The text survives and its power to forge structure does not.
+
+*The two remaining `.match` sites*, `_FINGERPRINT` and `_TYPE_NAME` in
+`progress.py` — the channel that decides what may reach an operator's terminal.
+Both anchored, both checked with `match`, both admitting the one trailing
+character that ends a record in every line-oriented format a value might arrive
+from. **Two, not three**: `VERSION_PATTERN` was the third and was fixed in round 1,
+and "three instances" was written down after that and would have been wrong for
+anyone acting on it.
+
+*And a conflation neither round had noticed.* `version_refused` was `True` for a
+call that **failed** — `validated_version` refuses a failed call's `None` result
+like any other non-Mapping, so the flag could not tell "answered badly" from "did
+not answer", which is the exact distinction the field's own docstring claims for
+it. The rendered report was correct **by precedence, not by correctness**: the
+reason cell prefers a `getVersion:` error string, so the refusal sentence was never
+reached on that path. The sealed record had no such rule and said plainly that a
+provider which answered nothing had been refused — a false statement about the
+audited party in the audit's own evidence. Fixed in **both** modules: `preflight`
+is cited as the one that got the version guard right, and the collection pass was
+given this field by copying `preflight`'s shape including the half `preflight` had
+wrong.
+
+**Strengthening mutations found two of the three.** Applying the *correct*
+behaviour as a mutation and watching it survive says no test can tell right from
+wrong — a different signal from a defect injection surviving, and the one that
+caught both `fullmatch` and this. It is standard here now.
+
+**An equivalent mutant, recorded rather than closed.** The first neutraliser also
+replaced `\n`, `\r`, `\r\n` and `\t` explicitly, and a mutation making every one of
+those a no-op survived — because `str.isprintable` is false for all four and the
+sweep after them already did the work. Redundant guards are not free: they cannot
+be killed, so they read as tested when nothing tests them. The redundancy was
+removed rather than declared equivalent.
+
 **Residual.** [`L16`](#l16--the-reason-cell-of-the-same-table-takes-arbitrary-endpoint-text):
 the *reason* cell of the same table still takes arbitrary endpoint text by the
 identical `str()` idiom, and this fix routes every refused version into exactly
@@ -2987,9 +3029,14 @@ now routes into exactly the branch that renders this cell. A safety fix that
 increases traffic through an unfixed path beside it is worth naming as a shape: the
 fix is still right, and it changes where the remaining risk sits.
 
-Not closed here because it is a scope question the operator holds, not because it is
-smaller. What is recorded now is the claim it bounds: `U25` closes the version cell
-and **only** the version cell.
+**Closed on the same branch, round 2, by operator ruling.** Neutralised rather than
+refused: escaped for the structural characters a cell reader honours, unprintables
+folded to spaces, and capped in length. The evidence survives; the forgery does not.
+An executed ghost-provider payload now stays inside one cell, and the assertion
+counts cells split on **unescaped** pipes — a first version split on every pipe and
+reported five cells where the rendered table has three, because `\|` is an escaped
+pipe a renderer shows as a literal. The guard defends the rendered table, so the
+assertion had to agree with the renderer rather than with the raw text.
 
 ## 4. Findings assessed and deferred
 
@@ -3873,7 +3920,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | published manifest fixtures | `constants-trace-to-the-published-manifest` | `2219aed` | `c5dae7f` | 08-29 | `100.slots.txt` and `metadata.yaml` ship as published-bytes fixtures on the `epoch-99-boundary-path.car` principle; the DECOMPRESSED sha256 is the load-bearing pin because a digest of the compressed file attests the compression and would be satisfied by a different slot list compressed; three of epoch 100's constants are reconciled against them by the route each provenance register names, and the SHA-256 is pinned as the one that cannot be, by a test that fails the day a digest is published | 684 |
 | the taxonomy in code | `constants-trace-to-the-published-manifest` | `2219aed` | `c5dae7f` | 08-29 | the four-class vocabulary becomes six, closed and justified rather than fixed in size: `FORMAT_GUARANTEE` arrives as the note at `groundtruth.py` promised it would, and `DERIVED_FROM_PUBLISHED` is the register the epoch-100 length and counts actually occupy; every class carries a `reason`, a `scope`, and two axes drawn from declared sets — who **established** it and what its being wrong **breaks** — because the classes are not totally ordered and the neighbour clause the guard first asked for would have written an invented line into a field a test then made authoritative; the test refuses an UNLISTED label rather than a fifth one, and refuses an off-set value on either axis. **The vocabulary alone was not the item, and the first tip proved it:** the reviewer relabelled `EPOCH_99_ROOT_CID` from published to measured -- opposite establishers, opposite failure modes -- and the suite passed, because the taxonomy labelled one constant and nothing checked even that one; the application is what closes it, `PinnedConstant` carrying class and evidence, `CONSTANT_CLASSES` classifying every module constant with `OUTSIDE_THE_TAXONOMY` stating why each of the rest makes no world claim, `ConstantProvenance.constants` classifying every field the epoch-100 spec pins because they do not share one class, and the classes sealed into the payload and read back by replay, under the reviewer's deciding rule that a class names the strongest route a reader of the repository can re-perform. **The fourth instance of the same shape, found in the fix round's own review and closed with it:** the classes reached the sealed payload, which is what a machine reads, and the printed trust-chain table, which is what a person reads, was rendered by nothing that asserted it -- and this branch exists so a person can tell what a constant rests on, so the unguarded copy was the one that mattered. `tiling_defects` called from nothing, `CorroborationRecord` unintegrated, the taxonomy unapplied, the taxonomy applied everywhere except where a human reads it: each time the built thing is good and something using it is unguarded, and each time the gap sits one layer further out than the last; three mislabels corrected — block-local ordering, the schema pin, and a provenance note that had outlived its facts | 713 |
 | the flip | `constants-trace-to-the-published-manifest` | `2219aed` | `c5dae7f` | 08-29 | `verified_against_archive` goes true and [`L2`](#l2--the-epoch-100-constants-are-unverified) is discharged — the only change in this repository that fails UNSAFE, so it is the last commit of the branch and carries its evidence in a required `verified_by` field rather than in prose; the first argument for it was refuted in review and is KEPT as an argument the flag does not make, because the run's root-CID check sits after the digest check and cannot fire independently of it, so the flip rests on the constants' provenance and not on the chain; eleven of twelve fields trace to Old Faithful by a re-performable route and `car_sha256` is named as tracing nowhere | 727 |
-| the recorded debts | `pay-the-recorded-debts` | `85a957a` | `5652e0a` | 08-30 | the deferral `L2` recorded at branch 5's merge is closed as the first commit, and the four owed section-4 items follow it: rule 2 now says *including its test fixtures*, because `tests/` does not ship and a wheel reader's route is a live fetch rather than shipped bytes under a pinned digest — same constant, two classes, decided by who is holding it; a 5xx carrying an undecodable body is retried and a 200 is not, the second being the control that makes the first discriminate; the fixture epoch must NAME its subsets, asserted by equality since containment admits the hybrid a severing change produces; the two tests branch 1b's sweep owed, of which **one paid and one did not**, measured rather than claimed; and five hand-written sha256-hex checks in three contracts become one predicate with a stated decision — length AND charset, case REJECT — whose case half survived the first sweep and passed the entire suite | 733 |
+| the recorded debts | `pay-the-recorded-debts` | `85a957a` | `5652e0a` | 08-30 | the deferral `L2` recorded at branch 5's merge is closed as the first commit, and the four owed section-4 items follow it: rule 2 now says *including its test fixtures*, because `tests/` does not ship and a wheel reader's route is a live fetch rather than shipped bytes under a pinned digest — same constant, two classes, decided by who is holding it; a 5xx carrying an undecodable body is retried and a 200 is not, the second being the control that makes the first discriminate; the fixture epoch must NAME its subsets, asserted by equality since containment admits the hybrid a severing change produces; the two tests branch 1b's sweep owed, of which **one paid and one did not**, measured rather than claimed; and five hand-written sha256-hex checks in three contracts become one predicate with a stated decision — length AND charset, case REJECT — whose case half survived the first sweep and passed the entire suite | 743 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test

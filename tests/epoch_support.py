@@ -219,6 +219,28 @@ def hostile_get_version(payload: Any) -> HandlerWrapper:
     return wrapper
 
 
+def hostile_get_version_error(message: str) -> HandlerWrapper:
+    """Make ``getVersion`` FAIL with a message the audited party chose.
+
+    The other half of `hostile_get_version`. That one attacks the version cell,
+    which has a shape and can refuse. This attacks the REASON cell, which has no
+    shape: the message is free text and it is the evidence, so it cannot be
+    dropped without losing why the provider failed.
+    """
+
+    from slot_audit.transport import ScriptedRpcError
+
+    def wrapper(handler: Handler) -> Handler:
+        def wrapped(url: str, method: str, params: list[Any]) -> Any:
+            if method == "getVersion":
+                raise ScriptedRpcError(-32005, message)
+            return handler(url, method, params)
+
+        return wrapped
+
+    return wrapper
+
+
 def failing_get_version() -> HandlerWrapper:
     """Make ``getVersion`` fail, so the node version cannot be obtained."""
 
@@ -311,6 +333,7 @@ __all__ = [
     "failing_get_blocks",
     "failing_get_version",
     "hostile_get_version",
+    "hostile_get_version_error",
     "SimulatedInterruption",
     "get_block_answers",
     "interrupt_after",

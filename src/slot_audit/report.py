@@ -42,6 +42,46 @@ def _status_word(status: GateStatus) -> str:
     return status.value
 
 
+#: Longest endpoint-supplied string this report will render in a table cell.
+#: Not a security boundary on its own -- neutralising is -- but a four-kilobyte
+#: "version" is a denial of readability, and a reader skims what they can see.
+_CELL_LIMIT = 200
+
+
+def _endpoint_cell(text: str) -> str:
+    """Neutralise endpoint-controlled text for a Markdown table cell.
+
+    **Neutralised, not refused, and the difference is deliberate.** A node
+    version has a shape, so one that does not match it is *dropped*
+    (``solana_codes.validated_version``): nothing is lost, because a malformed
+    version tells a reader nothing the raw retained response does not. An error
+    *message* has no shape -- it is free text by construction, and it is the
+    evidence. Dropping it would delete the only human-readable account of why a
+    provider failed, which is the failure `L9` names: a blank reads as data loss,
+    where a named break is attributable.
+
+    So the text survives and its power to forge structure does not. A newline
+    ends a table row, a pipe ends a cell, and a backtick escapes the code span
+    the value sits in -- an endpoint that supplies all three writes rows of its
+    own into the document that judges it. Each is replaced by a visible token, so
+    a reader can see that the endpoint sent one rather than see its effect.
+    """
+
+    # Each step below is load-bearing. An earlier version also replaced "\n",
+    # "\r", "\r\n" and "\t" explicitly, and a mutation making every one of those
+    # a no-op SURVIVED -- because ``str.isprintable`` is False for all four, so
+    # the sweep below already handled them. Redundant guards are not free: they
+    # cannot be killed, so they read as tested when nothing tests them, and they
+    # hide which line is actually doing the work.
+    cleaned = "".join(
+        character if character.isprintable() else " " for character in text
+    )
+    cleaned = cleaned.replace("\\", "\\\\").replace("`", "'").replace("|", "\\|")
+    if len(cleaned) > _CELL_LIMIT:
+        cleaned = cleaned[:_CELL_LIMIT] + " [truncated]"
+    return cleaned
+
+
 def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
     """Render ``summary.md`` from the authoritative assessment and conclusion."""
 
@@ -384,7 +424,7 @@ def render_summary(run: AuditRun, *, results_dir: str | Path) -> str:
                 else "no getVersion error was recorded"
             ),
         )
-        add(f"| `{collection.provider}` | **not obtained** | {reason} |")
+        add(f"| `{collection.provider}` | **not obtained** | {_endpoint_cell(reason)} |")
     add("")
 
     add("## Request cost and limits")

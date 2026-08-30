@@ -66,6 +66,15 @@ class ProgressError(RuntimeError):
 #: ``:``, ``/``, ``?``, ``=`` or a space, so no URL and no ``str(exc)`` carrying
 #: one can satisfy this. That is the point: the restriction is what makes
 #: "type-name-only errors" a property rather than a promise.
+#: Both patterns below are anchored and both are checked with ``fullmatch``,
+#: never ``match``. Python's ``$`` matches BEFORE a trailing newline, so
+#: ``_FINGERPRINT.match("a" * 64 + "\n")`` was True and ``_TYPE_NAME.match(
+#: "Foo\n")`` was True -- an anchored pattern that admits exactly one extra
+#: character, which is the one that ends a line in every line-oriented format a
+#: value might arrive from. Measured, not supposed: a *strengthening* mutation
+#: from ``match`` to ``fullmatch`` survived the whole suite on the sibling
+#: pattern in ``solana_codes``, which is what proved no test could tell the two
+#: spellings apart.
 _TYPE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 #: A sha256 hex digest, which is the only form an endpoint's identity takes
@@ -224,14 +233,14 @@ class ProgressEvent:
                     f"{type(value).__name__}; this channel carries numbers and "
                     "identifiers, and nothing that could carry a credential"
                 )
-        if self.endpoint_fingerprint and not _FINGERPRINT.match(self.endpoint_fingerprint):
+        if self.endpoint_fingerprint and not _FINGERPRINT.fullmatch(self.endpoint_fingerprint):
             raise ProgressError(
                 "endpoint identity on this channel is a sha256 fingerprint; "
                 f"{type(self.endpoint_fingerprint).__name__} of length "
                 f"{len(self.endpoint_fingerprint)} is not one, and a URL must "
                 "never reach an operator's terminal or their log collector"
             )
-        if self.error_type and not _TYPE_NAME.match(self.error_type):
+        if self.error_type and not _TYPE_NAME.fullmatch(self.error_type):
             raise ProgressError(
                 "errors on this channel are reported as a type name only; the "
                 "value given is not an identifier, and str(exc) is exactly how "

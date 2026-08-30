@@ -757,7 +757,12 @@ async def probe_endpoint(
     first_available: int | None = None
 
     version_call = await client.get_version()
-    node_version, version_refused = validated_version(version_call.result)
+    node_version, refused_for_shape = validated_version(version_call.result)
+    # The same clause, for the same reason. This module is cited as the one that
+    # got the version guard right, and the collection pass was given its field by
+    # copying this shape -- including the half that was wrong. Fixing only the
+    # copy would leave the original defective and the citation misleading.
+    version_refused = refused_for_shape and not version_call.failed
     observations.append(
         _observe(
             "endpoint_version",

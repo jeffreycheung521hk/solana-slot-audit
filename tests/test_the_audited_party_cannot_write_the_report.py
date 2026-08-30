@@ -14,13 +14,19 @@ unguarded path is always the one nobody thought about.
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from slot_audit.report import render_summary
 from slot_audit.solana_codes import validated_version
-from tests.epoch_support import hostile_get_version, run_audit
+from tests.epoch_support import (
+    failing_get_version,
+    hostile_get_version,
+    hostile_get_version_error,
+    run_audit,
+)
 
 #: Each is a way of writing into a Markdown table cell, and the last two are
 #: ways of leaving the cell entirely.
@@ -149,6 +155,49 @@ class ItDoesNotReachTheReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("the answer was refused", summary)
         self.assertNotIn("no getVersion error was recorded", summary)
 
+    async def test_a_call_that_never_answered_is_not_recorded_as_refused(
+        self,
+    ) -> None:
+        """"Refused" means the endpoint answered and its answer was rejected.
+
+        A failed call gives `version_text is None` too, and `validated_version`
+        refuses its `None` result like any other non-Mapping — so without a
+        guard the flag says the endpoint answered and was refused, about an
+        endpoint that answered nothing. That is a false statement about the
+        audited party in the audit's own sealed evidence.
+
+        The rendered report hid it. The reason cell prefers a `getVersion:` error
+        string, so the refusal sentence was never reached on this path and the
+        document read correctly **by precedence rather than by correctness**. The
+        sealed record had no such rule. This test therefore asserts both: the
+        flag, and the precedence the report was relying on by luck.
+
+        Found by a *strengthening* mutation — applying the correct semantics —
+        surviving the whole suite, which means nothing could tell right from
+        wrong here.
+        """
+
+        run = await run_audit(
+            directory=self.tmp_path / "failed-call",
+            run_negative_controls=False,
+            handler_wrappers={"control-a": failing_get_version()},
+        )
+        summary = render_summary(run, results_dir=self.tmp_path)
+
+        failed = next(c for c in run.collections if c.provider == "control-a")
+
+        self.assertIsNone(failed.version_text)
+        self.assertFalse(
+            failed.version_refused,
+            "an endpoint that answered nothing was recorded as having been refused",
+        )
+        # Sealed, not only in memory: the payload is what a later reader has.
+        self.assertFalse(failed.to_payload()["version_refused"])
+
+        # And the precedence the report relied on, now pinned.
+        self.assertIn("getVersion: Node is unhealthy", summary)
+        self.assertNotIn("the answer was refused", summary)
+
     async def test_a_version_that_breaks_out_of_the_table_row_is_refused(self) -> None:
         """The shape the reviewer executed: a newline forges a second provider row.
 
@@ -170,6 +219,156 @@ class ItDoesNotReachTheReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(run.collections), 2)
         self.assertNotIn("evil-provider", summary)
         self.assertNotIn("1.99.0", summary)
+
+
+class BothCellsOfTheProviderTableTests(unittest.IsolatedAsyncioTestCase):
+    """The table has two paths and a guard on one of them is not a guard.
+
+    The first round closed the VERSION cell and left the REASON cell open, and
+    the fix made the open one more travelled: refusing a version routes every
+    hostile endpoint into exactly the cell that still took arbitrary text. This
+    closes it, and the two cells are closed by DIFFERENT means on purpose.
+
+    A version has a shape, so a bad one is DROPPED -- nothing is lost, because a
+    malformed version tells a reader nothing the retained raw response does not.
+    An error message has no shape: it is free text and it is the evidence, so
+    dropping it would delete the only account of why a provider failed. It is
+    NEUTRALISED instead -- the text survives, its power to forge structure does
+    not.
+    """
+
+    def setUp(self) -> None:
+        self._temporary = TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.tmp_path = Path(self._temporary.name)
+
+    async def _summary(self, name: str, wrapper: object) -> str:
+        run = await run_audit(
+            directory=self.tmp_path / name,
+            run_negative_controls=False,
+            handler_wrappers={"control-a": wrapper},
+        )
+        self.assertEqual(len(run.collections), 2, "the collection pass did not run")
+        return render_summary(run, results_dir=self.tmp_path)
+
+    def _provider_rows(self, summary: str) -> list[str]:
+        """Rows of the provider table, which is the document being defended."""
+
+        lines = summary.splitlines()
+        start = next(
+            i for i, line in enumerate(lines)
+            if line.startswith("| Provider | Node version |")
+        )
+        rows = []
+        for line in lines[start + 2:]:
+            if not line.startswith("|"):
+                break
+            rows.append(line)
+        return rows
+
+    async def test_a_trailing_newline_is_refused_in_the_version_cell(self) -> None:
+        summary = await self._summary(
+            "version-newline", hostile_get_version({"solana-core": "1.18.26\n"})
+        )
+
+        rows = self._provider_rows(summary)
+        self.assertEqual(len(rows), 2, "the table grew or shrank a row")
+        self.assertNotIn("`1.18.26\n`", summary)
+
+    async def test_a_trailing_newline_cannot_break_the_reason_cell(self) -> None:
+        summary = await self._summary(
+            "reason-newline", hostile_get_version_error("unhealthy\n")
+        )
+
+        rows = self._provider_rows(summary)
+        self.assertEqual(len(rows), 2, "the table grew or shrank a row")
+
+    async def test_a_forged_row_in_the_reason_cell_stays_one_cell(self) -> None:
+        """The reviewer's executed payload: a whole provider row, version included."""
+
+        forged = "unhealthy | ok |\n| `ghost-provider` | `9.9.9` | — |"
+
+        summary = await self._summary("reason-forged", hostile_get_version_error(forged))
+        rows = self._provider_rows(summary)
+
+        self.assertEqual(len(rows), 2, "the endpoint added a row to the table")
+        self.assertNotIn("ghost-provider` | `9.9.9", summary)
+        # The evidence survives: neutralised, not deleted.
+        self.assertIn("unhealthy", summary)
+
+    async def test_a_pipe_cannot_open_a_new_CELL_in_the_row(self) -> None:
+        """Counting rows is not enough, and a mutation is what said so.
+
+        Letting pipes through survived the row-count assertions: a pipe does not
+        end a row, it ends a CELL, so the table keeps three rows and the attacked
+        row silently grows extra columns. The header declares three cells, so the
+        assertion is on cell count within the row.
+        """
+
+        summary = await self._summary(
+            "cells", hostile_get_version_error("unhealthy | forged | extra")
+        )
+
+        for row in self._provider_rows(summary):
+            with self.subTest(row=row[:40]):
+                # Split on UNESCAPED pipes only. A first version of this split on
+                # every "|" and reported 5 cells where the rendered table has 3 --
+                # because `\|` is an escaped pipe that Markdown renders as a
+                # literal character and never as a cell break. The naive split
+                # measured the raw text; what the guard defends is the rendered
+                # table, so the assertion has to agree with the renderer.
+                cells = re.split(r"(?<!\\)\|", row)[1:-1]
+                self.assertEqual(len(cells), 3, "the endpoint opened a cell")
+
+    async def test_the_honest_provider_is_unaffected_by_its_neighbour(self) -> None:
+        """The control. A report that rendered nothing would pass every
+        assertion above for the wrong reason."""
+
+        summary = await self._summary(
+            "control", hostile_get_version_error("unhealthy | ok |\n| `x` | `1` | — |")
+        )
+
+        self.assertIn("| `control-b` | `1.18.26` | — |", summary)
+
+
+class TheProgressChannelValidatorsAreAnchoredTests(unittest.TestCase):
+    """Two anchored patterns were checked with ``match``, and nothing noticed.
+
+    `progress.py` guards what may reach an operator's terminal or log collector:
+    an endpoint identity must be a sha256 fingerprint and never a URL, and an
+    error must be a type name and never a message. Both patterns are anchored
+    ``^...$`` and both were checked with ``.match``, which in Python accepts one
+    trailing newline -- exactly the character that ends a record in every
+    line-oriented format such a value might arrive from.
+
+    Weakening either back to ``.match`` survived the whole suite before these
+    tests existed, which is the same measurement that found the version defect:
+    a *strengthening* that survives means nothing can tell the two spellings
+    apart.
+    """
+
+    def test_a_fingerprint_with_a_trailing_newline_is_refused(self) -> None:
+        from slot_audit.progress import _FINGERPRINT
+
+        self.assertIsNotNone(_FINGERPRINT.fullmatch("a" * 64))
+        self.assertIsNone(_FINGERPRINT.fullmatch("a" * 64 + "\n"))
+
+    def test_a_type_name_with_a_trailing_newline_is_refused(self) -> None:
+        from slot_audit.progress import _TYPE_NAME
+
+        self.assertIsNotNone(_TYPE_NAME.fullmatch("ValueError"))
+        self.assertIsNone(_TYPE_NAME.fullmatch("ValueError\n"))
+
+    def test_the_channel_refuses_an_event_carrying_either(self) -> None:
+        """Through the constructor, not the pattern: the guard is what runs."""
+
+        from slot_audit.progress import ProgressError, build_event
+
+        with self.assertRaises(ProgressError):
+            build_event("collection_started", endpoint_fingerprint="a" * 64 + "\n")
+
+        with self.assertRaises(ProgressError):
+            build_event("collection_started", error_type="ValueError\n")
 
 
 if __name__ == "__main__":  # pragma: no cover

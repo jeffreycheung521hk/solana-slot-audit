@@ -594,7 +594,15 @@ async def collect_provider(
     # interpolates the value into a Markdown table cell. A refused version is
     # dropped, not repaired: the raw response is retained either way, so nothing
     # is lost but the endpoint's opportunity to write into the report judging it.
-    version_text, version_refused = validated_version(version_call.result)
+    version_text, refused_for_shape = validated_version(version_call.result)
+    # A call that FAILED did not answer badly -- it did not answer. Both give
+    # ``version_text is None`` and ``validated_version`` refuses a failed call's
+    # ``None`` result like any other non-Mapping, so without this clause the flag
+    # says "the endpoint answered and its answer was refused" about an endpoint
+    # that answered nothing. The rendered report hid it: the reason cell prefers
+    # a "getVersion:" error string, so the refusal sentence was never reached on
+    # that path. The SEALED record has no such precedence and stated it plainly.
+    version_refused = refused_for_shape and not version_call.failed
 
     ranges: list[RangeResponse] = []
     present: set[int] = set()
