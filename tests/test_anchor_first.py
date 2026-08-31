@@ -467,7 +467,7 @@ class TheAnchorSaysWhereItHasGotToTests(unittest.TestCase):
         """Asserted as values, because no fixture can reach them.
 
         A 62.9 GB archive digests in about sixty reports and streams roughly
-        about 179,000,000 sections in 179 -- one every thirty seconds or so through
+        196,980,689 sections in 197 -- one every thirty seconds or so through
         a pass that would otherwise say nothing for roughly ninety minutes.
 
         The section count is **derived, not measured**: 62,937,661,471 bytes

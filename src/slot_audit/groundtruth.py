@@ -92,7 +92,7 @@ BLOCK_NODE_SCHEMA = "slot-audit/oldfaithful-tuple-block-v1"
 
 #: How often the derivation reports its position while digesting and while
 #: parsing. A real archive is 62.9 GB and, at the 352 bytes per section measured
-#: over a 268 MB window, about 179,000,000 sections -- so these produce on the
+#: over a 268 MB window; the first real run counted 196,980,689 -- so these produce on the
 #: order of sixty and 179 reports respectively, one every thirty seconds or so
 #: through a pass that otherwise says nothing for about ninety minutes. Calling
 #: an observer per chunk or per section instead would cost a hundred and
@@ -2210,7 +2210,7 @@ def _reachability_failure(
     and `census.unkinded` count it, and the census is held against the file.
 
     The scopes differ because the artifacts do. A total claim over roughly
-    179,000,000 sections would need the reachability set `CarStructure` explicitly
+    196,980,689 sections would need the reachability set `CarStructure` explicitly
     trades away -- about 30 MB held for one pass rather than reading 62.9 GB
     twice. A bundle is four nodes, where the total claim is free and is the whole
     point, because there the question is whether the file establishes a path

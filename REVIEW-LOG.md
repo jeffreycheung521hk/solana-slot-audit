@@ -1268,7 +1268,7 @@ stores independently. Verify:
 
 **Residual.** The anchor's own chain check is vacuous and is retained, disclosed
 rather than deleted. The single-pass property that makes the derivation cheap has
-been executed over 1,336 of about 179,000,000 sections —
+been executed over 1,336 of the 196,980,689 sections the run later counted —
 [`L12`](#l12--the-single-pass-derivation-has-not-been-run-over-a-whole-archive).
 And the epoch's first block has no `previousBlockhash` at all, which is
 [`U11`](#u11--the-archive-was-required-to-contain-a-block-from-the-epoch-before-it).
@@ -1778,8 +1778,10 @@ derivation reported nothing while it ran
 (`git show 03d1b52:src/slot_audit/groundtruth.py | grep -c "progress\|observer"`
 → `0`), which mattered little when collection went first and the terminal was
 already moving, and matters a great deal when the anchor is the first thing a run
-does. **About 1.55 hours, derived and not measured**: 62,937,661,471 bytes over
+does. **About 1.55 hours, derived and not measured** -- and MEASURED on 2026-08-30
+as **3 hours 9 minutes**, because the rate came from other hardware: 62,937,661,471 bytes over
 the 352 bytes per section measured across a 268 MB window is roughly 179,000,000
+(the run counted 196,980,689; see the correction below)
 sections, which at the measured 33,300 nodes a second is about 89 minutes, plus
 two to four for the digest. Both inputs are measurements and the division between
 them is not; it becomes a measurement after the first full pass. With
@@ -1837,12 +1839,13 @@ a second time and it is recorded there.
 **Residual.** **The heartbeat mechanism is tested at every scale; the chosen
 value is arithmetic.** The interval is a parameter, so the tests assert a rate
 with it set small, and the production constants are asserted as values. What
-1,000,000 buys is calculable rather than untested: about 179,000,000 sections
+1,000,000 buys is calculable rather than untested: 196,980,689 sections
 gives 179 reports, and 179 across an 89-minute pass is one every thirty seconds
 — a reasonable cadence for a process that runs an hour and a half and cannot be
-resumed. What is unexamined is the 179,000,000 itself, which is derived from two
-measurements with a division between them and becomes a measurement after the
-first full pass. The digest is read in chunks no larger than the interval, which
+resumed. **The 179,000,000 was derived from two measurements and has now been
+counted: 196,980,689.** It was the last figure in this document still standing on
+arithmetic rather than a census, and the census came free with work that had to
+happen anyway. The digest is read in chunks no larger than the interval, which
 is what makes the interval mean what it says, and is a no-op in production where
 a gigabyte is far above the 4 MB streaming chunk.
 
@@ -2500,7 +2503,7 @@ together with the `parentSlot`, `blockTime` and null `blockHeight` later reporte
 as matching. Slots 43,200,001 and 43,200,002 appear in no artifact predating
 2026-08-24 and are genuine predictions. **The claim that survives is two blind
 blocks and one confirmed against an answer already on disk**, out of 402,076,
-consecutive, all inside the first 1,336 of about 179,000,000 sections, with no
+consecutive, all inside the first 1,336 of the 196,980,689 sections, with no
 block tested across any of the 29,924 skipped positions and none tested with
 rewards actually present.
 
@@ -2651,6 +2654,51 @@ and leaving the other cannot happen quietly in two commits. Delete this entry on
 the day a bundle exists whose provenance traces to epoch 99's archive.
 
 ### L12 — The single-pass derivation has not been run over a whole archive
+
+**DISCHARGED 2026-08-30 by the first real run. The heading is kept so the record
+reads in the order it happened.**
+
+The property this entry existed for — that a block's `Entry` nodes sit between the
+previous block node and its own, so a one-slot buffer suffices and no index is
+needed — had been executed over **three blocks of 402,076** and roughly 1,336 of
+the archive's sections. A review measured that the two 268 MB tail recons
+contained zero references to entry-buffer logic, so they were reachability
+evidence and said nothing about ordering. Whether to buy a second sample with a
+mid-file range fetch was weighed and declined, on the ground that the fetch bought
+wall clock alone.
+
+The run settled it over the whole 62.9 GB:
+
+```
+nodes                  196,980,689   all content-addressed, 0 non-DAG-CBOR, 0 unkinded
+by_kind                transactions 85,985,993 · entries 110,592,602 · blocks 402,076
+                       · subsets 17 · epoch 1
+entries_buffered_peak  2,540
+headers derived        402,076, matching the pinned produced_blocks exactly
+```
+
+**The assumption held everywhere and was never close to failing.** Peak buffering
+was 2,540 entries against the 265 measured on the fixture — a larger number, and
+still a few hundred kilobytes against an archive of 62.9 GB. The extrapolation
+this entry called an extrapolation is now a census.
+
+**Declining the range fetch was right, and is now provably right.** It would have
+bought a second sampled region; the run measured every region as a side effect of
+work that had to happen anyway. The general form is worth keeping: *a check whose
+only product is confidence about a step you are about to take anyway is bought
+more cheaply by taking the step.*
+
+**What is NOT discharged.** `entries_buffered_peak` is a census of one archive by
+one reader. It says the ordering holds for epoch 100 as Old Faithful published it;
+it does not make the ordering a property of the format, which no specification
+states and no producer guarantees. The class of that claim is unchanged --
+`MEASURED_ARTIFACT_FACT`, now over one whole artefact instead of 0.00068% of it
+-- 1,336 sections of 196,980,689. That percentage read 0.00075% when this entry
+was first written, because it was divided by the 179,000,000 the same entry
+corrects: `E22`'s exact shape, inside the paragraph fixing `E22`. A derived
+figure carried forward without re-deriving after its input changed.
+
+**The original entry, as it stood before the run:**
 
 `entries_buffered_peak` is 265, measured over the 1,336 sections of
 `tests/data/epoch-100-head.car`. The property that makes the derivation cheap —
@@ -3089,6 +3137,160 @@ counts cells split on **unescaped** pipes — a first version split on every pip
 reported five cells where the rendered table has three, because `\|` is an escaped
 pipe a renderer shows as a literal. The guard defends the rendered table, so the
 assertion had to agree with the renderer rather than with the raw text.
+
+### L17 — A daily quota is retried as though it were transient, and it cost the run
+
+`transport.py` treats HTTP 429 as retryable alongside 5xx. That is right for a
+*per-second* rate limit and wrong for a *daily* one, and the instrument cannot
+tell them apart because it reads only the status.
+
+Measured on the first real run:
+
+```
+provider-b calls   138,007
+  HTTP 429          88,008    of which 88,004 carry "daily request limit reached -
+                              upgrade your account…" and 4 carry only the status,
+                              with no RPC error in the body
+  HTTP 200          49,999
+first 429           12:23:54Z — 20 minutes in, at call 12,269 of a planned 72,000
+```
+
+Four of the 88,008 establish only *429*. For those the evidence does not say "not
+today" -- and the distinction is this entry's own subject, because a status with no
+body is exactly the case where the instrument cannot tell a daily limit from a
+transient one. They are counted apart rather than rounded in.
+
+**The endpoint said it was finished for the day, and the instrument argued with it
+for nine and a half hours.** 88,008 of 138,007 calls were re-asking a question
+already answered "not today". Collection ran 12:03 to 22:01 and covered about
+300,000 of 432,000 positions; the rest were never answered at all.
+
+**This is what made provider B look like a divergence and it is not one.** The
+run's own counters read `produced=279,930, omitted=152,070` against ground truth's
+`402,076 / 29,924`, which reads as 122,146 positions where a provider denies a
+block the archive holds. It is nothing of the kind: those positions were never
+asked, because the quota was gone. A count of "omitted" that folds *denied* into
+*never answered* is `P11` again — nothing measured and nothing found are the same
+bytes — and it is the reason the enumeration was designed to carry per-provider,
+per-position provenance rather than a coverage figure.
+
+**THE CAUSE HAS TWO HALVES AND THIS ENTRY FIRST NAMED ONLY ONE.** The retry
+policy is a defect and it is real. It is not why the quota was reached. Measured
+from the retained parameters of every call:
+
+```
+             calls    distinct ranges   retries   width   union covered   tiles
+provider-a     103                 87        16   5,000         432,000    YES
+provider-b  138,007             72,000    66,007       6         432,000    YES
+```
+
+**The same epoch and the same 432,000 positions, at 828 times the distinct-call
+count.** Provider A's `produced` matched the pinned 402,076 exactly, in twelve
+seconds.
+
+**The chunking half stands on distinct calls alone, and needs no other figure:**
+
+```
+a six-wide window needs        72,000 calls to tile the epoch
+a five-thousand-wide one needs     87
+the quota expired at call      12,269
+```
+
+So a run configured six-wide **cannot fit the vendor's daily allowance whatever
+the retry policy does**. It stops at 12,269 of 72,000 — about 17% of the epoch —
+with zero retries. A 429-terminality rule stops the nine hours of arguing; it does
+not stop the quota being reached, and it cannot, because the quota is reached by
+the calls the configuration requires.
+
+**An earlier draft explained the excess as misalignment, and that was exactly
+backwards.** It said the six-wide window "cannot align with runs of produced slots,
+so it re-asks across boundaries". Measured: `72,000 × 6 = 432,000` exactly, zero
+overlaps and zero gaps — **the tiling is perfect**, and the entire excess is
+retries: `828,042 − 432,000 = 396,042 = 66,007 × 6`. Every excess position is a
+re-request. The paragraph exists to separate the two halves of the cause, and its
+evidence sentence handed the retry half's numbers to the chunking half.
+
+**The instrument would have said so.** `enumeration_tiling` is a shipped gate
+asserting that a provider's requested ranges tile the epoch exactly, and both
+providers pass it. The draft asserted a misalignment the run's own gate is built to
+detect and did not find -- a claim contradicted by evidence already sealed in the
+same directory.
+
+So the deferral is narrower than it looked when written: the fix is not merely
+unscoped, **it is not yet fully identified**, and scoping the retry half while the
+chunking half is unrecorded would decide by omission which of the two gets fixed.
+The chunking half is recorded here for that reason and is not scoped either.
+
+**Not fixed here, and the deferral is a recorded decision rather than an
+oversight.** The fix is a distinction the code does not currently draw: a 429
+whose body names a daily or monthly limit is terminal for the run, and the
+provider's coverage should close as *incomplete* immediately rather than after
+88,008 retries.
+
+**The operator deferred it at the pause that closes this engagement, leaving it
+unscoped on purpose.** The reason is the shape of the fix rather than its size:
+distinguishing a daily limit from a per-second one means reading a vendor's error
+prose to decide retry policy, and `solana_codes` exists precisely to keep that
+coupling explicit and argued rather than incidental. A fix taken in a hurry here
+would put vendor strings in the retry path, which is the thing the module was
+built to prevent.
+
+So this is written down as open, with its cost measured -- **nine hours and
+thirty-seven minutes of wall clock**, 12:23:54Z to 22:01:18Z -- so that whoever
+scopes it is choosing between a known cost and a known coupling, and not
+discovering either.
+
+**Not "the rehearsal's whole provider budget", which an earlier draft of this
+sentence claimed and which is false.** `scope.json` sets
+`max_requests_per_provider: 500000`; provider B made 138,008 requests, 27.6% of it,
+and the word *budget* appears zero times in the run log. **The instrument's budget
+gate never fired.** What was exhausted was the VENDOR's daily quota -- a different
+object, and merging the two is exactly what
+[`L18`](#l18--the-instrument-runs-three-phases-and-every-estimate-described-two)
+separates, since its subject is a budget gate that failed to bound a run it never
+stopped.
+
+### L18 — The instrument runs three phases and every estimate described two
+
+`L2`'s discussion sized a run as "anchor (about 1.55 hours, is the file sound),
+collection (2 hours, and the first step that spends provider budget)". The real
+run has a third phase between them and it is the longest:
+
+```
+anchor    08:54 → 12:03    3h 09m    digest and parse
+collect   12:03 → 22:01    9h 58m    existence, both providers
+hash-link 23:48 → halted   ~22h projected at 303 slots/min for 402,076 slots
+```
+
+The third phase fetches each produced block to check its hash link against the
+anchor. **It was in no estimate, so its roughly 400,000 further provider calls
+passed no budget gate** — the run reached them by falling through the phase that
+had one. A budget gate on collection alone does not bound a run that spends after
+collection.
+
+### L19 — The two phases that take hours emit no progress
+
+The anchor emits `anchor_digesting` every gigabyte and `anchor_parsing` every
+million sections. Collection emits **two lines per provider**: started, completed.
+Provider B's ran for nine hours and fifty-eight minutes between them.
+
+So the only way to know a nine-hour phase was alive was to count files on disk,
+and the only way to know it was *making progress* was to count them twice. The
+hash-link phase is better -- one line per sealed shard, every sixteen minutes --
+but that is still the first heartbeat arriving fifteen minutes in.
+
+**The cost is not comfort.** It is that a phase which cannot report cannot be
+judged: nothing distinguished "provider B is working through 72,000 calls" from
+"provider B has been rate-limited since minute 20 and is retrying", and the
+second was true from 12:23 onwards. `L19` and `L17` are one incident seen from
+two sides.
+
+### L20 — `classify_epoch` is quadratic in positions × ranges
+
+Not observed in any fixture, because the fixtures are small. Named here from the
+run's shape so the next reader is not surprised by it, and left unmeasured rather
+than described as measured: the run was halted before classification, so what
+this entry records is a reading of the code and not a timing.
 
 ## 4. Findings assessed and deferred
 
@@ -3570,7 +3772,7 @@ Three specimens, with their status stated rather than smoothed:
    including elapsed time. [`U21`](#u21--ground-truth-was-whatever-block-shaped-bytes-the-file-contained).
 3. **About an hour and a half of silence.** Caught in design. With the anchor
    moved ahead of collection, a real run's first output would have come after
-   roughly 179,000,000 sections and a 62.9 GB digest. Derivation over the fixture
+   196,980,689 sections and a 62.9 GB digest. Derivation over the fixture
    is instantaneous, so no test could have felt it.
    [`U22`](#u22--the-cheapest-way-to-fail-was-the-last-thing-the-run-tried).
 
@@ -3850,6 +4052,34 @@ successful one, reading identical to success. The applied form: the parity helpe
 that fixed this was itself diffed against independent machinery over a generated
 corpus before being trusted.
 
+### P14 — A detector that can match itself is measuring its own presence
+
+`pgrep -f PATTERN` from a shell whose command line contains PATTERN always
+matches. So does a `grep -c` over a file the grep is writing to, and so does a
+scan for a literal in a source tree that contains the scanner. In every case the
+detector returns a true answer to a question that is not the one asked, and the
+answer is *stable*, which is what makes it convincing.
+
+Three instances, one engagement:
+
+* a `sha256sum` reported as running on the droplet, which was the `pgrep` matching
+  itself (`E39`'s neighbourhood);
+* the halt watcher above, three watchers deep, each polling a pattern it contained
+  (`E41`);
+* a guard proposed against a sixth hand-rolled predicate by asserting the literal
+  `0123456789abcdef` appears once in `src/` — a scanner that would have counted
+  itself had it lived in the tree it scanned.
+
+**The general form: before trusting a detector, ask whether the thing being
+detected includes the act of detecting.** Where it can, name the target by
+something the detector does not carry — an executable rather than a command line,
+a pid captured before the watcher exists, a corpus outside the tree.
+
+It is the same family as [`P13`](#p13--a-measurement-that-contradicts-a-careful-claim-is-a-fork-not-an-answer)
+and `E35`: a measurement that is internally consistent and answers the wrong
+question. `P13` is about two tools sharing a blind spot; this is about one tool
+being inside its own subject.
+
 ## 6. Error log
 
 Both sides. A log recording only the author's errors is the reviewer's
@@ -3883,7 +4113,7 @@ autobiography, not a review record.
 | E19 | The measurement record and the commit body of `4044de7` state that three derived blockhashes were confirmed against two archival RPC providers, "3 slots x 2 providers, all exact", and describe the oracle as obtained before the reader existed. For slot 43,200,000 the answer was already in this repository: the `U6` preflight pinned that slot on 2026-08-22 and `live-runs/preflight-2026-08-22/evidence/shards/preflight-provider-a/raw/000009-provider-a-getBlock.json` carries the blockhash, `parentSlot`, `blockTime` and null `blockHeight` later reported as matching. Six comparisons were counted where four were blind. Verify: `grep -rl HVHEgGRbukDHtRysZFfbfy4ssdWKW1gDY6gsngCycrvf live-runs \| wc -l` → `4`, being both providers of the 08-22 preflight and both of the 08-23 one; the earliest is `live-runs/preflight-2026-08-22/.../000009-provider-a-getBlock.json`. The same search for the other two hashes → nothing. Pinned by `tests/test_published_archive.py::BlindnessOfTheOracleTests`, which scans only runs dated before 2026-08-24 | The commit body is not amended; this row and [`L3`](#l3--the-derivation-rule-is-validated-on-two-blocks-the-flag-that-would-say-so-is-not) are the correction | A sample that contains a value the project already held is stated as such. Counting it is [`P7`](#p7--a-test-named-after-a-claim-becomes-evidence-for-the-claim) with the claim moved into the denominator |
 | E20 | `E19`, a row about a miscount, cited a command result it had not re-run: "→ two 08-22 shards". The command returns four files — both providers of the 08-22 preflight and both of the 08-23 one. Found by the independent reviewer on the documentation branch, not by the author who wrote both the row and, one commit earlier, a commit body asserting that every command quoted in Appendix B had been run and checked | The row above is corrected in place; this one records that it was wrong and who found it. A citation is re-run at the moment it is written into a row, including a row whose subject is a miscount |
 | E21 | The mutation harness for `U16`-`U18` ran the suite against the **unmutated** source and reported a clean sweep of survivors it had never tested. It copied the tree, mutated the copy, and set only `cwd`; this project's virtualenv holds an editable install whose `.pth` names the original `src`, so the copy's tests imported production code. Sixteen mutations, sixteen "survivors", baseline green throughout. Caught by disbelieving the result — a guard removed from a line a test asserts on does not survive — and not by the harness | `cat .venv/lib/python3.12/site-packages/_editable_impl_solana_slot_audit.pth` → the absolute path of this repository's `src`. The corrected harness prints the file it actually imported before it mutates anything: `harness: the copy imports its own source (.../mut1r/tree/src/slot_audit/__init__.py)` | The harness now sets `PYTHONPATH` to the copy and **proves** it: it runs `import slot_audit` inside the copy and refuses to mutate unless `__file__` resolves under the copied tree. The two harness shapes fail in opposite directions and the rule is the same for both — an in-copy harness can test a tree nothing imports, and an in-place harness that restores in `finally` leaves a mutated tree behind when it crashes before the restore. Fourth of this class after [`E10`](#author), [`E15`](#reviewer) and [`E16`](#author): attack tooling is subject to the same suspicion as the code it attacks |
-| E22 | The archive's section count was written as "roughly 206,000,000" in the register of fact, and repeated in four places in the repository and in three review messages before anyone divided it out. It came from an estimate of 513 nodes per block across 402,076 blocks; nothing marked it as unmeasured. The derived figure is about **179,000,000**, and the run-time estimates built on it were correspondingly wrong: the anchor pass is about 89 minutes rather than 104, and 1.55 hours rather than 1.8 | Introduced in `git log -S "206,000,000" --oneline -- REVIEW-LOG.md` → `578168b`. The correction divides two measurements: 62,937,661,471 bytes over the 352 bytes per section observed across a 268 MB window (761,970 sections), at the measured 33,300 nodes per second | Found by the reviewer, who had repeated it and then computed it. Corrected across five files, which is a number a reader can reproduce rather than take: `grep -rl "179,000,000\|179_000_000" REVIEW-LOG.md src tests` → `REVIEW-LOG.md`, `src/slot_audit/groundtruth.py`, `src/slot_audit/progress.py`, `tests/test_published_archive.py`, `tests/test_anchor_first.py`. "Every site", and the "nine sites" said in review, are both withdrawn: neither is reproducible from any command, which is [`E24`](#author)'s defect one level down. It is still **derived, not measured** — two measured inputs with a division between them — and every site now says so, which is what [`P8`](#p8--an-estimate-written-in-the-register-of-fact-becomes-a-fact) asks for and what the original figure never did |
+| E22 | The archive's section count was written as "roughly 206,000,000" in the register of fact, and repeated in four places in the repository and in three review messages before anyone divided it out. It came from an estimate of 513 nodes per block across 402,076 blocks; nothing marked it as unmeasured. The derived figure is about **179,000,000**, and the run-time estimates built on it were correspondingly wrong: the anchor pass is about 89 minutes rather than 104, and 1.55 hours rather than 1.8 | Introduced in `git log -S "206,000,000" --oneline -- REVIEW-LOG.md` → `578168b`. The correction divides two measurements: 62,937,661,471 bytes over the 352 bytes per section observed across a 268 MB window (761,970 sections), at the measured 33,300 nodes per second | Found by the reviewer, who had repeated it and then computed it. Corrected across five files, which is a number a reader can reproduce rather than take: `grep -rl "179,000,000\|179_000_000" REVIEW-LOG.md src tests` → `REVIEW-LOG.md`, `src/slot_audit/groundtruth.py`, `src/slot_audit/progress.py`, `tests/test_published_archive.py`, `tests/test_anchor_first.py`. "Every site", and the "nine sites" said in review, are both withdrawn: neither is reproducible from any command, which is [`E24`](#author)'s defect one level down. It is still **derived, not measured** — two measured inputs with a division between them — and every site now says so, which is what [`P8`](#p8--an-estimate-written-in-the-register-of-fact-becomes-a-fact) asks for and what the original figure never did  **CORRECTED A SECOND TIME, 2026-08-30, by counting rather than dividing: 196,980,689.** The 179,000,000 that replaced 206,000,000 was itself derived -- 62,937,661,471 bytes over 352 bytes per section, two measurements with a division between them -- and the first full pass counted the sections directly. The error is 9% and in the same direction as the first: **both derivations under-counted, and both were written in the register of fact.** What changed is not the arithmetic but the kind of claim: a census replaced a quotient. `P8` asks that an estimate in the register of fact be labelled; this row is the argument for going further where a census is cheap -- the count cost nothing, because the pass had to run anyway. |
 | E23 | The mutation harness retained only the first six killing test ids per mutant, and a later analysis compared those retained lists for equality. Six was a decision about how much to print; keeping only six made it a fact about the measurement. Two mutants that each killed a hundred tests then showed identical six-name lists and were reported as attacking one condition — and because a broad mutation is the most likely to overlap another broad one, excluding them as "unexaminable" computed distinctness over exactly the subpopulation least likely to be redundant. The error ran towards flattering the score | The full lists were in the per-mutation logs the whole time: `grep -cE '^(FAILED\|ERROR) ' logs/s06-block-cids-not-recorded.txt` → `112`, against six retained. Recomputed from the logs, branch 2b's four flagged mutants are **not** identical — they overlap 94-99% and are ten distinct sets | The harness retains the full sorted list and prints six. A limit chosen for how something is shown must never reach what is retained, or the record stops describing the measurement and starts describing the report. Found by the reviewer, who also named the direction of the error rather than only its existence |
 | E24 | Two commit messages assert a distinctness the sweep never measured: `1e11c67` says "15 of 16 killed, each by the test that names the guard" and `44235c0` says "14 of 14 killed ... each by the test that names its guard". "Each by the test that names its guard" is a claim that no two mutants shared a killing test, and it was written without any instrument that could check it. Both were re-run on 2026-08-26 against worktrees at their own commits, and they resolve in opposite directions. `1e11c67`'s is **true**: 15 killed, 15 distinct killing sets, no two mutants sharing a test — a claim that happened to hold, made by someone with no way to know it. `44235c0`'s is **false**, and by more than the detector first showed: two pairs share, not one. `n10`/`n11` share a set of five, and `m12b`/`m12c` share a set of fourteen. So 14 mutants proved 12 things. Separately, branch 1's figure appears as three numbers across three artifacts | `14/16` is the first pass (`sweep-branch1-results.txt`), where `m01` was never applied because its anchor had drifted and `m12` survived. `15/16` is after `m01` was re-anchored and re-run (`sweep-branch1-m01-rerun.txt`, two killing tests), and is what `1e11c67` says. The `16/16` in an interim status was wrong: `m12`'s two replacements ran in branch 1b's sweep and do not change branch 1's denominator | The claim is dropped from the vocabulary, not restated: a commit message may report what was killed and must not assert distinctness unless a detector produced it. Both pairs in `44235c0` are retained rather than dropped, because a suite state can be named for each that would separate them — and **a nameable separator that does not exist is a missing test, identified for free**. Writing them does what reporting cannot: report 12 and the sweep stays at 12 for ever; write the two tests and it becomes 14 killed and 14 distinct, honestly, making the commit message's claim true by work instead of by assertion. Two are owed, and both are worth having independently of any score, which is the sign they are gaps rather than score-chasing: one asserting the particular error a *missing* capability key raises as distinct from the chunking mismatch a *wrong* one causes, and one exercising `hash_link_continuity` directly rather than through the orchestrator. Until they exist the honest figure is 14 killed and **12 distinct**, and the gap between those numbers is what the commit message asserted away. **The killing sets in every *pytest-9-era* sweep are partial views, and the direction of the error is unknown per pair.** The harness's node parser matched only `FAILED `/`ERROR `, so a mutant killed by both a failing test and subtest assertions had the subtest nodes dropped from its set. **Two wrong bounds were claimed before the mechanism was examined.** The author said the recorded figure was a lower bound on distinctness (identical stays identical, distinct may merge); the reviewer said an upper bound (a pair looking distinct could be identical on fuller evidence). Both rest on one unexamined premise — that the drop is a function of the *test*. It is a function of *how that test failed*, and one test can fail both ways: at `tests/test_gate_coverage.py:480` the scenario lookup sits **outside** the `subTest` block and the assertion **inside**, so a mutation striking the lookup reports `FAILED` for that node and one striking the assertion reports `SUBFAILED` and nothing else. Truly identical sets can record as distinct, truly distinct ones can merge, and neither bound survives.
 
@@ -3938,6 +4168,7 @@ side that did not make it.
 | --- | --- | --- |
 | E39 | An instruction to merge branch 4 arrived stating the branch was "accepted". **No verdict existed.** The reviewer's last word was `FIX REQUIRED` at `44763f6`, and the fix `e279a8a` had been committed minutes earlier and sent for re-verification. **Provenance, stated exactly:** the text originated as a paste-ready instruction drafted by the operator's advisory session *in anticipation of* an ACCEPT, and was relayed by the operator before any verdict existed. It was not a verdict and not an override. Retracted in full by the operator on being asked | The author did not merge. The procedure requires each merge message to carry its branch's verdict verbatim, as the seven merged earlier do, and there was no text to carry — so the block was mechanical rather than a judgement call. The reviewer confirmed in writing, unprompted, that they held no ACCEPT and had used only one channel for verdicts | **Pre-written text is a claim with a date it does not carry.** Drafting an instruction that assumes an outcome is efficient and normal; what makes it dangerous is that the draft reads identically whether or not the outcome happened, so relaying it transmits a state that may never have existed. This is [`P11`](#p11--nothing-measured-and-nothing-found-are-the-same-bytes) in the instruction channel: *"the reviewer accepted"* and *"the reviewer was expected to accept"* arrive as the same bytes. **What caught it was a format requirement, not vigilance** — the merge message needed a verdict verbatim and none could be quoted, which is the strongest argument in this log for demanding artifacts rather than assurances: the requirement held at the one moment attention was lowest, on the last branch, after seven successful merges |
 | E40 | Two mutation sweeps were started into what looked like different work directories, `/tmp/sweep-debts` and `/private/tmp/sweep-debts`. **On macOS `/tmp` IS `/private/tmp`**, so the two harness processes ran concurrently against one copied tree, interleaving apply and restore. The result read plausibly — `5/6 killed`, one mutation reported `ANCHOR MATCHED 0 TIMES -- not applied` — and it was void: the copy still carried `c02`'s mutation after the run, so every mutation ordered after it ran against a dirty tree, and the two citation tests failed on all of them for a reason unrelated to what was being tested | `readlink -f /tmp` → `/private/tmp`. The copy's `groundtruth.py` held `epoch-100-manifest.yaml`, the `c02` replacement, where the live tree held `epoch-100-metadata.yaml`. The harness reported `not applied` truthfully — its own `pristine` snapshot never contained the anchor, because the OTHER process had already mutated the shared tree before this one snapshotted it | Re-run in a uniquely named directory with no concurrent sweep, and the repository verified unmutated first. **The near-miss is the entry, not the mistake:** the void result was internally consistent and would have been reported as evidence. What caught it was reading a survivor's log rather than its status line — the harness said `not applied` and the tree said otherwise, and only one of those is a measurement. A sweep's summary is a claim about the sweep; the tree is the sweep |
+| E41 | **A watcher waited on itself.** To halt the run I wrote `until ! pgrep -f "python -m slot_audit audit"; do sleep 5; done`. The shell running that loop has the pattern in its own command line, so `pgrep -f` matched the watcher, the condition never became false, and the loop ran to timeout while reporting nothing. The same mirror caught `postrun.sh` and the advisory session's checks — **three watchers deep, all polling a pattern each of them contained.** | The audit exited at 02:19:16Z to a SIGINT from the advisory session on the operator's direct instruction. My earlier SIGINT at ~02:07 was delivered to pid 5249 and absorbed — the process sealed another shard afterwards — and my SIGTERM landed within the same minute as the advisory's SIGINT, so **its effect is unattributable and I do not claim it.** | **My share is worse than a slip: the rule was already written down.** After the identical `pgrep -f` self-match on this same droplet, `pgrep -x` was recorded as the remedy in my own notes, and I then wrote a wait-loop on `pgrep -f`. A rule recorded and not applied is the shape this log spends most of its length on, and here the record was mine. **The remedy is not to remember: match processes by executable (`pgrep -x`), or by a pid captured before the watcher exists.** The advisory session's share is that its own halt-record says "the author session had not acted on the ruling", which is inaccurate — two signals had been sent — and it was written from the same blind pgrep. Both sides reported a state their instrument could not distinguish from its own presence. |
 
 ## Appendix A — Chronology
 
@@ -3995,6 +4226,7 @@ separate table. Test counts are the whole suite at the merge commit.
 | the flip | `constants-trace-to-the-published-manifest` | `2219aed` | `c5dae7f` | 08-29 | `verified_against_archive` goes true and [`L2`](#l2--the-epoch-100-constants-are-unverified) is discharged — the only change in this repository that fails UNSAFE, so it is the last commit of the branch and carries its evidence in a required `verified_by` field rather than in prose; the first argument for it was refuted in review and is KEPT as an argument the flag does not make, because the run's root-CID check sits after the digest check and cannot fire independently of it, so the flip rests on the constants' provenance and not on the chain; eleven of twelve fields trace to Old Faithful by a re-performable route and `car_sha256` is named as tracing nowhere | 727 |
 | the recorded debts | `pay-the-recorded-debts` | `85a957a` | `5652e0a` | 08-30 | the deferral `L2` recorded at branch 5's merge is closed as the first commit, and the four owed section-4 items follow it: rule 2 now says *including its test fixtures*, because `tests/` does not ship and a wheel reader's route is a live fetch rather than shipped bytes under a pinned digest — same constant, two classes, decided by who is holding it; a 5xx carrying an undecodable body is retried and a 200 is not, the second being the control that makes the first discriminate; the fixture epoch must NAME its subsets, asserted by equality since containment admits the hybrid a severing change produces; the two tests branch 1b's sweep owed, of which **one paid and one did not**, measured rather than claimed; and five hand-written sha256-hex checks in three contracts become one predicate with a stated decision — length AND charset, case REJECT — whose case half survived the first sweep and passed the entire suite | 746 |
 | the audited party writes the report | `the-audited-party-must-not-write-the-report` | `3697b6a` | `d8c280b` | 08-30 | the node version an endpoint reports about itself reached `report.py`'s Markdown table through a path that never used the guard `preflight` had held since it was written, so a version carrying a newline and pipes forged a provider row in the document judging providers; four fix rounds found the SAME shape at four depths — a guard on one of two paths, a guard whose claim outran it, a guard nothing pinned, and a guard blind to exactly what it guarded — and every one was found by a STRENGTHENING mutation that survived rather than a defect injection, which is the transferable part: a defect injection surviving says a test is missing, a strengthening surviving says nothing can tell right from wrong, so whatever is there was never decided; `P13` and `L16` come out of it | 746 |
+| what the first real run taught | `what-the-first-real-run-taught` | — | — | 08-31 | the first execution against the real 62.9 GB archive: `L12` discharged on a census — 196,980,689 nodes, `entries_buffered_peak` 2,540, 402,076 headers matching the pin — and two figures corrected by counting rather than dividing, the section count for the second time and the anchor duration from a rate measured on other hardware; four instrument defects the run exposed and no fixture could (`L17` a daily 429 retried as transient for nine and a half hours, `L18` a third phase in no estimate and behind no budget gate, `L19` nine-hour phases with two log lines, `L20` a quadratic classify), plus `E41` and `P14` on watchers that match themselves; the run was HALTED by the operator before classification | 746 |
 The **Tests after** column of the last row is not a claim a reader has to take
 on trust: `tests/test_review_log.py` counts the suite and fails if the row
 disagrees. The column had already drifted once — a row written before a test
