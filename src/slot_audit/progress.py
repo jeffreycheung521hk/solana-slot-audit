@@ -118,7 +118,8 @@ EVENT_REGISTRY: tuple[EventSpec, ...] = (
         "anchor_parsing",
         "The archive is being streamed and its headers derived",
         frozenset({"sections_read", "headers_derived"}),
-        "about 179,000,000 sections at 33,000 a second is roughly ninety minutes "
+        "196,980,689 sections at the 17,800 a second the first real run measured "
+        "is about three hours "
         "of a run that cannot be resumed. An operator with no output has no way "
         "to tell this from a wedged process, and the cheap response to that "
         "doubt costs the whole pass over again",
