@@ -3163,12 +3163,23 @@ asked, because the quota was gone. A count of "omitted" that folds *denied* into
 bytes — and it is the reason the enumeration was designed to carry per-provider,
 per-position provenance rather than a coverage figure.
 
-**Not fixed here.** The fix is a distinction the code does not currently draw:
-a 429 whose body names a daily or monthly limit is terminal for the run, and the
+**Not fixed here, and the deferral is a recorded decision rather than an
+oversight.** The fix is a distinction the code does not currently draw: a 429
+whose body names a daily or monthly limit is terminal for the run, and the
 provider's coverage should close as *incomplete* immediately rather than after
-88,008 retries. It needs the operator's scope, and it needs care -- reading a
-vendor's error prose to decide retry policy is exactly the kind of coupling
-`solana_codes` exists to keep honest.
+88,008 retries.
+
+**The operator deferred it at the pause that closes this engagement, leaving it
+unscoped on purpose.** The reason is the shape of the fix rather than its size:
+distinguishing a daily limit from a per-second one means reading a vendor's error
+prose to decide retry policy, and `solana_codes` exists precisely to keep that
+coupling explicit and argued rather than incidental. A fix taken in a hurry here
+would put vendor strings in the retry path, which is the thing the module was
+built to prevent.
+
+So this is written down as open, with its cost measured -- nine and a half hours
+and the rehearsal's whole provider budget -- so that whoever scopes it is
+choosing between a known cost and a known coupling, and not discovering either.
 
 ### L18 — The instrument runs three phases and every estimate described two
 
