@@ -2692,7 +2692,11 @@ more cheaply by taking the step.*
 one reader. It says the ordering holds for epoch 100 as Old Faithful published it;
 it does not make the ordering a property of the format, which no specification
 states and no producer guarantees. The class of that claim is unchanged --
-`MEASURED_ARTIFACT_FACT`, now over one whole artefact instead of 0.00075% of it.
+`MEASURED_ARTIFACT_FACT`, now over one whole artefact instead of 0.00068% of it
+-- 1,336 sections of 196,980,689. That percentage read 0.00075% when this entry
+was first written, because it was divided by the 179,000,000 the same entry
+corrects: `E22`'s exact shape, inside the paragraph fixing `E22`. A derived
+figure carried forward without re-deriving after its input changed.
 
 **The original entry, as it stood before the run:**
 
@@ -3144,10 +3148,17 @@ Measured on the first real run:
 
 ```
 provider-b calls   138,007
-  HTTP 429          88,008    "daily request limit reached - upgrade your account…"
+  HTTP 429          88,008    of which 88,004 carry "daily request limit reached -
+                              upgrade your account…" and 4 carry only the status,
+                              with no RPC error in the body
   HTTP 200          49,999
 first 429           12:23:54Z — 20 minutes in, at call 12,269 of a planned 72,000
 ```
+
+Four of the 88,008 establish only *429*. For those the evidence does not say "not
+today" -- and the distinction is this entry's own subject, because a status with no
+body is exactly the case where the instrument cannot tell a daily limit from a
+transient one. They are counted apart rather than rounded in.
 
 **The endpoint said it was finished for the day, and the instrument argued with it
 for nine and a half hours.** 88,008 of 138,007 calls were re-asking a question
@@ -3163,6 +3174,31 @@ asked, because the quota was gone. A count of "omitted" that folds *denied* into
 bytes — and it is the reason the enumeration was designed to carry per-provider,
 per-position provenance rather than a coverage figure.
 
+**THE CAUSE HAS TWO HALVES AND THIS ENTRY FIRST NAMED ONLY ONE.** The retry
+policy is a defect and it is real. It is not why the quota was reached. Measured
+from the retained parameters of every call:
+
+```
+provider-a   103 calls   median width 5,000   506,000 positions requested   12 SECONDS
+provider-b   138,007     median width     6   828,042 positions requested   9h 58m
+```
+
+**The same epoch and the same 432,000 positions, at 1,340 times the call count.**
+Provider A's `produced` matched the pinned 402,076 exactly, in twelve seconds.
+Provider B needed 828,042 requested positions to cover 432,000 -- the six-wide
+window cannot align with runs of produced slots, so it re-asks across boundaries.
+
+The vendor's quota is a fixed daily allowance. What decides whether a run fits
+inside it is how many calls the run makes, and this run made 138,007 to do work
+another endpoint did in 103. **A 429-terminality rule would stop the nine hours of
+retrying; it would not stop the quota being reached at call 12,269**, and the run
+would still cover roughly a quarter of the epoch before stopping.
+
+So the deferral is narrower than it looked when written: the fix is not merely
+unscoped, **it is not yet fully identified**, and scoping the retry half while the
+chunking half is unrecorded would decide by omission which of the two gets fixed.
+The chunking half is recorded here for that reason and is not scoped either.
+
 **Not fixed here, and the deferral is a recorded decision rather than an
 oversight.** The fix is a distinction the code does not currently draw: a 429
 whose body names a daily or monthly limit is terminal for the run, and the
@@ -3177,9 +3213,20 @@ coupling explicit and argued rather than incidental. A fix taken in a hurry here
 would put vendor strings in the retry path, which is the thing the module was
 built to prevent.
 
-So this is written down as open, with its cost measured -- nine and a half hours
-and the rehearsal's whole provider budget -- so that whoever scopes it is
-choosing between a known cost and a known coupling, and not discovering either.
+So this is written down as open, with its cost measured -- **nine hours and
+thirty-seven minutes of wall clock**, 12:23:54Z to 22:01:18Z -- so that whoever
+scopes it is choosing between a known cost and a known coupling, and not
+discovering either.
+
+**Not "the rehearsal's whole provider budget", which an earlier draft of this
+sentence claimed and which is false.** `scope.json` sets
+`max_requests_per_provider: 500000`; provider B made 138,008 requests, 27.6% of it,
+and the word *budget* appears zero times in the run log. **The instrument's budget
+gate never fired.** What was exhausted was the VENDOR's daily quota -- a different
+object, and merging the two is exactly what
+[`L18`](#l18--the-instrument-runs-three-phases-and-every-estimate-described-two)
+separates, since its subject is a budget gate that failed to bound a run it never
+stopped.
 
 ### L18 — The instrument runs three phases and every estimate described two
 
