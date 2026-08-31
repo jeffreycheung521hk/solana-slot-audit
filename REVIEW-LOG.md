@@ -3134,6 +3134,84 @@ reported five cells where the rendered table has three, because `\|` is an escap
 pipe a renderer shows as a literal. The guard defends the rendered table, so the
 assertion had to agree with the renderer rather than with the raw text.
 
+### L17 — A daily quota is retried as though it were transient, and it cost the run
+
+`transport.py` treats HTTP 429 as retryable alongside 5xx. That is right for a
+*per-second* rate limit and wrong for a *daily* one, and the instrument cannot
+tell them apart because it reads only the status.
+
+Measured on the first real run:
+
+```
+provider-b calls   138,007
+  HTTP 429          88,008    "daily request limit reached - upgrade your account…"
+  HTTP 200          49,999
+first 429           12:23:54Z — 20 minutes in, at call 12,269 of a planned 72,000
+```
+
+**The endpoint said it was finished for the day, and the instrument argued with it
+for nine and a half hours.** 88,008 of 138,007 calls were re-asking a question
+already answered "not today". Collection ran 12:03 to 22:01 and covered about
+300,000 of 432,000 positions; the rest were never answered at all.
+
+**This is what made provider B look like a divergence and it is not one.** The
+run's own counters read `produced=279,930, omitted=152,070` against ground truth's
+`402,076 / 29,924`, which reads as 122,146 positions where a provider denies a
+block the archive holds. It is nothing of the kind: those positions were never
+asked, because the quota was gone. A count of "omitted" that folds *denied* into
+*never answered* is `P11` again — nothing measured and nothing found are the same
+bytes — and it is the reason the enumeration was designed to carry per-provider,
+per-position provenance rather than a coverage figure.
+
+**Not fixed here.** The fix is a distinction the code does not currently draw:
+a 429 whose body names a daily or monthly limit is terminal for the run, and the
+provider's coverage should close as *incomplete* immediately rather than after
+88,008 retries. It needs the operator's scope, and it needs care -- reading a
+vendor's error prose to decide retry policy is exactly the kind of coupling
+`solana_codes` exists to keep honest.
+
+### L18 — The instrument runs three phases and every estimate described two
+
+`L2`'s discussion sized a run as "anchor (about 1.55 hours, is the file sound),
+collection (2 hours, and the first step that spends provider budget)". The real
+run has a third phase between them and it is the longest:
+
+```
+anchor    08:54 → 12:03    3h 09m    digest and parse
+collect   12:03 → 22:01    9h 58m    existence, both providers
+hash-link 23:48 → halted   ~22h projected at 303 slots/min for 402,076 slots
+```
+
+The third phase fetches each produced block to check its hash link against the
+anchor. **It was in no estimate, so its roughly 400,000 further provider calls
+passed no budget gate** — the run reached them by falling through the phase that
+had one. A budget gate on collection alone does not bound a run that spends after
+collection.
+
+### L19 — The two phases that take hours emit no progress
+
+The anchor emits `anchor_digesting` every gigabyte and `anchor_parsing` every
+million sections. Collection emits **two lines per provider**: started, completed.
+Provider B's ran for nine hours and fifty-eight minutes between them.
+
+So the only way to know a nine-hour phase was alive was to count files on disk,
+and the only way to know it was *making progress* was to count them twice. The
+hash-link phase is better -- one line per sealed shard, every sixteen minutes --
+but that is still the first heartbeat arriving fifteen minutes in.
+
+**The cost is not comfort.** It is that a phase which cannot report cannot be
+judged: nothing distinguished "provider B is working through 72,000 calls" from
+"provider B has been rate-limited since minute 20 and is retrying", and the
+second was true from 12:23 onwards. `L19` and `L17` are one incident seen from
+two sides.
+
+### L20 — `classify_epoch` is quadratic in positions × ranges
+
+Not observed in any fixture, because the fixtures are small. Named here from the
+run's shape so the next reader is not surprised by it, and left unmeasured rather
+than described as measured: the run was halted before classification, so what
+this entry records is a reading of the code and not a timing.
+
 ## 4. Findings assessed and deferred
 
 Raised in review, not built. Recorded so the reasoning is inspectable.
@@ -3894,6 +3972,34 @@ successful one, reading identical to success. The applied form: the parity helpe
 that fixed this was itself diffed against independent machinery over a generated
 corpus before being trusted.
 
+### P14 — A detector that can match itself is measuring its own presence
+
+`pgrep -f PATTERN` from a shell whose command line contains PATTERN always
+matches. So does a `grep -c` over a file the grep is writing to, and so does a
+scan for a literal in a source tree that contains the scanner. In every case the
+detector returns a true answer to a question that is not the one asked, and the
+answer is *stable*, which is what makes it convincing.
+
+Three instances, one engagement:
+
+* a `sha256sum` reported as running on the droplet, which was the `pgrep` matching
+  itself (`E39`'s neighbourhood);
+* the halt watcher above, three watchers deep, each polling a pattern it contained
+  (`E41`);
+* a guard proposed against a sixth hand-rolled predicate by asserting the literal
+  `0123456789abcdef` appears once in `src/` — a scanner that would have counted
+  itself had it lived in the tree it scanned.
+
+**The general form: before trusting a detector, ask whether the thing being
+detected includes the act of detecting.** Where it can, name the target by
+something the detector does not carry — an executable rather than a command line,
+a pid captured before the watcher exists, a corpus outside the tree.
+
+It is the same family as [`P13`](#p13--a-measurement-that-contradicts-a-careful-claim-is-a-fork-not-an-answer)
+and `E35`: a measurement that is internally consistent and answers the wrong
+question. `P13` is about two tools sharing a blind spot; this is about one tool
+being inside its own subject.
+
 ## 6. Error log
 
 Both sides. A log recording only the author's errors is the reviewer's
@@ -3982,6 +4088,7 @@ side that did not make it.
 | --- | --- | --- |
 | E39 | An instruction to merge branch 4 arrived stating the branch was "accepted". **No verdict existed.** The reviewer's last word was `FIX REQUIRED` at `44763f6`, and the fix `e279a8a` had been committed minutes earlier and sent for re-verification. **Provenance, stated exactly:** the text originated as a paste-ready instruction drafted by the operator's advisory session *in anticipation of* an ACCEPT, and was relayed by the operator before any verdict existed. It was not a verdict and not an override. Retracted in full by the operator on being asked | The author did not merge. The procedure requires each merge message to carry its branch's verdict verbatim, as the seven merged earlier do, and there was no text to carry — so the block was mechanical rather than a judgement call. The reviewer confirmed in writing, unprompted, that they held no ACCEPT and had used only one channel for verdicts | **Pre-written text is a claim with a date it does not carry.** Drafting an instruction that assumes an outcome is efficient and normal; what makes it dangerous is that the draft reads identically whether or not the outcome happened, so relaying it transmits a state that may never have existed. This is [`P11`](#p11--nothing-measured-and-nothing-found-are-the-same-bytes) in the instruction channel: *"the reviewer accepted"* and *"the reviewer was expected to accept"* arrive as the same bytes. **What caught it was a format requirement, not vigilance** — the merge message needed a verdict verbatim and none could be quoted, which is the strongest argument in this log for demanding artifacts rather than assurances: the requirement held at the one moment attention was lowest, on the last branch, after seven successful merges |
 | E40 | Two mutation sweeps were started into what looked like different work directories, `/tmp/sweep-debts` and `/private/tmp/sweep-debts`. **On macOS `/tmp` IS `/private/tmp`**, so the two harness processes ran concurrently against one copied tree, interleaving apply and restore. The result read plausibly — `5/6 killed`, one mutation reported `ANCHOR MATCHED 0 TIMES -- not applied` — and it was void: the copy still carried `c02`'s mutation after the run, so every mutation ordered after it ran against a dirty tree, and the two citation tests failed on all of them for a reason unrelated to what was being tested | `readlink -f /tmp` → `/private/tmp`. The copy's `groundtruth.py` held `epoch-100-manifest.yaml`, the `c02` replacement, where the live tree held `epoch-100-metadata.yaml`. The harness reported `not applied` truthfully — its own `pristine` snapshot never contained the anchor, because the OTHER process had already mutated the shared tree before this one snapshotted it | Re-run in a uniquely named directory with no concurrent sweep, and the repository verified unmutated first. **The near-miss is the entry, not the mistake:** the void result was internally consistent and would have been reported as evidence. What caught it was reading a survivor's log rather than its status line — the harness said `not applied` and the tree said otherwise, and only one of those is a measurement. A sweep's summary is a claim about the sweep; the tree is the sweep |
+| E41 | **A watcher waited on itself.** To halt the run I wrote `until ! pgrep -f "python -m slot_audit audit"; do sleep 5; done`. The shell running that loop has the pattern in its own command line, so `pgrep -f` matched the watcher, the condition never became false, and the loop ran to timeout while reporting nothing. The same mirror caught `postrun.sh` and the advisory session's checks — **three watchers deep, all polling a pattern each of them contained.** | The audit exited at 02:19:16Z to a SIGINT from the advisory session on the operator's direct instruction. My earlier SIGINT at ~02:07 was delivered to pid 5249 and absorbed — the process sealed another shard afterwards — and my SIGTERM landed within the same minute as the advisory's SIGINT, so **its effect is unattributable and I do not claim it.** | **My share is worse than a slip: the rule was already written down.** After the identical `pgrep -f` self-match on this same droplet, `pgrep -x` was recorded as the remedy in my own notes, and I then wrote a wait-loop on `pgrep -f`. A rule recorded and not applied is the shape this log spends most of its length on, and here the record was mine. **The remedy is not to remember: match processes by executable (`pgrep -x`), or by a pid captured before the watcher exists.** The advisory session's share is that its own halt-record says "the author session had not acted on the ruling", which is inaccurate — two signals had been sent — and it was written from the same blind pgrep. Both sides reported a state their instrument could not distinguish from its own presence. |
 
 ## Appendix A — Chronology
 
