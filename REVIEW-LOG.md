@@ -3179,20 +3179,42 @@ policy is a defect and it is real. It is not why the quota was reached. Measured
 from the retained parameters of every call:
 
 ```
-provider-a   103 calls   median width 5,000   506,000 positions requested   12 SECONDS
-provider-b   138,007     median width     6   828,042 positions requested   9h 58m
+             calls    distinct ranges   retries   width   union covered   tiles
+provider-a     103                 87        16   5,000         432,000    YES
+provider-b  138,007             72,000    66,007       6         432,000    YES
 ```
 
-**The same epoch and the same 432,000 positions, at 1,340 times the call count.**
-Provider A's `produced` matched the pinned 402,076 exactly, in twelve seconds.
-Provider B needed 828,042 requested positions to cover 432,000 -- the six-wide
-window cannot align with runs of produced slots, so it re-asks across boundaries.
+**The same epoch and the same 432,000 positions, at 828 times the distinct-call
+count.** Provider A's `produced` matched the pinned 402,076 exactly, in twelve
+seconds.
 
-The vendor's quota is a fixed daily allowance. What decides whether a run fits
-inside it is how many calls the run makes, and this run made 138,007 to do work
-another endpoint did in 103. **A 429-terminality rule would stop the nine hours of
-retrying; it would not stop the quota being reached at call 12,269**, and the run
-would still cover roughly a quarter of the epoch before stopping.
+**The chunking half stands on distinct calls alone, and needs no other figure:**
+
+```
+a six-wide window needs        72,000 calls to tile the epoch
+a five-thousand-wide one needs     87
+the quota expired at call      12,269
+```
+
+So a run configured six-wide **cannot fit the vendor's daily allowance whatever
+the retry policy does**. It stops at 12,269 of 72,000 — about 17% of the epoch —
+with zero retries. A 429-terminality rule stops the nine hours of arguing; it does
+not stop the quota being reached, and it cannot, because the quota is reached by
+the calls the configuration requires.
+
+**An earlier draft explained the excess as misalignment, and that was exactly
+backwards.** It said the six-wide window "cannot align with runs of produced slots,
+so it re-asks across boundaries". Measured: `72,000 × 6 = 432,000` exactly, zero
+overlaps and zero gaps — **the tiling is perfect**, and the entire excess is
+retries: `828,042 − 432,000 = 396,042 = 66,007 × 6`. Every excess position is a
+re-request. The paragraph exists to separate the two halves of the cause, and its
+evidence sentence handed the retry half's numbers to the chunking half.
+
+**The instrument would have said so.** `enumeration_tiling` is a shipped gate
+asserting that a provider's requested ranges tile the epoch exactly, and both
+providers pass it. The draft asserted a misalignment the run's own gate is built to
+detect and did not find -- a claim contradicted by evidence already sealed in the
+same directory.
 
 So the deferral is narrower than it looked when written: the fix is not merely
 unscoped, **it is not yet fully identified**, and scoping the retry half while the
